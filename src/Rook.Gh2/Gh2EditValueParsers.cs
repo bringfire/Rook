@@ -825,7 +825,16 @@ namespace Rook.Gh2
             return true;
         }
 
-        public static Guid DeriveDeterministicBakeProcessGuid(Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
+        public static Guid DeriveDeterministicBakeProcessGuid(Guid sourceParamId, string bakeKey)
+        {
+            var canonical = $"gh2-port|{sourceParamId:D}|{bakeKey}";
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+            Span<byte> guidBytes = stackalloc byte[16];
+            hash.AsSpan(0, 16).CopyTo(guidBytes);
+            return new Guid(guidBytes);
+        }
+
+        public static Guid DeriveLegacyDocScopedBakeProcessGuid(Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
         {
             var canonical = $"{gh2DocIdentity:D}|{sourceParamId:D}|{bakeKey}";
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
@@ -998,20 +1007,21 @@ namespace Rook.Gh2
     }
 
     /// <summary>
-    /// Thread-safe replacement ledger tracking baked Rhino object GUIDs per (RhinoDoc, GH2 Doc, Param, BakeKey).
+    /// Thread-safe replacement ledger tracking baked Rhino object GUIDs per (RhinoDoc, Param, BakeKey).
     /// Enables deterministic cleanup of surplus objects when a GH2 output tree shrinks under update_mode="replace".
     /// </summary>
     public sealed class Gh2BakeLedger
     {
         private readonly object _sync = new();
-        private readonly Dictionary<(uint RhinoDocSerial, Guid Gh2DocIdentity, Guid SourceParamId, string BakeKey), List<Guid>> _entries = new();
+        private readonly Dictionary<(uint RhinoDocSerial, Guid SourceParamId, string BakeKey), (Guid LastGh2DocIdentity, List<Guid> Guids)> _entries = new();
 
         public IReadOnlyList<Guid> GetOwnedGuids(uint rhinoDocSerial, Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
         {
+            _ = gh2DocIdentity;
             lock (_sync)
             {
-                return _entries.TryGetValue((rhinoDocSerial, gh2DocIdentity, sourceParamId, bakeKey), out var list)
-                    ? list.ToArray()
+                return _entries.TryGetValue((rhinoDocSerial, sourceParamId, bakeKey), out var entry)
+                    ? entry.Guids.ToArray()
                     : Array.Empty<Guid>();
             }
         }
@@ -1020,14 +1030,14 @@ namespace Rook.Gh2
         {
             lock (_sync)
             {
-                var key = (rhinoDocSerial, gh2DocIdentity, sourceParamId, bakeKey);
+                var key = (rhinoDocSerial, sourceParamId, bakeKey);
                 if (newGuids.Count == 0)
                 {
                     _entries.Remove(key);
                 }
                 else
                 {
-                    _entries[key] = newGuids.Where(g => g != Guid.Empty).Distinct().ToList();
+                    _entries[key] = (gh2DocIdentity, newGuids.Where(g => g != Guid.Empty).Distinct().ToList());
                 }
             }
         }
@@ -1036,7 +1046,10 @@ namespace Rook.Gh2
         {
             lock (_sync)
             {
-                var keys = _entries.Keys.Where(k => k.Gh2DocIdentity == gh2DocIdentity).ToList();
+                var keys = _entries
+                    .Where(kv => kv.Value.LastGh2DocIdentity == gh2DocIdentity)
+                    .Select(kv => kv.Key)
+                    .ToList();
                 foreach (var k in keys)
                 {
                     _entries.Remove(k);

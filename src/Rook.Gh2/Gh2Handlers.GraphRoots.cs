@@ -303,9 +303,11 @@ namespace Rook.Gh2
             }
 
             var requestedDocIds = new List<Guid>();
+            Guid? explicitCallerDocGuid = null;
             var docIdStr = GetString(req, "doc_identity");
             if (!string.IsNullOrWhiteSpace(docIdStr) && Guid.TryParse(docIdStr, out var explicitDocGuid) && explicitDocGuid != Guid.Empty)
             {
+                explicitCallerDocGuid = explicitDocGuid;
                 requestedDocIds.Add(explicitDocGuid);
             }
             if (req.TryGetProperty("doc_identities", out var dArrEl) && dArrEl.ValueKind == JsonValueKind.Array)
@@ -316,6 +318,40 @@ namespace Rook.Gh2
                     {
                         requestedDocIds.Add(g);
                     }
+                }
+            }
+
+            var docHints = new Dictionary<Guid, (string? SourceFilePath, HashSet<Guid> SourceParamIds)>();
+            if (req.TryGetProperty("doc_hints", out var hintsEl) && hintsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in hintsEl.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.Object) continue;
+                    var hintDocStr = GetString(el, "doc_id") ?? GetString(el, "docId") ?? GetString(el, "gh2DocIdentity");
+                    if (!Guid.TryParse(hintDocStr, out var hintDocGuid) || hintDocGuid == Guid.Empty) continue;
+                    var srcPath = GetString(el, "source_file_path") ?? GetString(el, "sourceFilePath");
+                    if (!docHints.TryGetValue(hintDocGuid, out var entry))
+                    {
+                        entry = (srcPath, new HashSet<Guid>());
+                    }
+                    else if (string.IsNullOrWhiteSpace(entry.SourceFilePath) && !string.IsNullOrWhiteSpace(srcPath))
+                    {
+                        entry = (srcPath, entry.SourceParamIds);
+                    }
+                    foreach (var propName in new[] { "source_param_ids", "sourceParamIds" })
+                    {
+                        if (el.TryGetProperty(propName, out var pArr) && pArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var pel in pArr.EnumerateArray())
+                            {
+                                if (pel.ValueKind == JsonValueKind.String && Guid.TryParse(pel.GetString(), out var pg) && pg != Guid.Empty)
+                                    entry.SourceParamIds.Add(pg);
+                            }
+                        }
+                    }
+                    docHints[hintDocGuid] = entry;
+                    if (!requestedDocIds.Contains(hintDocGuid))
+                        requestedDocIds.Add(hintDocGuid);
                 }
             }
 
@@ -449,15 +485,22 @@ namespace Rook.Gh2
                             if (ro != null && !ro.IsDeleted) AddOwner(ro);
                         }
 
-                        var processGuid = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(dGuid, pGuid, bk);
-                        if (allLiveBakedByProcess.TryGetValue(processGuid, out var foundList))
+                        var candidateProcessGuids = new[]
                         {
-                            foreach (var ro in foundList)
+                            Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(pGuid, bk),
+                            Gh2EditValueParsers.DeriveLegacyDocScopedBakeProcessGuid(dGuid, pGuid, bk),
+                        };
+                        foreach (var processGuid in candidateProcessGuids)
+                        {
+                            if (allLiveBakedByProcess.TryGetValue(processGuid, out var foundList))
                             {
-                                if (BakeKey.HarvestFromObject(ro, out var hk) == BakeDataState.Valid &&
-                                    string.Equals(hk.ProcessName, bk, StringComparison.Ordinal))
+                                foreach (var ro in foundList)
                                 {
-                                    AddOwner(ro);
+                                    if (BakeKey.HarvestFromObject(ro, out var hk) == BakeDataState.Valid &&
+                                        string.Equals(hk.ProcessName, bk, StringComparison.Ordinal))
+                                    {
+                                        AddOwner(ro);
+                                    }
                                 }
                             }
                         }
@@ -471,10 +514,63 @@ namespace Rook.Gh2
                         });
                     }
 
+                    var allOpenDocs = Document.AllDocuments.ToList();
+                    var computedOpenDocs = new Dictionary<Guid, (
+                        TrackedDocRecord Rec,
+                        (Guid VersionId, string VersionBasis, string? SourceFilePath, string? SourceFileSha256) VerInfo,
+                        (string InputsDigestSha256, List<ExecutionInputEntry> Inputs, List<ExecutionRhinoRefEntry> RhinoRefs) InputsInfo)>();
+
                     var openDocStates = new List<object>(docSet.Count);
                     foreach (var dGuid in docSet)
                     {
                         var doc = _runtime.ResolveDocumentOnUiThread(dGuid.ToString("D"), out _, out _);
+                        if (doc == null && docHints.TryGetValue(dGuid, out var hint))
+                        {
+                            // Priority A: unique normalized sourceFilePath match across open GH2 documents.
+                            var normHintPath = NormalizeComparableFilePath(hint.SourceFilePath);
+                            if (!string.IsNullOrEmpty(normHintPath))
+                            {
+                                var pathMatches = new List<Document>();
+                                foreach (var cand in allOpenDocs)
+                                {
+                                    var candRec = _runtime.EnsureTrackedOnUiThread(cand);
+                                    var candPath = NormalizeComparableFilePath(candRec.LastKnownFilePath ?? (cand.File.HasPath ? cand.File.Path : null));
+                                    if (!string.IsNullOrEmpty(candPath) &&
+                                        string.Equals(candPath, normHintPath, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        pathMatches.Add(cand);
+                                    }
+                                }
+                                if (pathMatches.Count == 1)
+                                {
+                                    doc = pathMatches[0];
+                                }
+                            }
+
+                            // Priority B: explicit caller doc_identity or unique matching parameter InstanceId set (fail closed on ambiguity).
+                            if (doc == null && hint.SourceParamIds.Count > 0)
+                            {
+                                if (explicitCallerDocGuid.HasValue)
+                                {
+                                    var explicitDoc = _runtime.ResolveDocumentOnUiThread(explicitCallerDocGuid.Value.ToString("D"), out _, out _);
+                                    if (explicitDoc != null && DocumentContainsAllParams(explicitDoc, hint.SourceParamIds))
+                                    {
+                                        doc = explicitDoc;
+                                    }
+                                }
+                                if (doc == null)
+                                {
+                                    var paramMatches = allOpenDocs
+                                        .Where(cand => DocumentContainsAllParams(cand, hint.SourceParamIds))
+                                        .ToList();
+                                    if (paramMatches.Count == 1)
+                                    {
+                                        doc = paramMatches[0];
+                                    }
+                                }
+                            }
+                        }
+
                         if (doc == null)
                         {
                             openDocStates.Add(new
@@ -485,23 +581,51 @@ namespace Rook.Gh2
                             continue;
                         }
 
-                        var rec = _runtime.EnsureTrackedOnUiThread(doc);
-                        _runtime.EnsureReferencesReconciledOnUiThread(doc);
-                        var verInfo = ComputeDocumentVersionInfoOnUiThread(doc, rec);
-                        var inputsInfo = ComputeFullInputsDigestAndRefsOnUiThread(doc, rdoc);
-                        openDocStates.Add(new
+                        if (!computedOpenDocs.TryGetValue(doc.Identity, out var computed))
                         {
-                            docIdentity = doc.Identity.ToString("D"),
-                            isLoaded = true,
-                            versionId = verInfo.VersionId.ToString("D"),
-                            versionBasis = verInfo.VersionBasis,
-                            sourceFilePath = verInfo.SourceFilePath,
-                            sourceFileSha256 = verInfo.SourceFileSha256,
-                            epoch = rec.Epoch,
-                            solveGeneration = rec.SolveGeneration,
-                            inputsDigestSha256 = inputsInfo.InputsDigestSha256,
-                            rhinoRefs = inputsInfo.RhinoRefs,
-                        });
+                            var rec = _runtime.EnsureTrackedOnUiThread(doc);
+                            _runtime.EnsureReferencesReconciledOnUiThread(doc);
+                            var verInfo = ComputeDocumentVersionInfoOnUiThread(doc, rec);
+                            var inputsInfo = ComputeFullInputsDigestAndRefsOnUiThread(doc, rdoc);
+                            computed = (rec, verInfo, inputsInfo);
+                            computedOpenDocs[doc.Identity] = computed;
+                        }
+
+                        var reopenedMatch = doc.Identity != dGuid;
+                        if (reopenedMatch)
+                        {
+                            openDocStates.Add(new
+                            {
+                                docIdentity = doc.Identity.ToString("D"),
+                                resolvedForDocIdentity = dGuid.ToString("D"),
+                                reopenedMatch = true,
+                                isLoaded = true,
+                                versionId = computed.VerInfo.VersionId.ToString("D"),
+                                versionBasis = computed.VerInfo.VersionBasis,
+                                sourceFilePath = computed.VerInfo.SourceFilePath,
+                                sourceFileSha256 = computed.VerInfo.SourceFileSha256,
+                                epoch = computed.Rec.Epoch,
+                                solveGeneration = computed.Rec.SolveGeneration,
+                                inputsDigestSha256 = computed.InputsInfo.InputsDigestSha256,
+                                rhinoRefs = computed.InputsInfo.RhinoRefs,
+                            });
+                        }
+                        else
+                        {
+                            openDocStates.Add(new
+                            {
+                                docIdentity = doc.Identity.ToString("D"),
+                                isLoaded = true,
+                                versionId = computed.VerInfo.VersionId.ToString("D"),
+                                versionBasis = computed.VerInfo.VersionBasis,
+                                sourceFilePath = computed.VerInfo.SourceFilePath,
+                                sourceFileSha256 = computed.VerInfo.SourceFileSha256,
+                                epoch = computed.Rec.Epoch,
+                                solveGeneration = computed.Rec.SolveGeneration,
+                                inputsDigestSha256 = computed.InputsInfo.InputsDigestSha256,
+                                rhinoRefs = computed.InputsInfo.RhinoRefs,
+                            });
+                        }
                     }
 
                     return Gh2Responses.Ok(new
@@ -527,6 +651,33 @@ namespace Rook.Gh2
             {
                 return Gh2Responses.Error(500, "provenance_verify_failed", ex.Message, "Inspect gh2_status and retry.");
             }
+        }
+
+        private static string? NormalizeComparableFilePath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return null;
+            try
+            {
+                return IoPath.GetFullPath(path.Trim())
+                    .TrimEnd(IoPath.DirectorySeparatorChar, IoPath.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                return path.Trim().TrimEnd('\\', '/');
+            }
+        }
+
+        private static bool DocumentContainsAllParams(Document doc, IReadOnlyCollection<Guid> paramIds)
+        {
+            if (paramIds.Count == 0)
+                return false;
+            foreach (var pid in paramIds)
+            {
+                if (FindParameterById(doc, pid) == null)
+                    return false;
+            }
+            return true;
         }
 
         private Gh2Result HandleGraphRootsSnapshot(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)

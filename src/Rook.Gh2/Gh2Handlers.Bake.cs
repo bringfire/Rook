@@ -583,8 +583,11 @@ namespace Rook.Gh2
                             foreach (var (srcObjId, srcParamId, tree) in resolvedTrees)
                             {
                                 var processGuid = bakeKey != null
-                                    ? Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(reResolved.Identity, srcParamId, bakeKey)
+                                    ? Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(srcParamId, bakeKey)
                                     : Guid.NewGuid();
+                                var legacyProcessGuid = bakeKey != null
+                                    ? Gh2EditValueParsers.DeriveLegacyDocScopedBakeProcessGuid(reResolved.Identity, srcParamId, bakeKey)
+                                    : Guid.Empty;
                                 var processName = bakeKey ?? "RookBake";
 
                                 var priorByGuid = new Dictionary<Guid, RhinoObject>();
@@ -603,9 +606,13 @@ namespace Rook.Gh2
                                         {
                                             if (ro == null || ro.IsDeleted) continue;
                                             var hkState = BakeKey.HarvestFromObject(ro, out var hk);
-                                            if ((hkState is BakeDataState.Valid or BakeDataState.Expired) &&
-                                                hk.ProcessGuid == processGuid &&
-                                                string.Equals(hk.ProcessName, processName, StringComparison.Ordinal))
+                                            var hkMatchesName = (hkState is BakeDataState.Valid or BakeDataState.Expired) &&
+                                                string.Equals(hk.ProcessName, processName, StringComparison.Ordinal);
+                                            if (!hkMatchesName) continue;
+
+                                            if (hk.ProcessGuid == processGuid ||
+                                                (legacyProcessGuid != Guid.Empty && hk.ProcessGuid == legacyProcessGuid) ||
+                                                IsLegacyStampMatchForSlotProcess(ro, srcParamId, bakeKey))
                                             {
                                                 priorByGuid[ro.Id] = ro;
                                             }
@@ -617,10 +624,12 @@ namespace Rook.Gh2
                                 foreach (var (pGuid, priorCandidateRo) in priorByGuid)
                                 {
                                     var hkState = BakeKey.HarvestFromObject(priorCandidateRo, out var hk);
-                                    var hkMatchesTarget = (hkState is BakeDataState.Valid or BakeDataState.Expired) &&
-                                        hk.ProcessGuid == processGuid &&
+                                    var hkMatchesName = (hkState is BakeDataState.Valid or BakeDataState.Expired) &&
                                         string.Equals(hk.ProcessName, processName, StringComparison.Ordinal);
-                                    var partIdx = hkMatchesTarget ? BakeSlotKey.NormalizePartIndex(hk.PartIndex) : 0;
+                                    var hkMatchesTarget = hkMatchesName &&
+                                        (hk.ProcessGuid == processGuid ||
+                                         (legacyProcessGuid != Guid.Empty && hk.ProcessGuid == legacyProcessGuid));
+                                    var partIdx = hkMatchesName ? BakeSlotKey.NormalizePartIndex(hk.PartIndex) : 0;
 
                                     BakeSlotKey? resolvedSlot = null;
                                     string? resolutionSrc = null;
@@ -629,7 +638,8 @@ namespace Rook.Gh2
                                     if (!string.IsNullOrWhiteSpace(rawStamp) &&
                                         ProvenanceStamp.TryParseStamp(rawStamp, out var parsedPriorStamp) &&
                                         parsedPriorStamp != null &&
-                                        string.Equals(parsedPriorStamp.Doc, reResolved.Identity.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                                        Guid.TryParse(parsedPriorStamp.Doc, out var parsedStampDoc) &&
+                                        parsedStampDoc != Guid.Empty &&
                                         string.Equals(parsedPriorStamp.Port, srcParamId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
                                         string.Equals(parsedPriorStamp.Bk, bakeKey, StringComparison.Ordinal) &&
                                         !string.IsNullOrEmpty(parsedPriorStamp.Path) &&
@@ -722,19 +732,13 @@ namespace Rook.Gh2
                                                     priorRo = foundPriorRo;
                                                 }
 
-                                                var desiredState = BuildDesiredSlotState(
-                                                    desiredGeomKey,
-                                                    desiredLayerFullPath,
-                                                    desiredAttrs,
-                                                    stampProvenance,
-                                                    desiredMetaStrings);
-
                                                 PriorSlotState? priorState = null;
                                                 ProvenanceStampPointer? validPriorStamp = null;
                                                 string[] priorManagedKeys = Array.Empty<string>();
                                                 string? priorLayerFullPath = null;
                                                 string? priorRawStamp = null;
                                                 string? priorGeomKey = null;
+                                                string? desiredCandidateGeomSha = null;
 
                                                 if (priorRo != null)
                                                 {
@@ -743,6 +747,14 @@ namespace Rook.Gh2
                                                     var exactGeom = priorRo.Geometry != null &&
                                                         priorRo.Geometry.GetType() == candidateGeom.GetType() &&
                                                         GeometryBase.GeometryEquals(priorRo.Geometry, candidateGeom);
+
+                                                    var directGeomMatch = exactGeom &&
+                                                        !string.IsNullOrEmpty(desiredGeomKey) &&
+                                                        string.Equals(priorGeomKey, desiredGeomKey, StringComparison.OrdinalIgnoreCase);
+
+                                                    var (storedCandidateSha, storedCommittedKey) = ReadBakeGeomWitness(priorRo.Attributes);
+                                                    if (!directGeomMatch && storedCandidateSha != null)
+                                                        desiredCandidateGeomSha = ComputeGeometrySha256(candidateGeom);
 
                                                     priorManagedKeys = ReadManagedMetaKeys(priorRo.Attributes);
                                                     var priorManagedVals = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -761,7 +773,6 @@ namespace Rook.Gh2
                                                     priorRawStamp = priorRo.Attributes.GetUserString(ProvenanceStamp.UserStringKey);
                                                     var stampValid = IsStampValidForSlot(
                                                         priorRawStamp,
-                                                        reResolved.Identity,
                                                         srcParamId,
                                                         bakeKey,
                                                         twigPathStr,
@@ -777,8 +788,18 @@ namespace Rook.Gh2
                                                         bkMatches,
                                                         stampValid,
                                                         priorManagedKeys,
-                                                        priorManagedVals);
+                                                        priorManagedVals,
+                                                        storedCandidateSha,
+                                                        storedCommittedKey);
                                                 }
+
+                                                var desiredState = BuildDesiredSlotState(
+                                                    desiredGeomKey,
+                                                    desiredLayerFullPath,
+                                                    desiredAttrs,
+                                                    stampProvenance,
+                                                    desiredMetaStrings,
+                                                    desiredCandidateGeomSha);
 
                                                 var action = Gh2BakePlanner.DecideSlotAction(priorState, desiredState, forceAddNew);
 
@@ -846,8 +867,7 @@ namespace Rook.Gh2
                                                     mutatedRhino = true;
 
                                                     var geomChanged = priorState == null ||
-                                                        !priorState.ExactGeometryMatches ||
-                                                        !string.Equals(priorState.GeometrySha256, desiredGeomKey, StringComparison.Ordinal);
+                                                        !Gh2BakePlanner.IsGeometryEqual(priorState, desiredState);
 
                                                     RhinoObject? targetRo = priorRo;
                                                     var replaceOk = true;
@@ -883,6 +903,9 @@ namespace Rook.Gh2
                                                         desiredMetaStrings,
                                                         k => targetRo.Attributes.GetUserString(k));
 
+                                                    desiredCandidateGeomSha ??= ComputeGeometrySha256(candidateGeom);
+                                                    var targetCommittedGeomKey = ComputeGeometryComparisonKey(targetRo.Geometry);
+
                                                     var modAttrs = BuildMergedDesiredAttributes(
                                                         targetRo,
                                                         desiredAttrs,
@@ -893,7 +916,9 @@ namespace Rook.Gh2
                                                         ti,
                                                         ii,
                                                         p,
-                                                        targetRo.Geometry?.DataCRC(0).ToString() ?? "0");
+                                                        targetRo.Geometry?.DataCRC(0).ToString() ?? "0",
+                                                        desiredCandidateGeomSha,
+                                                        targetCommittedGeomKey);
 
                                                     string? stampError = null;
                                                     var stampedUserString = false;
@@ -1748,9 +1773,40 @@ namespace Rook.Gh2
             return map;
         }
 
+        private static (string? CandidateGeomSha, string? CommittedGeomKey) ReadBakeGeomWitness(ObjectAttributes attrs)
+        {
+            if (attrs.UserDictionary.TryGetValue(Gh2BakePlanner.BakeGeomWitnessDictionaryKey, out var raw) &&
+                raw is IEnumerable<string> strSeq)
+            {
+                using var it = strSeq.GetEnumerator();
+                var candidateSha = it.MoveNext() && !string.IsNullOrEmpty(it.Current) ? it.Current : null;
+                var committedKey = it.MoveNext() && !string.IsNullOrEmpty(it.Current) ? it.Current : null;
+                return (candidateSha, committedKey);
+            }
+            return (null, null);
+        }
+
+        private static bool IsLegacyStampMatchForSlotProcess(RhinoObject ro, Guid srcParamId, string? bakeKey)
+        {
+            if (string.IsNullOrWhiteSpace(bakeKey))
+                return false;
+
+            var rawStamp = ro.Attributes?.GetUserString(ProvenanceStamp.UserStringKey);
+            if (string.IsNullOrWhiteSpace(rawStamp) ||
+                !ProvenanceStamp.TryParseStamp(rawStamp, out var parsed) ||
+                parsed == null)
+            {
+                return false;
+            }
+
+            return Guid.TryParse(parsed.Doc, out var docGuid) &&
+                docGuid != Guid.Empty &&
+                string.Equals(parsed.Port, srcParamId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(parsed.Bk, bakeKey, StringComparison.Ordinal);
+        }
+
         private static bool IsStampValidForSlot(
             string? rawStamp,
-            Guid docId,
             Guid paramId,
             string? bakeKey,
             string twigPathStr,
@@ -1765,7 +1821,8 @@ namespace Rook.Gh2
                 return false;
             }
 
-            return string.Equals(parsed.Doc, docId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+            return Guid.TryParse(parsed.Doc, out var stampDocGuid) &&
+                stampDocGuid != Guid.Empty &&
                 string.Equals(parsed.Port, paramId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(parsed.Bk, bakeKey, StringComparison.Ordinal) &&
                 string.Equals(parsed.Path, twigPathStr, StringComparison.Ordinal) &&
@@ -1779,7 +1836,8 @@ namespace Rook.Gh2
             string desiredLayerFullPath,
             ObjectAttributes desiredAttrs,
             bool requireValidStamp,
-            IReadOnlyDictionary<string, string> desiredMetaStrings)
+            IReadOnlyDictionary<string, string> desiredMetaStrings,
+            string? candidateGeomSha = null)
             => new(
                 geomSha,
                 desiredLayerFullPath,
@@ -1796,7 +1854,8 @@ namespace Rook.Gh2
                 desiredAttrs.WireDensity,
                 (int)desiredAttrs.Mode,
                 requireValidStamp,
-                desiredMetaStrings);
+                desiredMetaStrings,
+                candidateGeomSha);
 
         private static PriorSlotState BuildPriorSlotState(
             RhinoObject ro,
@@ -1807,7 +1866,9 @@ namespace Rook.Gh2
             bool bakeKeyMatchesTarget,
             bool stampValid,
             IReadOnlyList<string> priorManagedKeys,
-            IReadOnlyDictionary<string, string?> priorManagedValues)
+            IReadOnlyDictionary<string, string?> priorManagedValues,
+            string? storedCandidateGeomSha = null,
+            string? storedCommittedGeomKey = null)
         {
             var attrs = ro.Attributes;
             return new PriorSlotState(
@@ -1831,7 +1892,9 @@ namespace Rook.Gh2
                 bakeKeyMatchesTarget,
                 stampValid,
                 priorManagedKeys,
-                priorManagedValues);
+                priorManagedValues,
+                storedCandidateGeomSha,
+                storedCommittedGeomKey);
         }
 
         private static void EnsureLayerHierarchy(
@@ -2017,7 +2080,9 @@ namespace Rook.Gh2
             int ii,
             int partIndex,
             Guid objectGuid,
-            string geomCrcHash)
+            string geomCrcHash,
+            string? candidateGeomSha,
+            string? committedGeomKey)
         {
             foreach (var keyToDel in metaDiff.KeysToDelete)
             {
@@ -2036,6 +2101,11 @@ namespace Rook.Gh2
             else
                 attrs.UserDictionary.Remove(Gh2BakePlanner.ManagedMetaKeysDictionaryKey);
 
+            if (!string.IsNullOrEmpty(candidateGeomSha) && !string.IsNullOrEmpty(committedGeomKey))
+                SetArchivableStringArray(attrs.UserDictionary, Gh2BakePlanner.BakeGeomWitnessDictionaryKey, new[] { candidateGeomSha, committedGeomKey });
+            else
+                attrs.UserDictionary.Remove(Gh2BakePlanner.BakeGeomWitnessDictionaryKey);
+
             var bk = new BakeKey(processName, processGuid, ti, ii, partIndex);
             bk.AssignToDictionary(attrs.UserDictionary);
             SetArchivableGuid(attrs.UserDictionary, BakeKey.BakeObjectGuid, objectGuid);
@@ -2052,12 +2122,14 @@ namespace Rook.Gh2
             int ti,
             int ii,
             int partIndex,
-            string geomCrcHash)
+            string geomCrcHash,
+            string? candidateGeomSha,
+            string? committedGeomKey)
         {
             // Clone targetRo.Attributes to preserve manual user UserStrings and third-party UserDictionary entries.
             var attrs = targetRo.Attributes.Duplicate();
             CopyGh2ControlledAttributes(attrs, desiredAttrs, targetLayerIndex);
-            ApplyManagedMetaAndBakeKey(attrs, metaDiff, processName, processGuid, ti, ii, partIndex, targetRo.Id, geomCrcHash);
+            ApplyManagedMetaAndBakeKey(attrs, metaDiff, processName, processGuid, ti, ii, partIndex, targetRo.Id, geomCrcHash, candidateGeomSha, committedGeomKey);
             return attrs;
         }
 
@@ -2176,7 +2248,9 @@ namespace Rook.Gh2
                 desiredMetaStrings,
                 _ => null);
             var postCrc = addedRo.Geometry?.DataCRC(0).ToString() ?? "0";
-            ApplyManagedMetaAndBakeKey(postAttrs, metaDiff, processName, processGuid, ti, ii, partIndex, newGuid, postCrc);
+            var candidateGeomSha = ComputeGeometrySha256(candidateGeom);
+            var addedCommittedGeomKey = ComputeGeometryComparisonKey(addedRo.Geometry);
+            ApplyManagedMetaAndBakeKey(postAttrs, metaDiff, processName, processGuid, ti, ii, partIndex, newGuid, postCrc, candidateGeomSha, addedCommittedGeomKey);
 
             var artifactId = ProvenanceStamp.ComputeArtifactId(executionGuid, newGuid);
             var stampedUserString = false;

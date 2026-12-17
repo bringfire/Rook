@@ -1280,13 +1280,18 @@ namespace Rook.Gh2.Tests
             Assert.False(Gh2EditValueParsers.ValidateRhinoLayerPath("Facade|Panels", out _));
 
             var docId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+            var reopenedDocId = Guid.Parse("55555555-5555-5555-5555-555555555555");
             var paramA = Guid.Parse("22222222-2222-2222-2222-222222222222");
             var paramB = Guid.Parse("33333333-3333-3333-3333-333333333333");
-            var gA1 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramA, "panels");
-            var gA2 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramA, "panels");
-            var gB = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramB, "panels");
+            var gA1 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramA, "panels");
+            var gA2 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramA, "panels");
+            var gAOtherKey = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramA, "other_key");
+            var gB = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramB, "panels");
+            var gALegacy = Gh2EditValueParsers.DeriveLegacyDocScopedBakeProcessGuid(docId, paramA, "panels");
             Assert.Equal(gA1, gA2);
+            Assert.NotEqual(gA1, gAOtherKey);
             Assert.NotEqual(gA1, gB);
+            Assert.NotEqual(gA1, gALegacy);
 
             var ledger = new Gh2BakeLedger();
             var o1 = Guid.NewGuid();
@@ -1294,15 +1299,17 @@ namespace Rook.Gh2.Tests
             var o3 = Guid.NewGuid();
             ledger.UpdateOwnedGuids(1u, docId, paramA, "panels", new[] { o1, o2, o3 });
             Assert.Equal(3, ledger.GetOwnedGuids(1u, docId, paramA, "panels").Count);
+            Assert.Equal(3, ledger.GetOwnedGuids(1u, reopenedDocId, paramA, "panels").Count);
             Assert.Empty(ledger.GetOwnedGuids(2u, docId, paramA, "panels"));
             Assert.Empty(ledger.GetOwnedGuids(1u, docId, paramB, "panels"));
 
-            var surplus = Gh2BakeLedger.ComputeSurplusIds(ledger.GetOwnedGuids(1u, docId, paramA, "panels"), new[] { o1 });
+            var surplus = Gh2BakeLedger.ComputeSurplusIds(ledger.GetOwnedGuids(1u, reopenedDocId, paramA, "panels"), new[] { o1 });
             Assert.Equal(2, surplus.Count);
             Assert.Contains(o2, surplus);
             Assert.Contains(o3, surplus);
 
-            ledger.ClearForGh2Doc(docId);
+            ledger.UpdateOwnedGuids(1u, reopenedDocId, paramA, "panels", new[] { o1 });
+            ledger.ClearForGh2Doc(reopenedDocId);
             Assert.Empty(ledger.GetOwnedGuids(1u, docId, paramA, "panels"));
         }
 

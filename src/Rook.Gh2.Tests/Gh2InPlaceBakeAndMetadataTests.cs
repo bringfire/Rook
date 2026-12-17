@@ -20,7 +20,9 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
         bool bakeKeyMatches = true,
         bool stampValid = true,
         IReadOnlyList<string>? managedKeys = null,
-        IReadOnlyDictionary<string, string?>? managedVals = null)
+        IReadOnlyDictionary<string, string?>? managedVals = null,
+        string? storedCandidateGeomSha = null,
+        string? storedCommittedGeomKey = null)
         => new(
             guid ?? Guid.NewGuid(),
             geomSha,
@@ -42,7 +44,9 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
             bakeKeyMatches,
             stampValid,
             managedKeys ?? Array.Empty<string>(),
-            managedVals ?? new Dictionary<string, string?>(StringComparer.Ordinal));
+            managedVals ?? new Dictionary<string, string?>(StringComparer.Ordinal),
+            storedCandidateGeomSha,
+            storedCommittedGeomKey);
 
     private static DesiredSlotState MakeDesired(
         string geomSha = "aaa",
@@ -51,7 +55,8 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
         int colorSource = 1,
         int colorArgb = unchecked((int)0xFFAABBCC),
         bool requireStamp = true,
-        IReadOnlyDictionary<string, string>? desiredMeta = null)
+        IReadOnlyDictionary<string, string>? desiredMeta = null,
+        string? candidateGeomSha = null)
         => new(
             geomSha,
             layer,
@@ -68,7 +73,8 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
             WireDensity: 1,
             Mode: 0,
             requireStamp,
-            desiredMeta ?? new Dictionary<string, string>(StringComparer.Ordinal));
+            desiredMeta ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            candidateGeomSha);
 
     [Fact]
     public void DecideSlotAction_CoversSkipReplaceAddAndPartIndexNormalization()
@@ -274,5 +280,48 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
         Assert.True(Gh2BakePlanner.IsNoUndoRecordRollbackSafe(0, 0, 0, 4, 4));
         Assert.False(Gh2BakePlanner.IsNoUndoRecordRollbackSafe(0, 0, 1, 4, 4));
         Assert.False(Gh2BakePlanner.IsNoUndoRecordRollbackSafe(0, 0, 0, 4, 5));
+    }
+
+    [Fact]
+    public void DecideSlotAction_UsesCommitNormalizedWitnessForUnchangedCurvedGeometry()
+    {
+        const string candidateSha = "sha256_precommit_curved_brep_v1";
+        const string committedKey = "Rhino.Geometry.Brep:1111111111";
+        const string preCommitKey = "Rhino.Geometry.Brep:2222222222";
+
+        var priorWithWitness = MakePrior(
+            geomSha: committedKey,
+            exactGeom: false,
+            storedCandidateGeomSha: candidateSha,
+            storedCommittedGeomKey: committedKey);
+        var desiredMatchingWitness = MakeDesired(
+            geomSha: preCommitKey,
+            candidateGeomSha: candidateSha);
+
+        // ExactGeometryMatches=false and differing DataCRC(0), but pre-commit candidate SHA + live doc CRC witness + type match -> SkipUnchanged
+        Assert.True(Gh2BakePlanner.IsGeometryEqual(priorWithWitness, desiredMatchingWitness));
+        Assert.Equal(BakeSlotAction.SkipUnchanged, Gh2BakePlanner.DecideSlotAction(priorWithWitness, desiredMatchingWitness, forceAddNew: false));
+
+        // Fail closed when live Rhino object was manually edited after commit (live CRC != StoredCommittedGeomKey)
+        var manualEditPrior = priorWithWitness with { GeometrySha256 = "Rhino.Geometry.Brep:3333333333" };
+        Assert.False(Gh2BakePlanner.IsGeometryEqual(manualEditPrior, desiredMatchingWitness));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(manualEditPrior, desiredMatchingWitness, forceAddNew: false));
+
+        // Fail closed when GH2 produced new geometry (CandidateGeomSha != StoredCandidateGeomSha)
+        var editedGh2Desired = desiredMatchingWitness with { CandidateGeomSha = "sha256_precommit_curved_brep_v2" };
+        Assert.False(Gh2BakePlanner.IsGeometryEqual(priorWithWitness, editedGh2Desired));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness, editedGh2Desired, forceAddNew: false));
+
+        // Fail closed on runtime geometry type mismatch even if hashes collided
+        var typeMismatchDesired = desiredMatchingWitness with { GeometrySha256 = "Rhino.Geometry.Mesh:2222222222" };
+        Assert.False(Gh2BakePlanner.IsGeometryEqual(priorWithWitness, typeMismatchDesired));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness, typeMismatchDesired, forceAddNew: false));
+
+        // Fail closed on missing/partial witness or malformed key without ':' type prefix
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness with { StoredCandidateGeomSha = null }, desiredMatchingWitness, false));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness with { StoredCommittedGeomKey = null }, desiredMatchingWitness, false));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness, desiredMatchingWitness with { CandidateGeomSha = null }, false));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness with { GeometrySha256 = "no_colon_key", StoredCommittedGeomKey = "no_colon_key" }, desiredMatchingWitness, false));
+        Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(priorWithWitness, desiredMatchingWitness with { GeometrySha256 = "no_colon_key" }, false));
     }
 }

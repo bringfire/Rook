@@ -1015,8 +1015,9 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
     seen_bake_keys: set[tuple[str, str, str]] = set()
     expected_doc_ids: list[str] = []
     seen_doc_ids: set[str] = set()
+    expected_doc_hints: dict[str, dict[str, Any]] = {}
     if norm_doc_id:
-        seen_doc_ids.add(norm_doc_id)
+        seen_doc_ids.add(norm_doc_id.lower())
         expected_doc_ids.append(norm_doc_id)
     db_exists_any = ledger.provenance_db_path().is_file()
 
@@ -1034,9 +1035,29 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
                     eff_rec = ver_rec
         if isinstance(eff_rec, dict):
             ex_doc = eff_rec.get("gh2DocIdentity")
-            if isinstance(ex_doc, str) and ex_doc and ex_doc not in seen_doc_ids:
-                seen_doc_ids.add(ex_doc)
-                expected_doc_ids.append(ex_doc)
+            if isinstance(ex_doc, str) and ex_doc:
+                ex_doc_norm = ex_doc.lower()
+                if ex_doc_norm not in seen_doc_ids:
+                    seen_doc_ids.add(ex_doc_norm)
+                    expected_doc_ids.append(ex_doc)
+                hint_entry = expected_doc_hints.get(ex_doc_norm)
+                if hint_entry is None:
+                    hint_entry = {
+                        "doc_id": ex_doc,
+                        "source_file_path": None,
+                        "source_param_ids": [],
+                    }
+                    expected_doc_hints[ex_doc_norm] = hint_entry
+                src_fp = eff_rec.get("sourceFilePath")
+                if isinstance(src_fp, str) and src_fp and not hint_entry["source_file_path"]:
+                    hint_entry["source_file_path"] = src_fp
+                for raw_pid in eff_rec.get("targetParamIds") or []:
+                    if isinstance(raw_pid, str) and raw_pid and raw_pid not in hint_entry["source_param_ids"]:
+                        hint_entry["source_param_ids"].append(raw_pid)
+                if isinstance(art_rec, dict):
+                    art_pid = art_rec.get("sourceParamId")
+                    if isinstance(art_pid, str) and art_pid and art_pid not in hint_entry["source_param_ids"]:
+                        hint_entry["source_param_ids"].append(art_pid)
             for rf in eff_rec.get("rhinoRefs") or []:
                 if isinstance(rf, dict) and rf.get("rhinoObjectGuid"):
                     rg = str(rf["rhinoObjectGuid"])
@@ -1098,7 +1119,7 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
         seen_refs_merged: set[str] = set()
         seen_bake_keys_map: dict[tuple[str, str, str], dict[str, Any]] = {}
         seen_bake_owner_guids: dict[tuple[str, str, str], set[str]] = {}
-        seen_docs_map: dict[str, dict[str, Any]] = {}
+        seen_docs_map: dict[tuple[str, str], dict[str, Any]] = {}
 
         for b_idx, batch_guids in enumerate(batches):
             verify_payload: dict[str, Any] = {
@@ -1112,6 +1133,8 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
                     verify_payload["doc_identity"] = norm_doc_id
                 if expected_doc_ids:
                     verify_payload["doc_identities"] = expected_doc_ids
+                if expected_doc_hints:
+                    verify_payload["doc_hints"] = list(expected_doc_hints.values())
             if merged_live["hostGenerationId"]:
                 verify_payload["host_generation_id"] = merged_live["hostGenerationId"]
 
@@ -1184,7 +1207,10 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
             for doc_entry in chunk.get("documents") or []:
                 if not isinstance(doc_entry, dict) or not doc_entry.get("docIdentity"):
                     continue
-                dk = str(doc_entry["docIdentity"]).lower()
+                dk = (
+                    str(doc_entry.get("resolvedForDocIdentity") or doc_entry["docIdentity"]).lower(),
+                    str(doc_entry["docIdentity"]).lower(),
+                )
                 existing_d = seen_docs_map.get(dk)
                 if existing_d is None:
                     seen_docs_map[dk] = doc_entry

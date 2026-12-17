@@ -33,6 +33,7 @@ def _receipt(
     preserved_aids: list[str] | None = None,
     preserved_guids: list[str] | None = None,
     artifacts: list[tuple[str, str, str]] | None = None,  # (guid, param_id, geom_sha)
+    source_file_path: str | None = None,
 ) -> dict:
     art_entries = []
     for guid, param_id, sha in (artifacts or []):
@@ -87,6 +88,7 @@ def _receipt(
         "bakedArtifacts": art_entries,
         "preservedArtifactIds": list(preserved_aids or []),
         "preservedRhinoGuids": list(preserved_guids or []),
+        "sourceFilePath": source_file_path,
     }
 
 
@@ -100,20 +102,26 @@ def _live_doc_data(
     objects: list[dict] | None = None,
     refs: list[dict] | None = None,
     bake_owners: list[dict] | None = None,
+    source_file_path: str | None = None,
+    resolved_for_doc_id: str | None = None,
 ) -> dict:
+    doc_entry: dict[str, object] = {
+        "docIdentity": doc_id,
+        "isLoaded": True,
+        "versionId": version_id,
+        "versionBasis": "canonical_live_graph",
+        "inputsDigestSha256": inputs_digest,
+        "rhinoRefs": list(refs or []),
+    }
+    if source_file_path is not None:
+        doc_entry["sourceFilePath"] = source_file_path
+    if resolved_for_doc_id is not None:
+        doc_entry["resolvedForDocIdentity"] = resolved_for_doc_id
+        doc_entry["reopenedMatch"] = True
     return {
         "rhinoDocSerial": rhino_serial,
         "hostGenerationId": host_gen,
-        "documents": [
-            {
-                "docIdentity": doc_id,
-                "isLoaded": True,
-                "versionId": version_id,
-                "versionBasis": "canonical_live_graph",
-                "inputsDigestSha256": inputs_digest,
-                "rhinoRefs": list(refs or []),
-            }
-        ],
+        "documents": [doc_entry],
         "objects": list(objects or []),
         "rhinoRefs": list(refs or []),
         "bakeKeys": list(bake_owners or []),
@@ -631,3 +639,166 @@ async def test_prior_execution_and_lookup_artifact_report_stale_after_inplace_re
         st_undo = staleness.evaluate_execution_staleness(e1, live_data=live_undo_e1, live_verified=True)
         assert st_undo["status"] == "fresh"
         assert st_undo["objects"][0]["artifactId"] == a1
+
+
+@pytest.mark.asyncio
+async def test_cross_session_ghz_reopen_ledger_staleness_and_live_doc_resolution(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(tmp_path / "data"))
+
+    d1, d2 = str(uuid.uuid4()), str(uuid.uuid4())
+    param_id = str(uuid.uuid4())
+    v1, v2 = str(uuid.uuid4()), str(uuid.uuid4())
+    e1, e2, e3 = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    g1, g2 = str(uuid.uuid4()), str(uuid.uuid4())
+    a1 = models.compute_artifact_id(e1, g1)
+    a2 = models.compute_artifact_id(e2, g2)
+    a3 = models.compute_artifact_id(e3, g2)
+    src_path = str(tmp_path / "demo_reopen.ghz")
+    Path(src_path).write_bytes(b"fake-ghz-bytes-v1")
+
+    # Case B: Unstamped SkipUnchanged across reopen (D1 -> D2) preserves A1(g1) via preservedRhinoGuids
+    # Case A: Unstamped replace across reopen (D1 -> D2) supersedes A2(g2) by E3 -> A3(g2)
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e1, doc_id=d1, version_id=v1, created_utc="2026-12-10T01:00:00Z",
+            stamp_provenance=False, target_param_ids=[param_id], bake_key="veil",
+            source_file_path=src_path,
+            artifacts=[(g1, param_id, "sha-g1")],
+        )
+    )
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e2, doc_id=d2, version_id=v1, created_utc="2026-12-10T02:00:00Z",
+            stamp_provenance=False, target_param_ids=[param_id], bake_key="veil",
+            source_file_path=src_path,
+            preserved_guids=[g1],
+            artifacts=[],
+        )
+    )
+
+    row_a1, _, _ = ledger.lookup_artifact(artifact_id=a1)
+    assert row_a1 is not None
+    assert row_a1["verifiedByExecutionId"] == e2
+    assert row_a1["supersededByExecutionId"] is None
+    _, e2_arts, _ = ledger.lookup_execution(e2, include_preserved=True)
+    assert [a["artifactId"] for a in e2_arts] == [a1]
+
+    # Case C & D: gh2_provenance(verify_live=True) sends doc_hints for historical D1 -> reopened D2 as fresh
+    g_direct = str(uuid.uuid4())
+    e_direct = str(uuid.uuid4())
+    a_direct = models.compute_artifact_id(e_direct, g_direct)
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e_direct, doc_id=d1, version_id=v1, created_utc="2026-12-10T01:30:00Z",
+            stamp_provenance=False, target_param_ids=[param_id], bake_key="veil_direct",
+            source_file_path=src_path,
+            artifacts=[(g_direct, param_id, "sha-gdirect")],
+        )
+    )
+
+    captured_payloads: list[dict] = []
+    live_d2_for_gdirect = _live_doc_data(
+        doc_id=d2,
+        resolved_for_doc_id=d1,
+        version_id=v1,
+        inputs_digest="digest-1",
+        source_file_path=src_path,
+        objects=[{"rhinoObjectGuid": g_direct, "exists": True, "liveOutputGeometrySha256": "sha-gdirect"}],
+    )
+    fake_inst = {
+        "host": "127.0.0.1", "port": 50009, "processId": 99, "pluginType": "native",
+        "rhinoMajorVersion": 9, "capabilities": {"hostGenerationId": "hg-1", "domainSummary": [{"domainId": "gh2.bridge", "ready": True}]},
+    }
+
+    async def _fake_call_rhino(_route, _method, payload, **_kw):
+        captured_payloads.append(payload)
+        return {"success": True, "data": live_d2_for_gdirect}
+
+    with patch("rook.gh2_graphroots.service._resolve_live_target", return_value=(None, "hg-1", 50009, fake_inst)):
+        class _Ctx:
+            call_rhino = staticmethod(_fake_call_rhino)
+
+        res_e_direct = await service.handle_provenance(
+            {"action": "check_staleness", "execution_id": e_direct, "verify_live": True},
+            _Ctx(),
+        )
+        assert res_e_direct["success"] is True
+        assert res_e_direct["data"]["status"] == "fresh"
+
+    assert captured_payloads
+    hints = captured_payloads[0].get("doc_hints") or []
+    assert any(
+        h.get("doc_id") == d1 and h.get("source_file_path") == src_path and param_id in (h.get("source_param_ids") or [])
+        for h in hints
+    )
+
+    # Also verify staleness.evaluate_execution_staleness resolves via sourceFilePath fallback even without resolvedForDocIdentity,
+    # AND fails closed when two loaded documents share the exact same sourceFilePath.
+    live_path_only = _live_doc_data(
+        doc_id=d2,
+        version_id=v1,
+        inputs_digest="digest-1",
+        source_file_path=src_path.replace("\\", "/").upper(),
+        objects=[{"rhinoObjectGuid": g_direct, "exists": True, "liveOutputGeometrySha256": "sha-gdirect"}],
+    )
+    assert staleness.evaluate_execution_staleness(e_direct, live_data=live_path_only, live_verified=True)["status"] == "fresh"
+
+    d3 = str(uuid.uuid4())
+    live_ambiguous = _live_doc_data(
+        doc_id=d2,
+        version_id=v1,
+        inputs_digest="digest-1",
+        source_file_path=src_path,
+        objects=[{"rhinoObjectGuid": g_direct, "exists": True, "liveOutputGeometrySha256": "sha-gdirect"}],
+    )
+    live_ambiguous["documents"].append(
+        {
+            "docIdentity": d3,
+            "isLoaded": True,
+            "versionId": v1,
+            "versionBasis": "canonical_live_graph",
+            "inputsDigestSha256": "digest-1",
+            "sourceFilePath": src_path,
+            "rhinoRefs": [],
+        }
+    )
+    assert staleness.evaluate_execution_staleness(e_direct, live_data=live_ambiguous, live_verified=True)["status"] == "unknown_source_unloaded"
+
+    # Case A: Replace-mode supersession across D1 -> D2 (separate bake_key='canopy' so g1/g_direct stay untouched)
+    e_can1, e_can2 = str(uuid.uuid4()), str(uuid.uuid4())
+    a_can1 = models.compute_artifact_id(e_can1, g2)
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e_can1, doc_id=d1, version_id=v1, created_utc="2026-12-10T03:00:00Z",
+            stamp_provenance=False, target_param_ids=[param_id], bake_key="canopy",
+            source_file_path=src_path,
+            artifacts=[(g2, param_id, "sha-g2-v1")],
+        )
+    )
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e_can2, doc_id=d2, version_id=v2, created_utc="2026-12-10T04:00:00Z",
+            stamp_provenance=False, target_param_ids=[param_id], bake_key="canopy",
+            source_file_path=src_path,
+            artifacts=[(g2, param_id, "sha-g2-v2")],
+        )
+    )
+    row_can1, _, _ = ledger.lookup_artifact(artifact_id=a_can1)
+    assert row_can1 is not None and row_can1["supersededByExecutionId"] == e_can2
+    live_can2 = _live_doc_data(
+        doc_id=d2,
+        resolved_for_doc_id=d1,
+        version_id=v2,
+        inputs_digest="digest-1",
+        source_file_path=src_path,
+        objects=[{"rhinoObjectGuid": g2, "exists": True, "liveOutputGeometrySha256": "sha-g2-v2"}],
+        bake_owners=[{"docId": d1, "sourceParamId": param_id, "bakeKey": "canopy", "aliveOwners": [{"rhinoObjectGuid": g2, "exec": "", "aid": ""}]}],
+    )
+    st_can1 = staleness.evaluate_execution_staleness(e_can1, live_data=live_can2, live_verified=True)
+    assert st_can1["status"] == "stale"
+    assert st_can1["objects"][0]["artifactId"] == a_can1
+    assert "superseded_by_rebake" in st_can1["objects"][0]["reasons"]
+    _ = a_direct

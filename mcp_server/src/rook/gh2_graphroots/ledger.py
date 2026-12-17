@@ -300,7 +300,7 @@ def _recompute_lifecycle_for_scopes(
     *,
     rhino_doc_serial: int,
     host_gen_id: str | None,
-    seed_scopes: set[tuple[str, str, str]],
+    seed_scopes: set[tuple[str, str]],
     seed_aids: set[str],
     seed_guids: set[str],
 ) -> None:
@@ -378,7 +378,7 @@ def _recompute_lifecycle_for_scopes(
             "doc_id": doc_norm,
             "source_param_id": param_norm,
             "bake_key": bk,
-            "scope": (doc_norm, param_norm, bk) if isinstance(bk, str) and bk else None,
+            "scope": (param_norm, bk) if (param_norm and isinstance(bk, str) and bk) else None,
             "rhino_object_guid": guid_norm,
             "orig_verified": _norm_guid(row["verified_by_execution_id"]) or None,
             "orig_superseded": _norm_guid(row["superseded_by_execution_id"]) or None,
@@ -396,7 +396,7 @@ def _recompute_lifecycle_for_scopes(
                 if part and part["source_param_id"]:
                     ex["eff_param_ids"].add(part["source_param_id"])
 
-    touched_scopes: set[tuple[str, str, str]] = set(seed_scopes)
+    touched_scopes: set[tuple[str, str]] = set(seed_scopes)
     touched_aids: set[str] = set(seed_aids)
     touched_guids: set[str] = set(seed_guids)
     touched_exec_ids: set[str] = set()
@@ -422,9 +422,9 @@ def _recompute_lifecycle_for_scopes(
                     changed = True
 
         for eid, ex in compatible_execs.items():
-            ex_scopes: set[tuple[str, str, str]] = set()
+            ex_scopes: set[tuple[str, str]] = set()
             if ex["update_mode"] == "replace" and isinstance(ex["bake_key"], str) and ex["bake_key"]:
-                ex_scopes = {(ex["doc_id"], pid, ex["bake_key"]) for pid in ex["eff_param_ids"] if pid}
+                ex_scopes = {(pid, ex["bake_key"]) for pid in ex["eff_param_ids"] if pid}
             overlaps = (
                 bool(ex_scopes & touched_scopes)
                 or bool(ex["deleted_guids"] & touched_guids)
@@ -472,8 +472,6 @@ def _recompute_lifecycle_for_scopes(
                     if cand["creator_order"] >= e_order:
                         continue
                     if not _host_gen_compatible(e_hg, compatible_execs[cand["execution_id"]]["host_gen"]):
-                        continue
-                    if ex["doc_id"] and cand["doc_id"] != ex["doc_id"]:
                         continue
                     if isinstance(ex["bake_key"], str) and ex["bake_key"]:
                         if cand["bake_key"] != ex["bake_key"]:
@@ -523,8 +521,7 @@ def _recompute_lifecycle_for_scopes(
                 if not _host_gen_compatible(e_hg, compatible_execs[cand["execution_id"]]["host_gen"]):
                     continue
                 if (
-                    cand["doc_id"] == ex["doc_id"]
-                    and cand["bake_key"] == ex["bake_key"]
+                    cand["bake_key"] == ex["bake_key"]
                     and cand["source_param_id"] in ex["eff_param_ids"]
                 ):
                     if st["superseded"] is None:
@@ -683,11 +680,11 @@ def record_execution_receipt(
 
         incoming_aids: set[str] = set()
         incoming_guids: set[str] = set(deleted_guids) | set(preserved_guids)
-        seed_scopes: set[tuple[str, str, str]] = set()
+        seed_scopes: set[tuple[str, str]] = set()
         if update_mode == "replace" and isinstance(bake_key, str) and bake_key:
             for pid in raw_target_params:
                 if pid:
-                    seed_scopes.add((doc_id, pid, bake_key))
+                    seed_scopes.add((pid, bake_key))
 
         for art in artifacts:
             if not isinstance(art, dict):
@@ -702,7 +699,7 @@ def record_execution_receipt(
             incoming_aids.add(aid)
             incoming_guids.add(r_guid)
             if isinstance(art_bake_key, str) and art_bake_key and src_param_id:
-                seed_scopes.add((doc_id, src_param_id, art_bake_key))
+                seed_scopes.add((src_param_id, art_bake_key))
 
             tree_path = art.get("treePath")
             leaf_idx = art.get("leafIndex")
@@ -1066,7 +1063,6 @@ def lookup_execution(
             if pres_guids:
                 ex_created = str(ex_dict.get("createdUtc") or "")
                 ex_hg = ex_dict.get("hostGenerationId")
-                ex_doc = _norm_guid(ex_dict.get("gh2DocIdentity"))
                 ex_bk = ex_dict.get("bakeKey")
                 ex_pids = {_norm_guid(p) for p in (ex_dict.get("targetParamIds") or []) if _norm_guid(p)}
                 ex_serial = int(ex_dict.get("rhinoDocSerial") or 0)
@@ -1090,8 +1086,6 @@ def lookup_execution(
                         gkeys = set(grow.keys())
                         cand_hg = grow["creator_host_gen"] if "creator_host_gen" in gkeys else None
                         if not _host_gen_compatible(ex_hg, cand_hg):
-                            continue
-                        if ex_doc and _norm_guid(grow["doc_id"]) != ex_doc:
                             continue
                         if isinstance(ex_bk, str) and ex_bk and grow["bake_key"] != ex_bk:
                             continue
