@@ -147,6 +147,11 @@ RECONCILE_TOOLS: tuple[Tool, ...] = (
                     "default": False,
                     "description": "When no baseline exists and dry_run=false, mint initial canonical IDs and write baseline.",
                 },
+                "skip_locked_on_init": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When initialize_baseline=true and dry_run=false, exclude locked objects from baseline initialization so snapshots finalize cleanly (default false).",
+                },
                 "include_unlisted": {
                     "type": "boolean",
                     "default": False,

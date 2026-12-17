@@ -895,6 +895,131 @@ def test_ring4_copy_dedup_survives_prior_orphan_delete() -> None:
     assert any(m.after_uuid == rib_after and m.canonical_id == rib_before and m.identity_source == "command_lineage" for m in rep.matched)
 
 
+def test_ring4_polish_cross_frame_field_note_skip_locked_and_mab_guard(tmp_path: Path) -> None:
+    from rook.contextual_mab import ContextualMAB
+    from rook.reconcile import CanonicalSnapshotRecord, LineageFrame, reconcile_changes, run_reconcile_changes
+    from rook.reconcile.models import LineageObjectSummary
+
+    # 1a. Multi-frame manual Delete(p1 with field_note, p2) -> Create(merged) escalates instead of dropping note
+    p1 = "61000000-0000-4000-8000-000000000001"
+    p2 = "61000000-0000-4000-8000-000000000002"
+    merged = "62000000-0000-4000-8000-000000000001"
+    rep_esc = reconcile_changes(
+        [
+            CanonicalSnapshotRecord(p1, p1, "Brep", "Default", ShapeMetrics((0, 0, 59), (3.5, 0.2, 59.35)), role="CanopyPurlin", subsystem="SW", field_note="Bay-2 camber OK", user_strings={"rook:canonical_id": p1, "field_note": "Bay-2 camber OK"}),
+            CanonicalSnapshotRecord(p2, p2, "Brep", "Default", ShapeMetrics((0, 1.2, 59), (3.5, 1.4, 59.35)), role="CanopyPurlin", subsystem="SW", user_strings={"rook:canonical_id": p2}),
+        ],
+        [
+            CanonicalSnapshotRecord(merged, merged, "Brep", "Default", ShapeMetrics((0, 0, 58.95), (3.5, 1.42, 59.45)), role="CanopyPurlin", subsystem="SW"),
+        ],
+        lineage_frames=[
+            LineageFrame(seq=20, doc_sn=5, timestamp="", source="mcp", command_name="Delete", deleted=(LineageObjectSummary(p1, bbox_min=(0, 0, 59), bbox_max=(3.5, 0.2, 59.35)), LineageObjectSummary(p2, bbox_min=(0, 1.2, 59), bbox_max=(3.5, 1.4, 59.35)))),
+            LineageFrame(seq=21, doc_sn=5, timestamp="", source="mcp", command_name="Create", added=(LineageObjectSummary(merged, bbox_min=(0, 0, 58.95), bbox_max=(3.5, 1.42, 59.45)),)),
+        ],
+        epoch=2,
+    )
+    assert len(rep_esc.unresolved) == 1
+    assert merged in rep_esc.unresolved[0].after_uuids
+    assert set(rep_esc.unresolved[0].before_canonical_ids) == {p1, p2}
+
+    # 1b. Same-frame BooleanUnion (even with field_note) AND multi-frame Delete->Create without field_note remain deterministic
+    b1 = "63000000-0000-4000-8000-000000000001"
+    b2 = "63000000-0000-4000-8000-000000000002"
+    union_obj = "64000000-0000-4000-8000-000000000001"
+    rep_auto = reconcile_changes(
+        [
+            CanonicalSnapshotRecord(b1, b1, "Brep", "Default", ShapeMetrics((10, 0, 59), (11, 0.2, 59.2)), user_strings={"rook:canonical_id": b1}),
+            CanonicalSnapshotRecord(b2, b2, "Brep", "Default", ShapeMetrics((10.5, 0, 59), (11.5, 0.2, 59.2)), user_strings={"rook:canonical_id": b2}),
+        ],
+        [
+            CanonicalSnapshotRecord(union_obj, union_obj, "Brep", "Default", ShapeMetrics((10, 0, 59), (11.5, 0.2, 59.2))),
+        ],
+        lineage_frames=[
+            LineageFrame(seq=30, doc_sn=5, timestamp="", source="mcp", command_name="Delete", deleted=(LineageObjectSummary(b1, bbox_min=(10, 0, 59), bbox_max=(11, 0.2, 59.2)), LineageObjectSummary(b2, bbox_min=(10.5, 0, 59), bbox_max=(11.5, 0.2, 59.2)))),
+            LineageFrame(seq=31, doc_sn=5, timestamp="", source="mcp", command_name="Create", added=(LineageObjectSummary(union_obj, bbox_min=(10, 0, 59), bbox_max=(11.5, 0.2, 59.2)),)),
+        ],
+        epoch=2,
+    )
+    assert not rep_auto.unresolved and len(rep_auto.matched) == 1 and rep_auto.matched[0].reason == "lineage_merge"
+
+    # 2. skip_locked_on_init=True skips locked coordination objects and finalizes baseline cleanly
+    proj = tmp_path / "skip_locked"
+    proj.mkdir()
+    uid_unlocked = "65000000-0000-4000-8000-000000000001"
+    uid_locked = "65000000-0000-4000-8000-000000000002"
+    written_batches: list[dict[str, Any]] = []
+
+    async def locked_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 42, "hostGenerationId": "g42", "units": "Meters", "name": "L.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": uid_unlocked, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}},
+                        {"id": uid_locked, "type": "Brep", "layer": "Revit_Ref", "mode": "normal", "layerLocked": True, "bbox": {"min": [5, 0, 0], "max": [6, 1, 1]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/session/lineage":
+            return {"success": True, "data": {"latestSeq": 2, "frames": []}}
+        if endpoint == "/usertext/object-set-batch":
+            written_batches.append(data or {})
+            return {"success": True, "data": {"updated": len((data or {}).get("items") or [])}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    init_res = asyncio.run(
+        run_reconcile_changes(locked_call, {"dry_run": False, "initialize_baseline": True, "skip_locked_on_init": True, "project_root": str(proj)})
+    )["data"]
+    assert init_res["status"] == "baseline_initialized"
+    assert init_res["finalize_snapshot"] is True
+    assert init_res["committed_count"] == 1
+    assert written_batches and [i["id"] for i in written_batches[0]["items"]] == [uid_unlocked]
+
+    async def follow_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": uid_unlocked, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": dict(written_batches[0]["items"][0]["userStrings"])},
+                        {"id": uid_locked, "type": "Brep", "layer": "Revit_Ref", "mode": "normal", "layerLocked": True, "bbox": {"min": [5, 0, 0], "max": [6, 1, 1]}, "userStrings": {}},
+                    ],
+                },
+            }
+        return await locked_call(endpoint, method=method, data=data)
+
+    follow = asyncio.run(
+        run_reconcile_changes(follow_call, {"dry_run": True, "project_root": str(proj), "use_decision_provider": False})
+    )["data"]
+    assert follow["summary"]["ready_for_publish"] is True
+    assert follow["summary"]["unchanged_zero_write_count"] == 2
+    assert follow["summary"]["mutation_item_count"] == 0
+
+    # 3. ContextualMAB disables itself cleanly on stale feature-dimension ValueError
+    class _StaleDimMab:
+        calls = 0
+
+        def predict_expectations(self, _contexts: Any) -> Any:
+            _StaleDimMab.calls += 1
+            raise ValueError("XA and XB must have the same number of columns (i.e. feature dimension.)")
+
+    wrapper = ContextualMAB()
+    wrapper.mab = _StaleDimMab()  # type: ignore[assignment]
+    wrapper._is_fitted = True
+    assert wrapper.predict_expectations([0.1, 0.2]) == {}
+    assert wrapper.is_fitted is False
+    assert wrapper.predict_expectations([0.1, 0.2]) == {}
+    assert _StaleDimMab.calls == 1
+
+
 
 
 

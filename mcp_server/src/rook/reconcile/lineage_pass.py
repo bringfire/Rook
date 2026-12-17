@@ -70,6 +70,7 @@ def resolve_lineage_pass(
             live_to_roots.setdefault(rec.rhino_object_guid, set()).add(cid)
 
     truncated_uuids: set[str] = set()
+    cross_frame_uuids: set[str] = set()
     # Orphan deleted entries across bounded consecutive frames for split delete+add workflows
     orphan_deleted: list[tuple[int, str, LineageObjectSummary, set[str]]] = []
 
@@ -97,6 +98,8 @@ def resolve_lineage_pass(
                     roots.add(tag_cid)
             if roots:
                 live_to_roots.setdefault(new_u, set()).update(roots)
+            if old_u in cross_frame_uuids:
+                cross_frame_uuids.add(new_u)
 
         # In-frame deleted -> added/undeleted propagation
         frame_created = [*frame.added, *frame.undeleted]
@@ -152,6 +155,7 @@ def resolve_lineage_pass(
                 orphan_deleted = kept_orphans
                 if matched_roots:
                     live_to_roots.setdefault(created.uuid, set()).update(matched_roots)
+                    cross_frame_uuids.add(created.uuid)
 
     valid_before = set(unmatched_before.keys())
     candidate_roots_by_after: dict[str, tuple[str, ...]] = {}
@@ -194,6 +198,14 @@ def resolve_lineage_pass(
             consumed_before.add(parent_cid)
             consumed_after.add(after_uuid)
         else:
+            # Same-frame atomic commands (_BooleanUnion, _Split) resolve deterministically;
+            # multi-frame manual Delete -> Create pairings touching a human field_note defer
+            # to Pass 3 / DecisionProvider so the designer confirms whether the note carries forward.
+            if after_uuid in cross_frame_uuids and any(
+                unmatched_before[r].field_note and unmatched_before[r].field_note.strip()
+                for r in roots
+            ):
+                continue
             # 1:N split or N:1 merge/boolean: mint fresh lowercase UUIDv4 with bounded derived_from
             encoded_df, _ = encode_derived_from(roots)
             import json

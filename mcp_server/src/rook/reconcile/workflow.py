@@ -226,8 +226,13 @@ async def run_reconcile_changes(
                 },
             }
 
+        skip_locked_on_init = bool(arguments.get("skip_locked_on_init", False))
+        skipped_on_init_count = 0
         init_muts: list[TagMutationItem] = []
         for rec in live.records:
+            if skip_locked_on_init and rec.rhino_object_guid in live.locked_object_ids:
+                skipped_on_init_count += 1
+                continue
             if is_valid_canonical_uuid(rec.user_strings.get(KEY_CANONICAL_ID)):
                 continue
             init_muts.append(
@@ -239,6 +244,10 @@ async def run_reconcile_changes(
                         KEY_IDENTITY_EPOCH: "1",
                     },
                 )
+            )
+        if skipped_on_init_count:
+            warnings.append(
+                f"Skipped {skipped_on_init_count} locked object(s) during baseline initialization (skip_locked_on_init=true)."
             )
         existing_us = {r.rhino_object_guid: r.user_strings for r in live.records}
         batch_res = await apply_tag_mutations_async(
