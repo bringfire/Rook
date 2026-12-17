@@ -825,7 +825,16 @@ namespace Rook.Gh2
             return true;
         }
 
-        public static Guid DeriveDeterministicBakeProcessGuid(Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
+        public static Guid DeriveDeterministicBakeProcessGuid(Guid sourceParamId, string bakeKey)
+        {
+            var canonical = $"gh2-port|{sourceParamId:D}|{bakeKey}";
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+            Span<byte> guidBytes = stackalloc byte[16];
+            hash.AsSpan(0, 16).CopyTo(guidBytes);
+            return new Guid(guidBytes);
+        }
+
+        public static Guid DeriveLegacyDocScopedBakeProcessGuid(Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
         {
             var canonical = $"{gh2DocIdentity:D}|{sourceParamId:D}|{bakeKey}";
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));

@@ -1282,11 +1282,15 @@ namespace Rook.Gh2.Tests
             var docId = Guid.Parse("11111111-1111-1111-1111-111111111111");
             var paramA = Guid.Parse("22222222-2222-2222-2222-222222222222");
             var paramB = Guid.Parse("33333333-3333-3333-3333-333333333333");
-            var gA1 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramA, "panels");
-            var gA2 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramA, "panels");
-            var gB = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramB, "panels");
+            var gA1 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramA, "panels");
+            var gA2 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramA, "panels");
+            var gAOtherKey = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramA, "other_key");
+            var gB = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(paramB, "panels");
+            var gALegacy = Gh2EditValueParsers.DeriveLegacyDocScopedBakeProcessGuid(docId, paramA, "panels");
             Assert.Equal(gA1, gA2);
+            Assert.NotEqual(gA1, gAOtherKey);
             Assert.NotEqual(gA1, gB);
+            Assert.NotEqual(gA1, gALegacy);
 
             var ledger = new Gh2BakeLedger();
             var o1 = Guid.NewGuid();

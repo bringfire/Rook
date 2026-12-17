@@ -57,7 +57,9 @@ namespace Rook.Gh2
         bool BakeKeyMatchesTarget,
         bool StampProvenanceValid,
         IReadOnlyList<string> PriorManagedKeys,
-        IReadOnlyDictionary<string, string?> PriorManagedValues);
+        IReadOnlyDictionary<string, string?> PriorManagedValues,
+        string? StoredCandidateGeomSha = null,
+        string? StoredCommittedGeomKey = null);
 
     internal sealed record DesiredSlotState(
         string? GeometrySha256,
@@ -75,7 +77,8 @@ namespace Rook.Gh2
         int WireDensity,
         int Mode,
         bool RequireValidStamp,
-        IReadOnlyDictionary<string, string> DesiredMetaStrings);
+        IReadOnlyDictionary<string, string> DesiredMetaStrings,
+        string? CandidateGeomSha = null);
 
     internal sealed record ManagedMetaDiffResult(
         bool AllMatch,
@@ -98,6 +101,7 @@ namespace Rook.Gh2
     internal static class Gh2BakePlanner
     {
         public const string ManagedMetaKeysDictionaryKey = "Rook.ManagedMetaKeys";
+        public const string BakeGeomWitnessDictionaryKey = "Rook.BakeGeomWitness";
         public const string ProvenanceUserStringKey = "rook.provenance.v1";
 
         public const int MaxMetaKeysPerObject = 32;
@@ -183,10 +187,44 @@ namespace Rook.Gh2
             return BakeSlotAction.SkipUnchanged;
         }
 
-        private static bool IsGeometryEqual(PriorSlotState prior, DesiredSlotState desired)
-            => prior.ExactGeometryMatches
-               && !string.IsNullOrEmpty(desired.GeometrySha256)
-               && string.Equals(prior.GeometrySha256, desired.GeometrySha256, StringComparison.OrdinalIgnoreCase);
+        internal static bool IsGeometryEqual(PriorSlotState prior, DesiredSlotState desired)
+        {
+            if (prior.ExactGeometryMatches
+                && !string.IsNullOrEmpty(desired.GeometrySha256)
+                && string.Equals(prior.GeometrySha256, desired.GeometrySha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Commit-normalized witness: curved OpenNURBS Breps (e.g., Surface.CreateExtrusion + CapPlanarHoles)
+            // normalize on RhinoDoc commit so pre-commit DataCRC(0) differs from doc-committed DataCRC(0).
+            if (!string.IsNullOrEmpty(desired.CandidateGeomSha)
+                && !string.IsNullOrEmpty(prior.StoredCandidateGeomSha)
+                && string.Equals(prior.StoredCandidateGeomSha, desired.CandidateGeomSha, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(prior.GeometrySha256)
+                && !string.IsNullOrEmpty(prior.StoredCommittedGeomKey)
+                && string.Equals(prior.GeometrySha256, prior.StoredCommittedGeomKey, StringComparison.OrdinalIgnoreCase)
+                && HasMatchingGeometryTypePrefix(prior.GeometrySha256, desired.GeometrySha256))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool HasMatchingGeometryTypePrefix(string? leftKey, string? rightKey)
+        {
+            if (string.IsNullOrEmpty(leftKey) || string.IsNullOrEmpty(rightKey))
+                return false;
+            var leftColon = leftKey.IndexOf(':');
+            var rightColon = rightKey.IndexOf(':');
+            if (leftColon <= 0 || rightColon <= 0 || leftColon != rightColon)
+                return false;
+            return string.Equals(
+                leftKey.Substring(0, leftColon),
+                rightKey.Substring(0, rightColon),
+                StringComparison.Ordinal);
+        }
 
         private static bool AreAttributesEqual(PriorSlotState prior, DesiredSlotState desired)
         {

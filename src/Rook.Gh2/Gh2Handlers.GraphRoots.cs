@@ -449,15 +449,22 @@ namespace Rook.Gh2
                             if (ro != null && !ro.IsDeleted) AddOwner(ro);
                         }
 
-                        var processGuid = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(dGuid, pGuid, bk);
-                        if (allLiveBakedByProcess.TryGetValue(processGuid, out var foundList))
+                        var candidateProcessGuids = new[]
                         {
-                            foreach (var ro in foundList)
+                            Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(pGuid, bk),
+                            Gh2EditValueParsers.DeriveLegacyDocScopedBakeProcessGuid(dGuid, pGuid, bk),
+                        };
+                        foreach (var processGuid in candidateProcessGuids)
+                        {
+                            if (allLiveBakedByProcess.TryGetValue(processGuid, out var foundList))
                             {
-                                if (BakeKey.HarvestFromObject(ro, out var hk) == BakeDataState.Valid &&
-                                    string.Equals(hk.ProcessName, bk, StringComparison.Ordinal))
+                                foreach (var ro in foundList)
                                 {
-                                    AddOwner(ro);
+                                    if (BakeKey.HarvestFromObject(ro, out var hk) == BakeDataState.Valid &&
+                                        string.Equals(hk.ProcessName, bk, StringComparison.Ordinal))
+                                    {
+                                        AddOwner(ro);
+                                    }
                                 }
                             }
                         }
