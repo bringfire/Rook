@@ -164,6 +164,15 @@ def test_grasshopper2_skill_mirrors_and_gh1_handoffs_preserve_stage_guard() -> N
         "gh2_bake",
         "gh2_provenance",
         "Rook.Gh2.Reader.Cli topology <file> --table gh2/contracts/examined-types-table.json --limits gh2/contracts/limits.json",
+        "knowledge\\gh2\\examples\\curriculum",
+        "unit-01-basics-and-editing.ghz",
+        "unit-02-datatrees-and-modifiers.ghz",
+        "unit-03-metadata-pipelines.ghz",
+        "unit-04-rhino-referencing.ghz",
+        "unit-05-scripting-csharp-py3.ghz",
+        "unit-06-clusters-and-groups.ghz",
+        "unit-07-baking-provenance-graphroots.ghz",
+        "gh2_knowledge_index",
         "gh2_record_learning",
     ):
         assert required in skill_text

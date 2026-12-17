@@ -1717,6 +1717,71 @@ def create_env_examples(install_dir: Path, chirp_dir: Path | None = None) -> Non
             print(f"Created {chirp_example}")
 
 
+def prebuild_gh2_knowledge_index(
+    install_dir: Path,
+    runtime_root: Path,
+    managed_python: str | Path,
+) -> bool:
+    """Best-effort offline build of gh2-knowledge.sqlite3 during install/repair."""
+    bundled_root = install_dir / "knowledge" / "gh2"
+    if not (bundled_root / "manifest.json").is_file():
+        return False
+
+    _, data_dir, _ = get_runtime_paths(runtime_root)
+    gh2_data_dir = runtime_root / "gh2"
+    env = os.environ.copy()
+    env["ROOK_INSTALL_ROOT"] = str(install_dir)
+    env["ROOK_DATA_DIR"] = str(data_dir)
+    env["ROOK_GH2_DATA_DIR"] = str(gh2_data_dir)
+    env["ROOK_MODE"] = "release"
+
+    try:
+        result = subprocess.run(
+            [
+                str(managed_python),
+                "-I",
+                "-m",
+                "rook.gh2_knowledge",
+                "--storage-root",
+                str(gh2_data_dir),
+                "--bundled-root",
+                str(bundled_root),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        _INSTALL_LOGGER.warning("prebuild_gh2_knowledge_index failed to run: %r", exc)
+        print(
+            f"WARNING: Could not pre-build offline GH2 knowledge index ({exc}); "
+            "run gh2_knowledge_index later."
+        )
+        return False
+
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
+        if len(detail) > 400:
+            detail = detail[:400] + "..."
+        _INSTALL_LOGGER.warning(
+            "prebuild_gh2_knowledge_index exited %s: %s", result.returncode, detail
+        )
+        print(
+            f"WARNING: Could not pre-build offline GH2 knowledge index ({detail}); "
+            "run gh2_knowledge_index later."
+        )
+        return False
+
+    _INSTALL_LOGGER.info("GH2 offline knowledge index built at %s", gh2_data_dir)
+    print("GH2 offline knowledge index built.")
+    return True
+
+
 def _copy_children(
     source_root: Path,
     target_root: Path,
@@ -2598,6 +2663,10 @@ def main() -> int:
 
         # Step 8: Create .env.example templates
         create_env_examples(install_dir, chirp_dir)
+
+        # Step 8b: Pre-build offline GH2 knowledge SQLite index (best-effort, non-fatal)
+        if args.knowledge or args.rhino9:
+            prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_python)
 
         # Step 9: Validate
         if args.skip_validation:

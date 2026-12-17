@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -786,3 +787,117 @@ def test_bare_bundled_cpython_runs_candidate_doctor_without_anyio_or_mcp(
     assert result.returncode in (0, 1), result.stderr
     payload = json.loads(result.stdout)
     assert isinstance(payload.get("checks"), list)
+
+
+def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rook.gh2_knowledge import store
+
+    pi = _load_post_install()
+    install_dir = tmp_path / "app"
+    runtime_root = tmp_path / "local" / "Rook"
+    bundled_target = install_dir / "knowledge" / "gh2"
+    shutil.copytree(REPO_ROOT / "knowledge" / "gh2", bundled_target)
+
+    gh2_data_dir = runtime_root / "gh2"
+    store.record_user_note(
+        note_id="custom_facade",
+        note_type="topic",
+        title="Custom Facade Note",
+        summary="Keep custom facade louver spacing parametric.",
+        storage_root=gh2_data_dir,
+    )
+
+    empty_r9 = tmp_path / "empty-r9"
+    empty_r9.mkdir()
+    monkeypatch.setenv("ROOK_RHINO9_GH2_DIR", str(empty_r9))
+
+    assert pi.prebuild_gh2_knowledge_index(install_dir, runtime_root, sys.executable) is True
+    assert (gh2_data_dir / "gh2-knowledge.sqlite3").is_file()
+
+    res = store.query_knowledge(
+        query="curriculum",
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+    )
+    assert res["indexStatus"] == "indexed"
+    assert res["bundledCorpusIndexed"] is True
+
+    user_res = store.query_knowledge(
+        query="louver",
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+    )
+    assert any(item["itemId"] == "user:custom_facade" for item in user_res["items"])
+
+
+def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_skipped_in_verify_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pi = _load_post_install()
+    install_dir = tmp_path / "app"
+    runtime_root = tmp_path / "local" / "Rook"
+    _seed_install_dir(install_dir, with_knowledge=True)
+    managed_py = _seed_managed_venv(runtime_root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pi.subprocess, "run", mock.Mock(side_effect=OSError("boom")))
+        assert pi.prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_py) is False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            pi.subprocess,
+            "run",
+            mock.Mock(return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="err")),
+        )
+        assert pi.prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_py) is False
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    monkeypatch.setattr(pi, "install_mcp_server", lambda *_a, **_kw: managed_py)
+    monkeypatch.setattr(pi, "cleanup_retired_codex_skills", lambda *_a, **_kw: [])
+    monkeypatch.setattr(pi, "install_user_assets", lambda *_a, **_kw: True)
+    monkeypatch.setattr(pi, "create_env_examples", lambda *_a, **_kw: None)
+    monkeypatch.setattr(pi, "write_chat_service_manifest", lambda *_a, **_kw: True)
+
+    prebuild_mock = mock.Mock(return_value=False)
+    monkeypatch.setattr(pi, "prebuild_gh2_knowledge_index", prebuild_mock)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir",
+            str(install_dir),
+            "--mcp-server-dir",
+            str(install_dir / "mcp_server"),
+            "--runtime-root",
+            str(runtime_root),
+            "--knowledge",
+            "--skip-chat-manifest",
+            "--skip-validation",
+        ],
+    )
+    assert pi.main() == 0
+    assert prebuild_mock.call_count == 1
+
+    prebuild_mock.reset_mock()
+    monkeypatch.setattr(pi, "validate", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir",
+            str(install_dir),
+            "--mcp-server-dir",
+            str(install_dir / "mcp_server"),
+            "--runtime-root",
+            str(runtime_root),
+            "--knowledge",
+            "--verify-only",
+        ],
+    )
+    assert pi.main() == 0
+    assert prebuild_mock.call_count == 0
