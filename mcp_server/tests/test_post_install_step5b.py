@@ -946,12 +946,34 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
     )
     assert any(item["itemId"] == "lib:test-io-id-1" for item in after_missing_fallback["items"])
 
-    # Without external knowledge/gh2 on disk, prebuild omits --bundled-root and fails closed if _bundled is also absent.
+    # Without external knowledge/gh2 on disk, missing _bundled fails closed without creating an empty index.
     install_no_knowledge = tmp_path / "app-no-knowledge"
     install_no_knowledge.mkdir()
     runtime_no_knowledge = tmp_path / "local-no-knowledge" / "Rook"
-    assert pi.prebuild_gh2_knowledge_index(install_no_knowledge, runtime_no_knowledge, sys.executable) is False
+    empty_pkg = tmp_path / "empty_pkg" / "rook" / "gh2_knowledge"
+    empty_pkg.mkdir(parents=True)
+    (empty_pkg / "store.py").write_text("", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setenv("ROOK_INSTALL_ROOT", str(install_no_knowledge))
+        patch.setenv("ROOK_DATA_DIR", str(runtime_no_knowledge / "data"))
+        patch.setenv("ROOK_MODE", "release")
+        patch.setattr(runtime_paths, "_cached_runtime_paths", None)
+        patch.setattr(store, "__file__", str(empty_pkg / "store.py"))
+        with pytest.raises(models.CorpusRootError) as missing_exc:
+            service.build_offline_knowledge_index(storage_root=runtime_no_knowledge / "gh2")
+        assert missing_exc.value.error_code == "invalid_bundled_root"
     assert not (runtime_no_knowledge / "gh2" / "gh2-knowledge.sqlite3").exists()
+
+    # Subprocess prebuild omits --bundled-root and matches whether the executing Python ships _bundled.
+    store_pkg_dir = Path(store.__file__).resolve().parent
+    has_wheel_bundled = (store_pkg_dir / "_bundled" / "manifest.json").is_file() and (
+        store_pkg_dir / "_bundled" / "notes"
+    ).is_dir()
+    assert (
+        pi.prebuild_gh2_knowledge_index(install_no_knowledge, runtime_no_knowledge, sys.executable)
+        is has_wheel_bundled
+    )
+    assert (runtime_no_knowledge / "gh2" / "gh2-knowledge.sqlite3").is_file() is has_wheel_bundled
 
     seen_cmds: list[list[str]] = []
     with monkeypatch.context() as patch:
@@ -966,23 +988,24 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
     assert "--bundled-root" not in seen_cmds[0]
 
     # When packaged wheel _bundled layout exists, automatic fallback indexes curated notes and curriculum units.
+    runtime_wheel = tmp_path / "local-wheel-fallback" / "Rook"
     wheel_pkg = tmp_path / "wheel_site" / "rook" / "gh2_knowledge"
     shutil.copytree(REPO_ROOT / "knowledge" / "gh2", wheel_pkg / "_bundled")
     (wheel_pkg / "store.py").write_text("", encoding="utf-8")
     with monkeypatch.context() as patch:
         patch.setenv("ROOK_INSTALL_ROOT", str(install_no_knowledge))
-        patch.setenv("ROOK_DATA_DIR", str(runtime_no_knowledge / "data"))
+        patch.setenv("ROOK_DATA_DIR", str(runtime_wheel / "data"))
         patch.setenv("ROOK_MODE", "release")
         patch.setattr(runtime_paths, "_cached_runtime_paths", None)
         patch.setattr(store, "__file__", str(wheel_pkg / "store.py"))
-        summary = service.build_offline_knowledge_index(storage_root=runtime_no_knowledge / "gh2")
+        summary = service.build_offline_knowledge_index(storage_root=runtime_wheel / "gh2")
     assert summary["countsBySource"]["curated_note"] == 27
     assert summary["countsBySource"]["curriculum_ghz"] == 7
 
     no_k_curated = store.query_knowledge(
         query="slider",
         source_kinds=["curated_note"],
-        storage_root=runtime_no_knowledge / "gh2",
+        storage_root=runtime_wheel / "gh2",
         bundled_root=bundled_target,
     )
     assert no_k_curated["indexStatus"] == "indexed"
@@ -991,7 +1014,7 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
     no_k_curriculum = store.query_knowledge(
         query="basics",
         source_kinds=["curriculum_ghz"],
-        storage_root=runtime_no_knowledge / "gh2",
+        storage_root=runtime_wheel / "gh2",
         bundled_root=bundled_target,
     )
     assert any(item["itemId"].startswith("curriculum:") for item in no_k_curriculum["items"])
