@@ -1059,7 +1059,16 @@ namespace Rook.Gh2
                             {
                                 try
                                 {
+                                    var wasRecordingBeforeUndo = rdoc.UndoRecordingIsActive;
                                     rolledBack = rdoc.Undo();
+                                    if (rolledBack && !wasRecordingBeforeUndo && rdoc.UndoRecordingIsActive)
+                                    {
+                                        var leakedUndoSn = rdoc.CurrentUndoRecordSerialNumber;
+                                        if (leakedUndoSn > 0)
+                                        {
+                                            rdoc.EndUndoRecord(leakedUndoSn);
+                                        }
+                                    }
                                     if (rolledBack)
                                     {
                                         foreach (var ag in addedGuidsForRollbackCheck)

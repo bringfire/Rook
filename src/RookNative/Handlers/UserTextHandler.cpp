@@ -1118,7 +1118,7 @@ struct BatchUndoGuard
             const bool isTopRecording = (doc->CurrentUndoRecordSerialNumber() == sn);
             const bool ended = doc->EndUndoRecord(sn);
             if (isTopRecording && ended && mutatedCountRef > 0)
-                rolledBack = doc->Undo();
+                rolledBack = SafeDocUndo(doc);
         }
         sn = 0;
         return rolledBack;

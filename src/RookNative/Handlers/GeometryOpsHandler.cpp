@@ -672,7 +672,7 @@ void HandleUndo(const httplib::Request& req, httplib::Response& res)
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         WriteResult wr;
 
-        if (pDoc->Undo())
+        if (SafeDocUndo(pDoc))
         {
             wr.success = true;
             wr.data = "Undo successful";
@@ -719,7 +719,7 @@ void HandleRedo(const httplib::Request& req, httplib::Response& res)
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         WriteResult wr;
 
-        if (pDoc->Redo())
+        if (SafeDocRedo(pDoc))
         {
             wr.success = true;
             wr.data = "Redo successful";

@@ -42,12 +42,13 @@ from rook.speckle.principals import PrincipalStorage  # noqa: E402
 
 
 def _discover_port(preferred_host: str, explicit_port: int | None) -> tuple[int, str]:
+    headers = {"X-Rook-Client": "rook-m1-verify"}
     if explicit_port:
         base = f"http://127.0.0.1:{explicit_port}"
-        r = httpx.get(f"{base}/ping", headers={"X-Rook-Client": "rook-m1-verify"}, timeout=5.0)
-        r.raise_for_status()
-        data = r.json()["data"]
-        return explicit_port, str(data.get("hostGenerationId") or "")
+        httpx.get(f"{base}/ping", headers=headers, timeout=5.0).raise_for_status()
+        d = httpx.get(f"{base}/document", headers=headers, timeout=5.0)
+        d.raise_for_status()
+        return explicit_port, str((d.json().get("data") or {}).get("hostGenerationId") or "")
 
     roots = [
         Path(os.environ.get("LOCALAPPDATA", "")) / "Rook" / "discovery",
@@ -57,25 +58,21 @@ def _discover_port(preferred_host: str, explicit_port: int | None) -> tuple[int,
     for root in roots:
         if not root.is_dir():
             continue
-        for p in glob.glob(str(root / "*.json")):
+        for p in glob.glob(str(root / "instance-*-native.json")):
             try:
                 doc = json.loads(Path(p).read_text(encoding="utf-8"))
                 port = int(doc.get("port", 0))
                 if port <= 0:
                     continue
-                r = httpx.get(
-                    f"http://127.0.0.1:{port}/ping",
-                    headers={"X-Rook-Client": "rook-m1-verify"},
-                    timeout=3.0,
-                )
+                r = httpx.get(f"http://127.0.0.1:{port}/ping", headers=headers, timeout=3.0)
                 if r.status_code == 200:
-                    pdata = r.json().get("data") or {}
-                    major = pdata.get("rhinoMajorVersion")
+                    d = httpx.get(f"http://127.0.0.1:{port}/document", headers=headers, timeout=3.0)
+                    ddata = (d.json().get("data") or {}) if d.status_code == 200 else {}
                     candidates.append(
                         {
                             "port": port,
-                            "major": major,
-                            "hostGenerationId": pdata.get("hostGenerationId") or doc.get("hostGenerationId") or "",
+                            "major": doc.get("rhinoMajorVersion"),
+                            "hostGenerationId": ddata.get("hostGenerationId") or doc.get("hostGenerationId") or "",
                         }
                     )
             except Exception:
@@ -265,9 +262,16 @@ def run_native_checks(api: LiveClient, host_gen_id: str) -> None:
         print("[4/6] Duplicate-Canonical-ID Guard live POST /copy dedup verified.")
 
         # [5/6] Staged .3dm canonical UUID remapping verification under trusted PrincipalStorage tmp_dir
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        trusted_data_root: Path | None = (
+            Path(os.environ["ROOK_DATA_DIR"])
+            if os.environ.get("ROOK_INSTALL_ROOT") and os.environ.get("ROOK_DATA_DIR")
+            else (Path(local_app_data) / "Rook" / "data" if local_app_data else None)
+        )
         storage = PrincipalStorage.for_principal(
             canonical_origin="https://app.speckle.systems",
             user_id="m1-live-verify",
+            data_root=trusted_data_root,
         )
         storage.ensure_dirs()
         stage_name = f"m1_check_{uuid.uuid4().hex[:8]}.3dm"
@@ -326,7 +330,23 @@ def run_native_checks(api: LiveClient, host_gen_id: str) -> None:
         assert merged_id in sg_ids and clone_id in sg_ids, (
             f"Restored objects missing from CSceneGraph after /undo (OnUnDeleteObject): {sorted(sg_ids)}"
         )
-        print(f"[6/6] Undo + CSceneGraph OnUnDeleteObject verified (nodes={len(sg_nodes)}).")
+        undo_state = api.post(
+            "/execute",
+            {
+                "code": (
+                    "import Rhino\n"
+                    "d = Rhino.RhinoDoc.ActiveDoc\n"
+                    "print('undo_active=', d.UndoActive, 'redo_active=', d.RedoActive)\n"
+                ),
+                "language": "python",
+                "documentSerialNumber": doc_sn,
+            },
+        )
+        undo_out = str(undo_state.get("output") or "")
+        assert "undo_active= False redo_active= False" in undo_out, (
+            f"POST /undo left UndoActive/RedoActive stuck true: {undo_out}"
+        )
+        print(f"[6/6] Undo + post-undo clean state + CSceneGraph OnUnDeleteObject verified (nodes={len(sg_nodes)}).")
     finally:
         if staged_file_path is not None and staged_file_path.exists():
             try:
