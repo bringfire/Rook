@@ -2434,10 +2434,11 @@ def main() -> int:
     parser.add_argument("--ghmedia-candidate-dir", default=None, help="Staged GhMedia candidate dir")
     parser.add_argument("--knowledge", action="store_true", help="Validate knowledge stores deployment")
     parser.add_argument("--check-chat-manifests", action="store_true", help="Validate live RookChatService.json manifests")
-    parser.add_argument("--verify-only", action="store_true", help="Run steady-state validation only without mutating venvs/Prime/configs")
     parser.add_argument("--tx-backup-id", default=None, help="Transaction backup identifier for safe venv rollback")
-    parser.add_argument("--uninstall", action="store_true", help="Run uninstall cleanup")
-    parser.add_argument("--prebuild-gh2-index", action="store_true", help="Best-effort offline build of the default GH2 knowledge SQLite index")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--verify-only", action="store_true", help="Run steady-state validation only without mutating venvs/Prime/configs")
+    mode_group.add_argument("--uninstall", action="store_true", help="Run uninstall cleanup")
+    mode_group.add_argument("--prebuild-gh2-index", action="store_true", help="Best-effort offline build of the default GH2 knowledge SQLite index")
     parser.add_argument("--skip-chirp-install", action="store_true", help="Skip Chirp venv refresh while still using the supplied Chirp directory in generated config")
     parser.add_argument("--skip-validation", action="store_true", help="Skip post-install validation checks")
     parser.add_argument("--skip-chat-manifest", action="store_true", help="Skip writing Rhino chat service manifest (caller manages host manifests)")
@@ -2699,11 +2700,6 @@ def main() -> int:
         # Step 8: Create .env.example templates
         create_env_examples(install_dir, chirp_dir)
 
-        # Step 8b: Pre-build offline GH2 knowledge SQLite index on standalone runs only
-        # (Inno pre-swap passes --skip-validation and runs --prebuild-gh2-index post-commit)
-        if (not args.skip_validation) and (args.knowledge or args.rhino9 or rhino9_candidate_dir is not None):
-            prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_python)
-
         # Step 9: Validate
         if args.skip_validation:
             print("\nValidation skipped by request.")
@@ -2732,6 +2728,11 @@ def main() -> int:
             if not all_ok:
                 print("\nSetup failed validation.")
                 return 1
+
+            # Step 9b: Pre-build offline GH2 knowledge SQLite index on standalone runs after validation passes
+            # (Inno pre-swap passes --skip-validation and invokes --prebuild-gh2-index post-commit)
+            if args.knowledge or args.rhino9 or rhino9_candidate_dir is not None:
+                prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_python)
 
         print("\nSetup complete!")
         print("Next steps:")

@@ -793,7 +793,8 @@ def test_bare_bundled_cpython_runs_candidate_doctor_without_anyio_or_mcp(
 def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rook.gh2_knowledge import models, store
+    from rook import runtime_paths
+    from rook.gh2_knowledge import models, service, store
 
     pi = _load_post_install()
     install_dir = tmp_path / "app"
@@ -896,18 +897,104 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
     )
     assert any(item["itemId"] == "lib:test-io-id-1" for item in after_bad["items"])
 
-    # Without external knowledge/gh2 on disk, prebuild omits --bundled-root and still indexes bundled fallback.
+    # Empty explicit --bundled-root (manifest + empty notes/) must fail closed and leave existing rows intact.
+    empty_bundle = tmp_path / "empty-bundle"
+    (empty_bundle / "notes").mkdir(parents=True)
+    (empty_bundle / "manifest.json").write_text(
+        '{"schemaVersion":"rook.gh2.knowledge/1","noteCount":0,"notes":[]}',
+        encoding="utf-8",
+    )
+    empty_res = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            "-I",
+            "-m",
+            "rook.gh2_knowledge",
+            "--storage-root",
+            str(gh2_data_dir),
+            "--bundled-root",
+            str(empty_bundle),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert empty_res.returncode != 0
+    assert "invalid_bundled_root" in empty_res.stderr
+    after_empty_curated = store.query_knowledge(
+        query="curriculum",
+        source_kinds=["curated_note"],
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+    )
+    assert any(item["itemId"].startswith("curated:") for item in after_empty_curated["items"])
+
+    # Missing automatic fallback root must also fail closed and leave existing rows intact.
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "resolve_bundled_gh2_knowledge_root", lambda: tmp_path / "missing-fallback")
+        with pytest.raises(models.CorpusRootError) as exc_info:
+            service.build_offline_knowledge_index(storage_root=gh2_data_dir)
+        assert exc_info.value.error_code == "invalid_bundled_root"
+    after_missing_fallback = store.query_knowledge(
+        query="LiveK1TestNode",
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+    )
+    assert any(item["itemId"] == "lib:test-io-id-1" for item in after_missing_fallback["items"])
+
+    # Without external knowledge/gh2 on disk, prebuild omits --bundled-root and fails closed if _bundled is also absent.
     install_no_knowledge = tmp_path / "app-no-knowledge"
     install_no_knowledge.mkdir()
     runtime_no_knowledge = tmp_path / "local-no-knowledge" / "Rook"
-    assert pi.prebuild_gh2_knowledge_index(install_no_knowledge, runtime_no_knowledge, sys.executable) is True
-    no_k_res = store.query_knowledge(
-        query="curriculum",
+    assert pi.prebuild_gh2_knowledge_index(install_no_knowledge, runtime_no_knowledge, sys.executable) is False
+    assert not (runtime_no_knowledge / "gh2" / "gh2-knowledge.sqlite3").exists()
+
+    seen_cmds: list[list[str]] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            pi.subprocess,
+            "run",
+            lambda cmd, **_kw: seen_cmds.append(list(cmd))
+            or subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr=""),
+        )
+        assert pi.prebuild_gh2_knowledge_index(install_no_knowledge, runtime_no_knowledge, sys.executable) is True
+    assert len(seen_cmds) == 1
+    assert "--bundled-root" not in seen_cmds[0]
+
+    # When packaged wheel _bundled layout exists, automatic fallback indexes curated notes and curriculum units.
+    wheel_pkg = tmp_path / "wheel_site" / "rook" / "gh2_knowledge"
+    shutil.copytree(REPO_ROOT / "knowledge" / "gh2", wheel_pkg / "_bundled")
+    (wheel_pkg / "store.py").write_text("", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setenv("ROOK_INSTALL_ROOT", str(install_no_knowledge))
+        patch.setenv("ROOK_DATA_DIR", str(runtime_no_knowledge / "data"))
+        patch.setenv("ROOK_MODE", "release")
+        patch.setattr(runtime_paths, "_cached_runtime_paths", None)
+        patch.setattr(store, "__file__", str(wheel_pkg / "store.py"))
+        summary = service.build_offline_knowledge_index(storage_root=runtime_no_knowledge / "gh2")
+    assert summary["countsBySource"]["curated_note"] == 27
+    assert summary["countsBySource"]["curriculum_ghz"] == 7
+
+    no_k_curated = store.query_knowledge(
+        query="slider",
+        source_kinds=["curated_note"],
         storage_root=runtime_no_knowledge / "gh2",
         bundled_root=bundled_target,
     )
-    assert no_k_res["indexStatus"] == "indexed"
-    assert no_k_res["bundledCorpusIndexed"] is True
+    assert no_k_curated["indexStatus"] == "indexed"
+    assert no_k_curated["bundledCorpusIndexed"] is True
+    assert any(item["itemId"].startswith("curated:") for item in no_k_curated["items"])
+    no_k_curriculum = store.query_knowledge(
+        query="basics",
+        source_kinds=["curriculum_ghz"],
+        storage_root=runtime_no_knowledge / "gh2",
+        bundled_root=bundled_target,
+    )
+    assert any(item["itemId"].startswith("curriculum:") for item in no_k_curriculum["items"])
 
 
 def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_wiring(
@@ -1048,3 +1135,43 @@ def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_wiring(
     assert prebuild_mock.call_count == 1
     assert not summary_path.exists()
     assert (runtime_root / "installer-cache" / "keep.txt").is_file()
+
+    # Standalone failed validation must NOT run prebuild.
+    prebuild_mock.reset_mock()
+    monkeypatch.setattr(pi, "validate", lambda *_a, **_kw: False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir",
+            str(install_dir),
+            "--mcp-server-dir",
+            str(install_dir / "mcp_server"),
+            "--runtime-root",
+            str(runtime_root),
+            "--knowledge",
+        ],
+    )
+    assert pi.main() == 1
+    assert prebuild_mock.call_count == 0
+
+    # Conflicting mode flags (--verify-only + --prebuild-gh2-index) are rejected cleanly.
+    prebuild_mock.reset_mock()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir",
+            str(install_dir),
+            "--runtime-root",
+            str(runtime_root),
+            "--verify-only",
+            "--prebuild-gh2-index",
+        ],
+    )
+    with pytest.raises(SystemExit) as sys_exc:
+        pi.main()
+    assert sys_exc.value.code == 2
+    assert prebuild_mock.call_count == 0

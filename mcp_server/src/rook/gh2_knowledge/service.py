@@ -30,9 +30,11 @@ from .models import (
 from .parsers import discover_rhino9_corpus_root, parse_installed_rhino9_corpus
 from .store import (
     commit_index_projection,
+    load_bundled_notes,
     query_knowledge,
     read_existing_index_meta,
     record_user_note,
+    resolve_bundled_gh2_knowledge_root,
     resolve_knowledge_db_path,
 )
 
@@ -320,15 +322,22 @@ def build_offline_knowledge_index(
     """Build or refresh the GH2 SQLite FTS5 knowledge index without requiring a running Rhino host."""
     db_path = resolve_knowledge_db_path(storage_root)
     data_dir = db_path.parent
-    bundled_path = Path(bundled_root) if bundled_root is not None else None
-    if bundled_path is not None and not (
-        bundled_path.is_dir()
-        and (bundled_path / "manifest.json").is_file()
-        and (bundled_path / "notes").is_dir()
+    effective_bundled = (
+        Path(bundled_root) if bundled_root is not None else resolve_bundled_gh2_knowledge_root()
+    )
+    if not (
+        effective_bundled.is_dir()
+        and (effective_bundled / "manifest.json").is_file()
+        and (effective_bundled / "notes").is_dir()
     ):
         raise CorpusRootError(
             "invalid_bundled_root",
-            f"bundled_root is missing manifest.json or notes/: {bundled_path}",
+            f"Bundled GH2 knowledge corpus is missing manifest.json or notes/: {effective_bundled}",
+        )
+    if not load_bundled_notes(effective_bundled):
+        raise CorpusRootError(
+            "invalid_bundled_root",
+            f"Bundled GH2 knowledge corpus contains no valid curated notes: {effective_bundled}",
         )
     rhino9_dir, _dir_kind, _ = discover_rhino9_corpus_root(explicit_rhino9_dir, data_dir=data_dir)
     existing_meta = read_existing_index_meta(storage_root)
@@ -344,7 +353,7 @@ def build_offline_knowledge_index(
         )
     return commit_index_projection(
         storage_root=storage_root,
-        bundled_root=bundled_path,
+        bundled_root=effective_bundled,
         rhino9_dir=rhino9_dir,
         corpus_parsed=corpus_parsed,
         include_examples=include_examples,
