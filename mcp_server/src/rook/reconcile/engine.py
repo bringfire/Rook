@@ -133,7 +133,8 @@ def _find_destructive_created_uuids(
                 if item.uuid and item.uuid not in before_live_uuids:
                     destructive.add(item.uuid)
         elif frame.deleted and not created:
-            orphan_deletes.append((idx, frame.source))
+            if any(o.uuid in before_live_uuids for o in frame.deleted):
+                orphan_deletes.append((idx, frame.source))
         elif created and not frame.deleted and orphan_deletes:
             if any((idx - d_idx) <= MAX_LINEAGE_CHAIN_FRAMES and d_src == frame.source for d_idx, d_src in orphan_deletes):
                 for item in created:
@@ -170,13 +171,22 @@ def reconcile_changes(
     # ── Pass 1: Duplicate-Canonical-ID Guard + Exact Identity Match ─────
     groups_by_explicit_cid: dict[str, list[CanonicalSnapshotRecord]] = {}
     ungrouped_after: list[CanonicalSnapshotRecord] = []
+    surviving_explicit_cids: set[str] = {
+        cid
+        for rec in after_snapshot
+        if (rec.rhino_object_guid or rec.canonical_id) not in destructive_created_uuids
+        for cid in (normalize_uuid_str(rec.user_strings.get(KEY_CANONICAL_ID)),)
+        if cid
+    }
 
     for rec in after_snapshot:
         after_uuid = rec.rhino_object_guid or rec.canonical_id
-        if after_uuid in destructive_created_uuids:
+        explicit_cid = normalize_uuid_str(rec.user_strings.get(KEY_CANONICAL_ID))
+        if after_uuid in destructive_created_uuids and (
+            not explicit_cid or explicit_cid not in surviving_explicit_cids
+        ):
             ungrouped_after.append(rec)
             continue
-        explicit_cid = normalize_uuid_str(rec.user_strings.get(KEY_CANONICAL_ID))
         if explicit_cid:
             groups_by_explicit_cid.setdefault(explicit_cid, []).append(rec)
         else:

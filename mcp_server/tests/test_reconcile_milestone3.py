@@ -857,6 +857,45 @@ def test_astra_round1_p0_p2_fixes_regressions(tmp_path: Path) -> None:
     assert fb_warns and parsed_yaml["categories"][0]["material_layers"] == ["A-CONCRETE", "S-STEEL"]
 
 
+def test_ring4_copy_dedup_survives_prior_orphan_delete() -> None:
+    from rook.reconcile import CanonicalSnapshotRecord, LineageFrame, reconcile_changes
+    from rook.reconcile.models import LineageObjectSummary
+
+    # 1. Copy-dedup after BOTH a non-baseline orphan delete and a baseline orphan delete
+    orig_id = "11111111-1111-4111-8111-000000000001"
+    other_base = "11111111-1111-4111-8111-000000000002"
+    copy_id = "22222222-2222-4222-8222-000000000001"
+    non_base_del = "99999999-9999-4999-8999-000000000099"
+    rib_before = "44444444-4444-4444-8444-000000000001"
+    rib_after = "44444444-4444-4444-8444-000000000002"
+    before = [
+        CanonicalSnapshotRecord(orig_id, orig_id, "Brep", "Default", ShapeMetrics((0, 0, 0), (2, 0.2, 0.3)), field_note="Keep original note", user_strings={"rook:canonical_id": orig_id, "field_note": "Keep original note"}),
+        CanonicalSnapshotRecord(other_base, other_base, "Brep", "Default", ShapeMetrics((10, 0, 0), (11, 1, 1)), user_strings={"rook:canonical_id": other_base}),
+        CanonicalSnapshotRecord(rib_before, rib_before, "Brep", "Default", ShapeMetrics((20, 0, 0), (24, 0.3, 0.4)), field_note="Approved rib", user_strings={"rook:canonical_id": rib_before, "field_note": "Approved rib"}),
+    ]
+    after = [
+        CanonicalSnapshotRecord(orig_id, orig_id, "Brep", "Default", ShapeMetrics((0, 0, 0), (2, 0.2, 0.3)), field_note="Keep original note", user_strings={"rook:canonical_id": orig_id, "field_note": "Keep original note"}),
+        CanonicalSnapshotRecord(orig_id, copy_id, "Brep", "Default", ShapeMetrics((0, 5, 0), (2, 5.2, 0.3)), field_note="Keep original note", user_strings={"rook:canonical_id": orig_id, "field_note": "Keep original note"}),
+        CanonicalSnapshotRecord(rib_before, rib_after, "Brep", "Default", ShapeMetrics((20, 0, 0), (24, 0.3, 0.4)), field_note="Approved rib", user_strings={"rook:canonical_id": rib_before, "field_note": "Approved rib"}),
+    ]
+    # Even when BOTH a non-baseline delete and a baseline delete precede the Copy frame within 4 frames,
+    # living owner `orig_id` ensures `copy_id` STILL enters Pass 1 Copy-Dedup, while destructive
+    # `Explode -> Join` (where parent `rib_before` was deleted) still defers into Pass 2!
+    frames = [
+        LineageFrame(seq=10, doc_sn=5, timestamp="", source="mcp", command_name="Delete", deleted=(LineageObjectSummary(non_base_del),)),
+        LineageFrame(seq=11, doc_sn=5, timestamp="", source="mcp", command_name="Delete", deleted=(LineageObjectSummary(other_base),)),
+        LineageFrame(seq=12, doc_sn=5, timestamp="", source="mcp", command_name="Explode", deleted=(LineageObjectSummary(rib_before),), added=(LineageObjectSummary("55555555-5555-4555-8555-000000000001"),)),
+        LineageFrame(seq=13, doc_sn=5, timestamp="", source="mcp", command_name="Join", deleted=(LineageObjectSummary("55555555-5555-4555-8555-000000000001"),), added=(LineageObjectSummary(rib_after),)),
+        LineageFrame(seq=14, doc_sn=5, timestamp="", source="mcp", command_name="Copy", added=(LineageObjectSummary(copy_id),)),
+    ]
+    rep = reconcile_changes(before, after, lineage_frames=frames, epoch=2)
+    assert len(rep.copy_minted) == 1
+    assert rep.copy_minted[0].after_uuid == copy_id and rep.copy_minted[0].stripped_field_note is True
+    assert any(m.object_id == copy_id and m.delete_keys == ("field_note",) for m in rep.mutations)
+    assert any(m.after_uuid == rib_after and m.canonical_id == rib_before and m.identity_source == "command_lineage" for m in rep.matched)
+
+
+
 
 
 
