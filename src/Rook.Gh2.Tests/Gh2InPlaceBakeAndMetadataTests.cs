@@ -113,6 +113,20 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
         Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(identicalPrior with { BakeKeyValid = false }, identicalDesired, false));
         Assert.Equal(BakeSlotAction.ReplaceInPlace, Gh2BakePlanner.DecideSlotAction(identicalPrior with { StampProvenanceValid = false }, identicalDesired with { RequireValidStamp = true }, false));
 
+        // Geometry comparison key uses stable Type:DataCRC identity alongside ExactGeometryMatches
+        Assert.Equal(
+            BakeSlotAction.SkipUnchanged,
+            Gh2BakePlanner.DecideSlotAction(
+                identicalPrior with { GeometrySha256 = "Rhino.Geometry.Brep:2861188495", ExactGeometryMatches = true },
+                identicalDesired with { GeometrySha256 = "Rhino.Geometry.Brep:2861188495" },
+                forceAddNew: false));
+        Assert.Equal(
+            BakeSlotAction.ReplaceInPlace,
+            Gh2BakePlanner.DecideSlotAction(
+                identicalPrior with { GeometrySha256 = "Rhino.Geometry.Brep:2861188495", ExactGeometryMatches = true },
+                identicalDesired with { GeometrySha256 = "Rhino.Geometry.Brep:9999999999" },
+                forceAddNew: false));
+
         // Unstamped slot with RequireValidStamp=false stays SkipUnchanged
         Assert.Equal(
             BakeSlotAction.SkipUnchanged,
