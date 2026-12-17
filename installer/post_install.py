@@ -1717,15 +1717,22 @@ def create_env_examples(install_dir: Path, chirp_dir: Path | None = None) -> Non
             print(f"Created {chirp_example}")
 
 
+def _safe_print(msg: str) -> None:
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    safe = msg.encode(encoding, errors="replace").decode(encoding, errors="replace")
+    print(safe)
+
+
 def prebuild_gh2_knowledge_index(
     install_dir: Path,
     runtime_root: Path,
     managed_python: str | Path,
 ) -> bool:
-    """Best-effort offline build of gh2-knowledge.sqlite3 during install/repair."""
+    """Best-effort offline build of the default install-managed GH2 store (<runtime_root>/gh2/gh2-knowledge.sqlite3).
+
+    Custom ROOK_GH2_DATA_DIR stores preserved in client configs are indexed on demand via gh2_knowledge_index.
+    """
     bundled_root = install_dir / "knowledge" / "gh2"
-    if not (bundled_root / "manifest.json").is_file():
-        return False
 
     _, data_dir, _ = get_runtime_paths(runtime_root)
     gh2_data_dir = runtime_root / "gh2"
@@ -1735,18 +1742,22 @@ def prebuild_gh2_knowledge_index(
     env["ROOK_GH2_DATA_DIR"] = str(gh2_data_dir)
     env["ROOK_MODE"] = "release"
 
+    cmd = [
+        str(managed_python),
+        "-X",
+        "utf8",
+        "-I",
+        "-m",
+        "rook.gh2_knowledge",
+        "--storage-root",
+        str(gh2_data_dir),
+    ]
+    if (bundled_root / "manifest.json").is_file() and (bundled_root / "notes").is_dir():
+        cmd.extend(["--bundled-root", str(bundled_root)])
+
     try:
         result = subprocess.run(
-            [
-                str(managed_python),
-                "-I",
-                "-m",
-                "rook.gh2_knowledge",
-                "--storage-root",
-                str(gh2_data_dir),
-                "--bundled-root",
-                str(bundled_root),
-            ],
+            cmd,
             env=env,
             capture_output=True,
             text=True,
@@ -1758,7 +1769,7 @@ def prebuild_gh2_knowledge_index(
         )
     except (OSError, subprocess.SubprocessError) as exc:
         _INSTALL_LOGGER.warning("prebuild_gh2_knowledge_index failed to run: %r", exc)
-        print(
+        _safe_print(
             f"WARNING: Could not pre-build offline GH2 knowledge index ({exc}); "
             "run gh2_knowledge_index later."
         )
@@ -1771,14 +1782,14 @@ def prebuild_gh2_knowledge_index(
         _INSTALL_LOGGER.warning(
             "prebuild_gh2_knowledge_index exited %s: %s", result.returncode, detail
         )
-        print(
+        _safe_print(
             f"WARNING: Could not pre-build offline GH2 knowledge index ({detail}); "
             "run gh2_knowledge_index later."
         )
         return False
 
     _INSTALL_LOGGER.info("GH2 offline knowledge index built at %s", gh2_data_dir)
-    print("GH2 offline knowledge index built.")
+    _safe_print("GH2 offline knowledge index built.")
     return True
 
 
@@ -2426,6 +2437,7 @@ def main() -> int:
     parser.add_argument("--verify-only", action="store_true", help="Run steady-state validation only without mutating venvs/Prime/configs")
     parser.add_argument("--tx-backup-id", default=None, help="Transaction backup identifier for safe venv rollback")
     parser.add_argument("--uninstall", action="store_true", help="Run uninstall cleanup")
+    parser.add_argument("--prebuild-gh2-index", action="store_true", help="Best-effort offline build of the default GH2 knowledge SQLite index")
     parser.add_argument("--skip-chirp-install", action="store_true", help="Skip Chirp venv refresh while still using the supplied Chirp directory in generated config")
     parser.add_argument("--skip-validation", action="store_true", help="Skip post-install validation checks")
     parser.add_argument("--skip-chat-manifest", action="store_true", help="Skip writing Rhino chat service manifest (caller manages host manifests)")
@@ -2439,6 +2451,29 @@ def main() -> int:
             uninstall_cleanup()
         finally:
             _UNINSTALL_RUNTIME_ROOT = prev_uninstall_root
+        return 0
+
+    if args.prebuild_gh2_index:
+        if not args.install_dir:
+            parser.error("--install-dir is required for --prebuild-gh2-index")
+        install_dir = Path(args.install_dir)
+        runtime_root = get_runtime_root(args.runtime_root)
+        _configure_install_logging(runtime_root)
+        layout = python_runtime_install.RuntimeLayout.from_rook_root(
+            runtime_root, PRIVATE_PYTHON_VERSION
+        )
+        managed_python = get_venv_python(layout.rook_venv)
+        if not managed_python.is_file():
+            _INSTALL_LOGGER.warning(
+                "Skipping post-commit GH2 knowledge prebuild; managed Python missing: %s",
+                managed_python,
+            )
+            _safe_print(
+                f"WARNING: Skipping offline GH2 knowledge index prebuild (managed Python missing: {managed_python}); "
+                "run gh2_knowledge_index later."
+            )
+            return 0
+        prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_python)
         return 0
 
     if not args.install_dir or not args.mcp_server_dir:
@@ -2664,8 +2699,9 @@ def main() -> int:
         # Step 8: Create .env.example templates
         create_env_examples(install_dir, chirp_dir)
 
-        # Step 8b: Pre-build offline GH2 knowledge SQLite index (best-effort, non-fatal)
-        if args.knowledge or args.rhino9:
+        # Step 8b: Pre-build offline GH2 knowledge SQLite index on standalone runs only
+        # (Inno pre-swap passes --skip-validation and runs --prebuild-gh2-index post-commit)
+        if (not args.skip_validation) and (args.knowledge or args.rhino9 or rhino9_candidate_dir is not None):
             prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_python)
 
         # Step 9: Validate
@@ -2726,6 +2762,7 @@ def _last_gasp_args_from_argv(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--runtime-root", required=False)
     parser.add_argument("--uninstall", action="store_true")
+    parser.add_argument("--prebuild-gh2-index", action="store_true")
     args, _ = parser.parse_known_args(argv)
     return args
 
@@ -2739,11 +2776,12 @@ def _run_with_last_gasp(runtime_root: Path | None = None) -> int:
     argv = sys.argv[1:]
     args = _last_gasp_args_from_argv(argv)
     root = runtime_root or get_runtime_root(args.runtime_root)
+    skip_summary_and_cache = args.uninstall or args.prebuild_gh2_index
     try:
         if not args.uninstall:
             _configure_install_logging(root)
         result = main()
-        if not args.uninstall:
+        if not skip_summary_and_cache:
             if result == 0:
                 _update_install_summary(
                     root,
@@ -2762,12 +2800,13 @@ def _run_with_last_gasp(runtime_root: Path | None = None) -> int:
     except Exception:
         _configure_install_logging(root)
         _INSTALL_LOGGER.error("post_install crashed:\n%s", traceback.format_exc())
-        _update_install_summary(
-            root, phase_reached="finalizer-crashed", final_outcome="failed"
-        )
+        if not skip_summary_and_cache:
+            _update_install_summary(
+                root, phase_reached="finalizer-crashed", final_outcome="failed"
+            )
         return 1
     finally:
-        if not args.uninstall:
+        if not skip_summary_and_cache:
             _remove_installer_cache(root)
 
 

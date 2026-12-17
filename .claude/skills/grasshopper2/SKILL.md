@@ -59,8 +59,8 @@ Rook ships a bundled GH2 knowledge pack at `%LOCALAPPDATA%\Rook\app\knowledge\gh
 6. `unit-06-clusters-and-groups.ghz` — Groups (`OpenColor.Family`) and reusable `gh2_cluster` boundary pins
 7. `unit-07-baking-provenance-graphroots.ghz` — Idempotent `replace` `gh2_bake`, `gh2_provenance`, and `gh2_graphroots_snapshot` / `gh2_graphroots_push`
 
-Rook pre-builds the offline SQLite FTS5 index (`gh2-knowledge.sqlite3`) during install. Outside read-only `design` or `plan` stages, if `gh2_knowledge_query` reports `indexStatus: "unbuilt"`, or when the user wants to index their live Rhino 9 K1 component catalogue, run `gh2_knowledge_index` (pass `include_live_library=True` when Rhino 9 is running).
+Rook pre-builds the default offline SQLite FTS5 index (`%LOCALAPPDATA%\Rook\gh2\gh2-knowledge.sqlite3`) during install (custom `ROOK_GH2_DATA_DIR` stores can be indexed on demand). Outside read-only `design` or `plan` stages, if `gh2_knowledge_query` reports `indexStatus: "unbuilt"`, or when the user wants to index their live Rhino 9 K1 component catalogue, run `gh2_knowledge_index` (pass `include_live_library=True` when Rhino 9 is running).
 
 ## Recording Learnings (Explicit Only)
 
-Never call `gh2_record_learning` automatically after routine execution. Write a durable user note via `gh2_record_learning` (or rebuild via `gh2_knowledge_index`) **only** when explicitly requested by the user, when initializing an `unbuilt` index, or when persisting a verified, reusable GH2 discovery.
+Never call `gh2_record_learning` automatically after routine execution. Write a durable user note via `gh2_record_learning` **only** when explicitly requested by the user or when persisting a verified, reusable GH2 discovery. Run `gh2_knowledge_index` only outside read-only `design` or `plan` stages when explicitly requested by the user or when initializing an `unbuilt` index.

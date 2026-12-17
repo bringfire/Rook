@@ -10,6 +10,12 @@ from .models import CorpusRootError
 from .service import build_offline_knowledge_index
 
 
+def _safe_stderr(msg: str) -> None:
+    encoding = getattr(sys.stderr, "encoding", None) or "utf-8"
+    safe = msg.encode(encoding, errors="replace").decode(encoding, errors="replace")
+    print(safe, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the offline GH2 SQLite FTS5 knowledge index.")
     parser.add_argument("--storage-root", default=None, help="Override GH2 data directory for gh2-knowledge.sqlite3")
@@ -17,7 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rhino9-gh2-dir", default=None, help="Override Rhino 9 Grasshopper2 directory")
     parser.add_argument("--no-examples", action="store_true", help="Skip indexing Rhino 9 example .ghz files")
     parser.add_argument("--no-sdk-xml", action="store_true", help="Skip indexing Rhino 9 Grasshopper2.xml SDK docs")
-    parser.add_argument("--force-rebuild", action="store_true", help="Force re-indexing all offline sources")
+    parser.add_argument(
+        "--force-rebuild",
+        action="store_true",
+        help="Force re-indexing all offline sources (also clears any previously indexed live_library rows, matching gh2_knowledge_index force_rebuild).",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -30,13 +40,13 @@ def main(argv: list[str] | None = None) -> int:
             force_rebuild=args.force_rebuild,
         )
     except CorpusRootError as exc:
-        print(f"ERROR ({exc.error_code}): {exc.message}", file=sys.stderr)
+        _safe_stderr(f"ERROR ({exc.error_code}): {exc.message}")
         return 1
     except Exception as exc:
-        print(f"ERROR: Failed to build offline GH2 knowledge index: {exc}", file=sys.stderr)
+        _safe_stderr(f"ERROR: Failed to build offline GH2 knowledge index: {exc}")
         return 1
 
-    print(json.dumps(summary, ensure_ascii=False))
+    print(json.dumps(summary, ensure_ascii=True))
     return 0
 
 

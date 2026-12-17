@@ -321,6 +321,15 @@ def build_offline_knowledge_index(
     db_path = resolve_knowledge_db_path(storage_root)
     data_dir = db_path.parent
     bundled_path = Path(bundled_root) if bundled_root is not None else None
+    if bundled_path is not None and not (
+        bundled_path.is_dir()
+        and (bundled_path / "manifest.json").is_file()
+        and (bundled_path / "notes").is_dir()
+    ):
+        raise CorpusRootError(
+            "invalid_bundled_root",
+            f"bundled_root is missing manifest.json or notes/: {bundled_path}",
+        )
     rhino9_dir, _dir_kind, _ = discover_rhino9_corpus_root(explicit_rhino9_dir, data_dir=data_dir)
     existing_meta = read_existing_index_meta(storage_root)
     corpus_parsed = None

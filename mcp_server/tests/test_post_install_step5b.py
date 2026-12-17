@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import io
 import json
 import os
 import shutil
@@ -792,7 +793,7 @@ def test_bare_bundled_cpython_runs_candidate_doctor_without_anyio_or_mcp(
 def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rook.gh2_knowledge import store
+    from rook.gh2_knowledge import models, store
 
     pi = _load_post_install()
     install_dir = tmp_path / "app"
@@ -807,6 +808,33 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
         title="Custom Facade Note",
         summary="Keep custom facade louver spacing parametric.",
         storage_root=gh2_data_dir,
+    )
+    live_rec = models.KnowledgeRecord(
+        item_id="lib:test-io-id-1",
+        logical_note_id=None,
+        source_kind="live_library",
+        note_type="component",
+        source_priority=models.SOURCE_PRIORITY["live_library"],
+        title="LiveK1TestNode",
+        summary="Live K1 test component preserved across offline refresh.",
+        context_text="Live K1 test component preserved across offline refresh.",
+        errors=(),
+        raw={},
+        content_sha256=None,
+        tags=("live_library",),
+        component_search_text="LiveK1TestNode test-io-id-1",
+    )
+    store.commit_index_projection(
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+        rhino9_dir=None,
+        corpus_parsed=None,
+        include_examples=False,
+        include_sdk_xml=False,
+        include_live_library=True,
+        live_records=[live_rec],
+        live_plugin_hash="live-hash-1",
+        force_rebuild=False,
     )
 
     empty_r9 = tmp_path / "empty-r9"
@@ -823,6 +851,7 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
     )
     assert res["indexStatus"] == "indexed"
     assert res["bundledCorpusIndexed"] is True
+    assert res["liveLibraryIndexed"] is True
 
     user_res = store.query_knowledge(
         query="louver",
@@ -831,8 +860,57 @@ def test_prebuild_gh2_knowledge_index_builds_offline_sqlite_and_preserves_user_n
     )
     assert any(item["itemId"] == "user:custom_facade" for item in user_res["items"])
 
+    live_res = store.query_knowledge(
+        query="LiveK1TestNode",
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+    )
+    assert any(item["itemId"] == "lib:test-io-id-1" for item in live_res["items"])
 
-def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_skipped_in_verify_only(
+    # Invalid explicit --bundled-root must fail closed and leave existing index rows intact.
+    bad_bundle = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            "-I",
+            "-m",
+            "rook.gh2_knowledge",
+            "--storage-root",
+            str(gh2_data_dir),
+            "--bundled-root",
+            str(tmp_path / "missing-bundle"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert bad_bundle.returncode != 0
+    assert "invalid_bundled_root" in bad_bundle.stderr
+    after_bad = store.query_knowledge(
+        query="LiveK1TestNode",
+        storage_root=gh2_data_dir,
+        bundled_root=bundled_target,
+    )
+    assert any(item["itemId"] == "lib:test-io-id-1" for item in after_bad["items"])
+
+    # Without external knowledge/gh2 on disk, prebuild omits --bundled-root and still indexes bundled fallback.
+    install_no_knowledge = tmp_path / "app-no-knowledge"
+    install_no_knowledge.mkdir()
+    runtime_no_knowledge = tmp_path / "local-no-knowledge" / "Rook"
+    assert pi.prebuild_gh2_knowledge_index(install_no_knowledge, runtime_no_knowledge, sys.executable) is True
+    no_k_res = store.query_knowledge(
+        query="curriculum",
+        storage_root=runtime_no_knowledge / "gh2",
+        bundled_root=bundled_target,
+    )
+    assert no_k_res["indexStatus"] == "indexed"
+    assert no_k_res["bundledCorpusIndexed"] is True
+
+
+def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_wiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pi = _load_post_install()
@@ -849,9 +927,29 @@ def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_skipped_in_ver
         patch.setattr(
             pi.subprocess,
             "run",
-            mock.Mock(return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="err")),
+            mock.Mock(side_effect=subprocess.TimeoutExpired(cmd=["python"], timeout=120)),
         )
         assert pi.prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_py) is False
+
+    cp1252_buf = io.BytesIO()
+    cp1252_out = io.TextIOWrapper(cp1252_buf, encoding="cp1252", errors="strict")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", cp1252_out)
+        patch.setattr(
+            pi.subprocess,
+            "run",
+            mock.Mock(
+                return_value=subprocess.CompletedProcess(
+                    args=[],
+                    returncode=1,
+                    stdout="",
+                    stderr="café — \u2603 \ufffd failed",
+                )
+            ),
+        )
+        assert pi.prebuild_gh2_knowledge_index(install_dir, runtime_root, managed_py) is False
+    cp1252_out.flush()
+    assert b"WARNING: Could not pre-build offline GH2 knowledge index" in cp1252_buf.getvalue()
 
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
@@ -861,6 +959,7 @@ def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_skipped_in_ver
     monkeypatch.setattr(pi, "create_env_examples", lambda *_a, **_kw: None)
     monkeypatch.setattr(pi, "write_chat_service_manifest", lambda *_a, **_kw: True)
 
+    # Inno pre-swap passes --skip-validation and MUST NOT pre-build before commit.
     prebuild_mock = mock.Mock(return_value=False)
     monkeypatch.setattr(pi, "prebuild_gh2_knowledge_index", prebuild_mock)
     monkeypatch.setattr(
@@ -880,10 +979,35 @@ def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_skipped_in_ver
         ],
     )
     assert pi.main() == 0
+    assert prebuild_mock.call_count == 0
+
+    # Standalone run with --rhino9-candidate-dir (and validation enabled) invokes prebuild.
+    prebuild_mock.reset_mock()
+    r9_stage = tmp_path / "appdata" / "McNeel" / "Rhinoceros" / "packages" / "9.0" / ".rook-stage" / "cand"
+    (r9_stage / "net8.0").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(pi, "validate", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir",
+            str(install_dir),
+            "--mcp-server-dir",
+            str(install_dir / "mcp_server"),
+            "--runtime-root",
+            str(runtime_root),
+            "--rhino9-candidate-dir",
+            str(r9_stage),
+            "--rhino9-candidate-version",
+            "1.9.0",
+        ],
+    )
+    assert pi.main() == 0
     assert prebuild_mock.call_count == 1
 
+    # --verify-only skips prebuild.
     prebuild_mock.reset_mock()
-    monkeypatch.setattr(pi, "validate", lambda *_a, **_kw: True)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -901,3 +1025,26 @@ def test_prebuild_gh2_knowledge_index_is_non_fatal_on_failure_and_skipped_in_ver
     )
     assert pi.main() == 0
     assert prebuild_mock.call_count == 0
+
+    # Post-commit --prebuild-gh2-index runs without --mcp-server-dir and skips summary/cache mutation.
+    prebuild_mock.reset_mock()
+    summary_path = pi._summary_path(runtime_root)
+    summary_path.unlink(missing_ok=True)
+    (runtime_root / "installer-cache").mkdir(parents=True, exist_ok=True)
+    (runtime_root / "installer-cache" / "keep.txt").write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir",
+            str(install_dir),
+            "--runtime-root",
+            str(runtime_root),
+            "--prebuild-gh2-index",
+        ],
+    )
+    assert pi._run_with_last_gasp(runtime_root) == 0
+    assert prebuild_mock.call_count == 1
+    assert not summary_path.exists()
+    assert (runtime_root / "installer-cache" / "keep.txt").is_file()

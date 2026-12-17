@@ -766,9 +766,10 @@ try {
     }
     Assert-True (Test-Path -LiteralPath $probeLog) 'Scenario L python probe log was not created'
     $probeLines = @(Get-Content -LiteralPath $probeLog)
-    Assert-True ($probeLines.Count -eq 2) "Scenario L expected 2 Exec invocations (pre-swap + verify-only), got $($probeLines.Count)"
+    Assert-True ($probeLines.Count -eq 3) "Scenario L expected 3 Exec invocations (pre-swap + verify-only + post-commit prebuild), got $($probeLines.Count)"
     $preSwapLine = $probeLines[0]
     $verifyLine = $probeLines[1]
+    $prebuildLine = $probeLines[2]
     foreach ($tok in @('post_install.py', '--tx-backup-id', '--skip-validation', '--prime-incoming-dir', '--rhino8-candidate-dir', '--rhino9-candidate-dir', '--rhino9-candidate-version', '1.9.0', '--ghmedia-candidate-dir', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--claude', '--codex', '--antigravity')) {
         Assert-True ($preSwapLine.Contains($tok)) "Scenario L pre-swap args missing $tok"
     }
@@ -776,6 +777,26 @@ try {
         Assert-True ($verifyLine.Contains($tok)) "Scenario L verify-only args missing $tok"
     }
     Assert-True (-not $verifyLine.Contains('.rook-stage')) 'Scenario L verify-only args must not reference .rook-stage'
+    foreach ($tok in @('post_install.py', '--install-dir', '--runtime-root', '--prebuild-gh2-index')) {
+        Assert-True ($prebuildLine.Contains($tok)) "Scenario L post-commit prebuild args missing $tok"
+    }
+    Assert-True (-not $prebuildLine.Contains('.rook-stage')) 'Scenario L post-commit prebuild args must not reference .rook-stage'
+
+    # Scenario L2: Failed transaction rollback (fail-ownership after verify-only) must NOT invoke --prebuild-gh2-index
+    $sbL2 = New-Sandbox -BaseTemp $TempRoot -Name 'scL2'
+    Set-TestRhinoHostReg -Sandbox $sbL2 -RegVer '8.0' -PathVal (Join-Path $StubsDir 'r8\System\')
+    Set-TestRhinoHostReg -Sandbox $sbL2 -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
+    $probeLogL2 = Join-Path $TempRoot 'scL2-python-probe.log'
+    $resL2 = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$($sbL2.AppDir)`"") -EnvVars (New-SandboxEnv $sbL2 @{
+        'ROOK_TEST_SKIP_PYTHON' = '0'
+        'ROOK_TEST_FAULT' = 'fail-ownership'
+        'ROOK_TEST_PYTHON_PROBE_LOG' = $probeLogL2
+    })
+    Assert-True ($resL2.ExitCode -eq 1) "Scenario L2 fail-ownership expected exit 1, got $($resL2.ExitCode)"
+    Assert-True (Test-Path -LiteralPath $probeLogL2) 'Scenario L2 python probe log was not created'
+    $probeLinesL2 = @(Get-Content -LiteralPath $probeLogL2)
+    Assert-True ($probeLinesL2.Count -eq 2) "Scenario L2 rollback must only run pre-swap + verify-only (got $($probeLinesL2.Count))"
+    Assert-True (-not (($probeLinesL2 -join "`n").Contains('--prebuild-gh2-index'))) 'Scenario L2 rollback must NOT run --prebuild-gh2-index'
 
     # Scenario M: Antigravity-only install + rollback (codex deselected)
     Write-Host '3M. Antigravity-only install + rollback leaves Codex untouched...'
@@ -924,6 +945,7 @@ try {
     Set-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Name 'FileName' -Value $r8NatPathU1
     New-Item -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Force | Out-Null
     Set-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Name 'FileName' -Value $r8CompPathU1
+    Set-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B" -Name 'RuiFile' -Value 'C:\old\8.0\Plug-ins\RookNative\net8.0\Rook.rui'
     $resU1 = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$($sbU1.AppDir)`"") -EnvVars (New-SandboxEnv $sbU1)
     if ($resU1.ExitCode -ne 0) {
         $logTail = if (Test-Path $resU1.LogPath) { (Get-Content $resU1.LogPath -Tail 50) -join "`n" } else { '(no log)' }
@@ -935,6 +957,7 @@ try {
     $expectedR9CompU1 = Join-Path $sbU1.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\net8.0\Rook.rhp'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $expectedR9NatU1) 'Scenario U1 R9 native FileName mismatch'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn").FileName -eq $expectedR9CompU1) 'Scenario U1 R9 companion FileName mismatch'
+    Assert-True ($null -eq (Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B" -Name 'RuiFile' -ErrorAction SilentlyContinue)) 'Scenario U1 must delete obsolete R9 RuiFile'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\8.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $r8NatPathU1) 'Scenario U1 R8 native FileName mismatch'
 
     # U2: Legacy 9.0\Plug-ins\RookNative takeover + rollback preservation
@@ -946,16 +969,19 @@ try {
     Set-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Name 'FileName' -Value $legacyR9NatU2
     New-Item -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Force | Out-Null
     Set-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Name 'FileName' -Value $legacyR9CompU2
+    Set-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B" -Name 'RuiFile' -Value 'C:\old\8.0\Plug-ins\RookNative\net8.0\Rook.rui'
     $resU2Fail = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=plugins\rhino9', "/DIR=`"$($sbU2.AppDir)`"") -EnvVars (New-SandboxEnv $sbU2 @{ 'ROOK_TEST_FAULT' = 'fail-verify' })
     Assert-True ($resU2Fail.ExitCode -eq 1) "Scenario U2 fail-verify expected exit 1, got $($resU2Fail.ExitCode)"
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $legacyR9NatU2) 'Scenario U2 rollback did not preserve legacy R9 native FileName'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn").FileName -eq $legacyR9CompU2) 'Scenario U2 rollback did not preserve legacy R9 companion FileName'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B" -Name 'RuiFile').RuiFile -eq 'C:\old\8.0\Plug-ins\RookNative\net8.0\Rook.rui') 'Scenario U2 rollback did not preserve prior R9 RuiFile'
     $resU2Ok = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=plugins\rhino9', "/DIR=`"$($sbU2.AppDir)`"") -EnvVars (New-SandboxEnv $sbU2)
     Assert-True ($resU2Ok.ExitCode -eq 0) "Scenario U2 takeover install failed: $($resU2Ok.ExitCode)"
     $expectedR9NatU2 = Join-Path $sbU2.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\RookNative.rhp'
     $expectedR9CompU2 = Join-Path $sbU2.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\net8.0\Rook.rhp'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $expectedR9NatU2) 'Scenario U2 R9 native FileName not updated to packages\9.0\Rook\1.9.0'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn").FileName -eq $expectedR9CompU2) 'Scenario U2 R9 companion FileName not updated to packages\9.0\Rook\1.9.0'
+    Assert-True ($null -eq (Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B" -Name 'RuiFile' -ErrorAction SilentlyContinue)) 'Scenario U2 must delete obsolete R9 RuiFile'
 
     # U3: Negative boundary checks — foreign builds still blocked for Rhino 9
     $sbU3 = New-Sandbox -BaseTemp $TempRoot -Name 'scU3'
