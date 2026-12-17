@@ -710,7 +710,7 @@ namespace Rook.Gh2
                                             {
                                                 var rawGeom = rawGeoms[p];
                                                 var candidateGeom = NormalizeCandidateGeometry(rawGeom, pear.Item);
-                                                var desiredGeomSha = ComputeGeometrySha256(candidateGeom);
+                                                var desiredGeomKey = ComputeGeometryComparisonKey(candidateGeom);
 
                                                 var slot = new BakeSlotKey(twigPathStr, ii, p);
                                                 var forceAddNew = slotIndex.CollidedSlots.Contains(slot);
@@ -723,7 +723,7 @@ namespace Rook.Gh2
                                                 }
 
                                                 var desiredState = BuildDesiredSlotState(
-                                                    desiredGeomSha,
+                                                    desiredGeomKey,
                                                     desiredLayerFullPath,
                                                     desiredAttrs,
                                                     stampProvenance,
@@ -734,13 +734,14 @@ namespace Rook.Gh2
                                                 string[] priorManagedKeys = Array.Empty<string>();
                                                 string? priorLayerFullPath = null;
                                                 string? priorRawStamp = null;
-                                                string? priorGeomSha = null;
+                                                string? priorGeomKey = null;
 
                                                 if (priorRo != null)
                                                 {
                                                     priorLayerFullPath = ResolvePriorLayerFullPath(rdoc, priorRo);
-                                                    priorGeomSha = ComputeGeometrySha256(priorRo.Geometry);
+                                                    priorGeomKey = ComputeGeometryComparisonKey(priorRo.Geometry);
                                                     var exactGeom = priorRo.Geometry != null &&
+                                                        priorRo.Geometry.GetType() == candidateGeom.GetType() &&
                                                         GeometryBase.GeometryEquals(priorRo.Geometry, candidateGeom);
 
                                                     priorManagedKeys = ReadManagedMetaKeys(priorRo.Attributes);
@@ -769,7 +770,7 @@ namespace Rook.Gh2
 
                                                     priorState = BuildPriorSlotState(
                                                         priorRo,
-                                                        priorGeomSha,
+                                                        priorGeomKey,
                                                         exactGeom,
                                                         priorLayerFullPath,
                                                         bkValid,
@@ -815,7 +816,7 @@ namespace Rook.Gh2
                                                         layer = priorLayerFullPath,
                                                         name = string.IsNullOrEmpty(priorRo.Attributes.Name) ? null : priorRo.Attributes.Name,
                                                         geometryType = priorRo.ObjectType.ToString(),
-                                                        outputGeometrySha256 = priorGeomSha,
+                                                        outputGeometrySha256 = ComputeGeometrySha256(priorRo.Geometry),
                                                     });
                                                     continue;
                                                 }
@@ -835,7 +836,7 @@ namespace Rook.Gh2
                                                     var snapshotDict = ReadManagedSnapshotMap(priorRo.Attributes, priorManagedKeys);
                                                     replacedPriorsForRollbackCheck.Add(new ReplacedPriorRollbackSnapshot(
                                                         priorRo.Id,
-                                                        priorGeomSha,
+                                                        priorGeomKey,
                                                         priorRo.Attributes.LayerIndex,
                                                         string.IsNullOrEmpty(priorRo.Attributes.Name) ? null : priorRo.Attributes.Name,
                                                         Gh2BakePlanner.ComputeManagedStringsSha256(snapshotDict),
@@ -846,7 +847,7 @@ namespace Rook.Gh2
 
                                                     var geomChanged = priorState == null ||
                                                         !priorState.ExactGeometryMatches ||
-                                                        !string.Equals(priorState.GeometrySha256, desiredGeomSha, StringComparison.OrdinalIgnoreCase);
+                                                        !string.Equals(priorState.GeometrySha256, desiredGeomKey, StringComparison.Ordinal);
 
                                                     RhinoObject? targetRo = priorRo;
                                                     var replaceOk = true;
@@ -1612,6 +1613,10 @@ namespace Rook.Gh2
             return candidate;
         }
 
+        // DataCRC(0) ignores doc-committed OpenNURBS cache/tail bytes that make ToJSON() differ between live doc objects and fresh GH2 candidates.
+        private static string? ComputeGeometryComparisonKey(GeometryBase? geom)
+            => geom == null ? null : $"{geom.GetType().FullName}:{geom.DataCRC(0).ToString(CultureInfo.InvariantCulture)}";
+
         private static Dictionary<string, string> ExtractDesiredMetaStrings(
             MetaData? leafMeta,
             bool honorMetadata,
@@ -2296,8 +2301,8 @@ namespace Rook.Gh2
             if (!string.Equals(restoredManagedSha, snap.PriorManagedStringsSha, StringComparison.Ordinal))
                 return false;
 
-            var restoredGeomSha = ComputeGeometrySha256(restored.Geometry);
-            return string.Equals(restoredGeomSha, snap.PriorGeomSha, StringComparison.OrdinalIgnoreCase);
+            var restoredGeomKey = ComputeGeometryComparisonKey(restored.Geometry);
+            return string.Equals(restoredGeomKey, snap.PriorGeomSha, StringComparison.Ordinal);
         }
     }
 }
