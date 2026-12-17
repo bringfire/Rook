@@ -141,7 +141,7 @@ namespace RookBim.Revit
                 {
                     var conversion = converter.Convert(element, request.AllowBboxProxy);
                     var labelSet = labels.Extract(document, element);
-                    var stamp = BuildStampData(document, element, conversion, presetContext, exportId);
+                    var stamp = BuildStampData(document, evidence, element, conversion, presetContext, exportId);
                     elementRecords.Add(BuildElementRecord(
                         document, evidence, element, conversion, labelSet, stamp));
 
@@ -186,16 +186,34 @@ namespace RookBim.Revit
             if (effectiveRooms != BimRoomsMode.Exclude)
             {
                 var includeGeometry = effectiveRooms == BimRoomsMode.Both;
-                var roomLayerIndex = EnsureLayerPath(file, layerCache, RevitRoomExporter.RoomsLayer);
-                var rooms = new RevitRoomExporter(scale).ExportRooms(document);
+                var roomLayerIndex = EnsureLayerPath(
+                    file,
+                    layerCache,
+                    RevitRoomExporter.RoomsLayer,
+                    policy.ColorPolicy,
+                    "Rooms");
+                ISet<string>? roomLevelFilter = presetContext != null && presetContext.EffectiveLevels.Count > 0
+                    ? new HashSet<string>(presetContext.EffectiveLevels, StringComparer.OrdinalIgnoreCase)
+                    : null;
+                var rooms = new RevitRoomExporter(scale).ExportRooms(document, roomLevelFilter);
                 counts.Rooms = rooms.Count;
                 foreach (var room in rooms)
                 {
-                    var rep = MaterializeRoom(file, roomLayerIndex, room, scale, includeGeometry, exportedRoomKeys);
+                    var rep = MaterializeRoom(
+                        file,
+                        roomLayerIndex,
+                        room,
+                        scale,
+                        includeGeometry,
+                        exportedRoomKeys,
+                        policy,
+                        evidence.Identity.DocumentKey);
                     roomRecords.Add(new
                     {
                         roomId = room.UniqueId,
                         uniqueId = room.UniqueId,
+                        elementId = room.ElementIdValue,
+                        level = room.LevelName,
                         number = room.Number,
                         name = room.Name,
                         geometryRepresentation = rep,
@@ -415,7 +433,12 @@ namespace RookBim.Revit
             };
         }
 
-        private static int EnsureLayerPath(Rhino.FileIO.File3dm file, Dictionary<string, int> cache, string path)
+        private static int EnsureLayerPath(
+            Rhino.FileIO.File3dm file,
+            Dictionary<string, int> cache,
+            string path,
+            BimColorPolicy colorPolicy = BimColorPolicy.None,
+            string? leafCategory = null)
         {
             if (cache.TryGetValue(path, out var existing))
             {
@@ -448,7 +471,17 @@ namespace RookBim.Revit
                 var childIndex = FindChildLayer(file, parentIndex, segment);
                 if (childIndex < 0)
                 {
-                    childIndex = AddLayer(file, segment, parentIndex);
+                    System.Drawing.Color? layerColor = null;
+                    if (colorPolicy == BimColorPolicy.ByCategory)
+                    {
+                        var isLeaf = i == segments.Length - 1;
+                        var rgb = isLeaf
+                            ? BimExportLayerColorPalette.CategoryRgb(leafCategory)
+                            : BimExportLayerColorPalette.ParentLayerRgb;
+                        layerColor = System.Drawing.Color.FromArgb(rgb.R, rgb.G, rgb.B);
+                    }
+
+                    childIndex = AddLayer(file, segment, parentIndex, layerColor);
                 }
 
                 cache[currentPath] = childIndex;
@@ -460,7 +493,11 @@ namespace RookBim.Revit
             return finalIndex;
         }
 
-        private static int AddLayer(Rhino.FileIO.File3dm file, string name, int? parentIndex)
+        private static int AddLayer(
+            Rhino.FileIO.File3dm file,
+            string name,
+            int? parentIndex,
+            System.Drawing.Color? color = null)
         {
             var index = file.AllLayers.Count;
             var layer = new Rhino.DocObjects.Layer
@@ -469,6 +506,11 @@ namespace RookBim.Revit
                 Name = name,
                 Index = index,
             };
+
+            if (color.HasValue)
+            {
+                layer.Color = color.Value;
+            }
 
             if (parentIndex.HasValue)
             {
@@ -504,7 +546,7 @@ namespace RookBim.Revit
         {
             var levelValue = labelSet.Level?.Value;
             var layerName = BimExportLayerNamer.LayerPath(policy.LayerScheme, stamp.Category, levelValue);
-            return EnsureLayerPath(file, cache, layerName);
+            return EnsureLayerPath(file, cache, layerName, policy.ColorPolicy, stamp.Category);
         }
 
         private void AddGeometryWithPolicy(
@@ -567,6 +609,7 @@ namespace RookBim.Revit
             if (!string.IsNullOrEmpty(stamp.Preset)) { attrs.SetUserString("rookbim.preset", stamp.Preset); }
             attrs.SetUserString("rookbim.geometryRepresentation", conversion.Representation);
             attrs.SetUserString("rookbim.geometryQuality", conversion.Quality);
+            StampIfPresent(attrs, "revit.documentKey", stamp.DocumentKey);
             StampIfPresent(attrs, "revit.family", stamp.Family);
             StampIfPresent(attrs, "revit.type", stamp.Type);
             StampIfPresent(attrs, "revit.name", stamp.RevitName);
@@ -600,6 +643,7 @@ namespace RookBim.Revit
 
         private static RevitStampData BuildStampData(
             Document document,
+            RevitDocumentIdentityEvidence evidence,
             Element element,
             RevitGeometryConversion conversion,
             RevitPresetContext? presetContext,
@@ -615,6 +659,7 @@ namespace RookBim.Revit
                 ElementIdValue = element.Id.Value,
                 ExportId = exportId,
                 Preset = presetContext?.Preset ?? string.Empty,
+                DocumentKey = evidence.Identity.DocumentKey,
             };
         }
 
@@ -645,6 +690,7 @@ namespace RookBim.Revit
             public long ElementIdValue { get; set; }
             public int ExportId { get; set; }
             public string Preset { get; set; } = string.Empty;
+            public string? DocumentKey { get; set; }
         }
 
         private sealed class RevitCategoryExportTally
@@ -675,10 +721,12 @@ namespace RookBim.Revit
                 {
                     preset = presetContext.Preset,
                     effectiveCategories = presetContext.EffectiveCategories,
+                    levels = presetContext.EffectiveLevels,
                     rooms = BimExportOrganizationPolicy.RoomsToWire(presetContext.EffectiveRooms),
                     layerPolicy = BimExportOrganizationPolicy.LayerToWire(presetContext.Policy.LayerScheme),
                     namePolicy = BimExportOrganizationPolicy.NameToWire(presetContext.Policy.NameScheme),
                     metadataProfile = BimExportOrganizationPolicy.ProfileToWire(presetContext.Policy.MetadataProfile),
+                    colorPolicy = BimExportOrganizationPolicy.ColorToWire(presetContext.Policy.ColorPolicy),
                     limitPerCategory = presetContext.LimitPerCategory,
                     allowTruncated = request.AllowTruncated,
                     allowBboxProxy = request.AllowBboxProxy
@@ -832,9 +880,11 @@ namespace RookBim.Revit
                 digest,
                 preset = presetContext.Preset,
                 effectiveCategories = presetContext.EffectiveCategories,
+                levels = presetContext.EffectiveLevels,
                 layerPolicy = BimExportOrganizationPolicy.LayerToWire(presetContext.Policy.LayerScheme),
                 namePolicy = BimExportOrganizationPolicy.NameToWire(presetContext.Policy.NameScheme),
                 metadataProfile = BimExportOrganizationPolicy.ProfileToWire(presetContext.Policy.MetadataProfile),
+                colorPolicy = BimExportOrganizationPolicy.ColorToWire(presetContext.Policy.ColorPolicy),
                 limitPerCategory = presetContext.LimitPerCategory,
                 resolvedCategories,
                 geometryQuality = new
@@ -1013,12 +1063,18 @@ namespace RookBim.Revit
         }
 
         private string MaterializeRoom(
-            Rhino.FileIO.File3dm file, int layerIndex, RevitRoomExport room, double scale, bool includeGeometry,
-            HashSet<string> exportedRoomKeys)
+            Rhino.FileIO.File3dm file,
+            int layerIndex,
+            RevitRoomExport room,
+            double scale,
+            bool includeGeometry,
+            HashSet<string> exportedRoomKeys,
+            BimExportOrganizationPolicy policy,
+            string? documentKey)
         {
             if (!includeGeometry || room.Solid == null)
             {
-                return room.Solid == null ? RevitRoomExporter.RepLabelOnly : room.Representation;
+                return RevitRoomExporter.RepLabelOnly;
             }
 
             var mesh = new Rhino.Geometry.Mesh();
@@ -1057,6 +1113,18 @@ namespace RookBim.Revit
             attrs.SetUserString("rook.source", "revit");
             attrs.SetUserString("revit.uniqueId", room.UniqueId);
             attrs.SetUserString("rookbim.referenceGeometry", "true");
+            if (policy.MetadataProfile != BimMetadataProfile.Minimal)
+            {
+                StampIfPresent(attrs, "revit.documentKey", documentKey);
+                if (room.ElementIdValue > 0)
+                {
+                    attrs.SetUserString("revit.elementId", room.ElementIdValue.ToString());
+                }
+
+                attrs.SetUserString("revit.category", "Rooms");
+                StampIfPresent(attrs, "revit.level", room.LevelName);
+            }
+
             file.Objects.AddMesh(mesh, attrs);
             exportedRoomKeys.Add(room.UniqueId);
             return RevitRoomExporter.RepMesh;

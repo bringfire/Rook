@@ -19,24 +19,59 @@ namespace RookBim.Revit
             };
         }
 
-        private static BimSemanticLabel ExtractLevel(Document document, Element element)
+        private static readonly BuiltInParameter[] LevelFallbackParameters =
+        {
+            BuiltInParameter.SCHEDULE_LEVEL_PARAM,
+            BuiltInParameter.FAMILY_LEVEL_PARAM,
+            BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM,
+            BuiltInParameter.FAMILY_BASE_LEVEL_PARAM,
+        };
+
+        internal static BimSemanticLabel ExtractLevel(Document document, Element element)
         {
             var levelId = element.LevelId;
             if (levelId != null && levelId != ElementId.InvalidElementId)
             {
                 var level = document.GetElement(levelId) as Level;
-                if (level != null)
+                if (level != null && !string.IsNullOrWhiteSpace(level.Name))
                 {
                     return BimSemanticLabel.Present(level.Name, "revit_api", "high");
                 }
             }
 
-            var param = element.get_Parameter(BuiltInParameter.SCHEDULE_LEVEL_PARAM)
-                ?? element.get_Parameter(BuiltInParameter.FAMILY_LEVEL_PARAM);
-            var valueString = param?.AsValueString();
-            if (!string.IsNullOrWhiteSpace(valueString))
+            foreach (var builtInParam in LevelFallbackParameters)
             {
-                return BimSemanticLabel.Present(valueString!, "parameter", "medium");
+                var param = element.get_Parameter(builtInParam);
+                if (param == null)
+                {
+                    continue;
+                }
+
+                if (param.StorageType == StorageType.ElementId)
+                {
+                    var paramLevelId = param.AsElementId();
+                    if (paramLevelId != null && paramLevelId != ElementId.InvalidElementId)
+                    {
+                        var paramLevel = document.GetElement(paramLevelId) as Level;
+                        if (paramLevel != null && !string.IsNullOrWhiteSpace(paramLevel.Name))
+                        {
+                            return BimSemanticLabel.Present(paramLevel.Name, "parameter", "medium");
+                        }
+                    }
+
+                    continue;
+                }
+
+                var valueString = param.AsValueString();
+                if (!string.IsNullOrWhiteSpace(valueString))
+                {
+                    return BimSemanticLabel.Present(valueString!, "parameter", "medium");
+                }
+            }
+
+            if (element is FamilyInstance instance && instance.Host is Level hostLevel && !string.IsNullOrWhiteSpace(hostLevel.Name))
+            {
+                return BimSemanticLabel.Present(hostLevel.Name, "revit_api", "high");
             }
 
             return BimSemanticLabel.Missing("no_level_association");

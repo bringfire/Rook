@@ -20,6 +20,8 @@ def test_export_preset_schema_shape():
     assert "layerPolicy" in props
     assert "namePolicy" in props
     assert "metadataProfile" in props
+    assert "colorPolicy" in props
+    assert "levels" in props
     assert "limitPerCategory" in props
     assert schema["required"] == ["preset", "output"]
     assert schema["additionalProperties"] is False

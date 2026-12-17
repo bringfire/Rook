@@ -448,6 +448,9 @@ namespace Rook.Bim
 
         public List<BimQueryFilter> Filters { get; set; } = new List<BimQueryFilter>();
 
+        [System.Text.Json.Serialization.JsonIgnore]
+        public ISet<string>? LevelNamesFilter { get; set; }
+
         public BimQueryScope EffectiveScope
         {
             get { return Scope ?? BimQueryScope.ActiveView; }
@@ -570,6 +573,12 @@ namespace Rook.Bim
         Minimal,
         Standard,
         Full
+    }
+
+    public enum BimColorPolicy
+    {
+        None,
+        ByCategory
     }
 
     public sealed class BimExportOutput
@@ -719,6 +728,10 @@ namespace Rook.Bim
         public string? NamePolicy { get; set; }
 
         public string? MetadataProfile { get; set; }
+
+        public string? ColorPolicy { get; set; }
+
+        public List<string>? Levels { get; set; }
 
         public string? Rooms { get; set; }
 
@@ -922,6 +935,8 @@ namespace Rook.Bim
         public BimNameScheme DefaultNameScheme { get; set; } = BimNameScheme.ReadableWithId;
 
         public BimMetadataProfile DefaultMetadataProfile { get; set; } = BimMetadataProfile.Minimal;
+
+        public BimColorPolicy DefaultColorPolicy { get; set; } = BimColorPolicy.ByCategory;
 
         public BimRoomsMode DefaultRooms { get; set; } = BimRoomsMode.Both;
 

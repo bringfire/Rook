@@ -692,6 +692,7 @@ _ALL_KNOWN_TOOLS = {
     "rookbim_query_elements",
     "rookbim_run_transaction",
     "rookbim_select_elements",
+    "rookbim_select_from_rhino",
     "rookbim_status",
     "rookbim_transaction_receipt",
     "rookcad_active_document",
@@ -952,6 +953,7 @@ _RHINO_READ_TOOLS = {
 _ROOKBIM_SELECTION_MUTATE_TOOLS = {
     "rookbim_clear_selection",
     "rookbim_select_elements",
+    "rookbim_select_from_rhino",
 }
 
 _ROOKCAD_UI_SYNC_MUTATE_TOOLS = {

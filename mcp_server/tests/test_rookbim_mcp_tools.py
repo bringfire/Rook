@@ -34,7 +34,7 @@ ROOKBIM_TOOL_ROUTES = {
 # Every rookbim_* tool except the one that writes the Revit model.
 ROOKBIM_NON_WRITING_TOOLS = [
     name for name in ROOKBIM_TOOL_ROUTES if name != "rookbim_run_transaction"
-] + ["rookbim_export_preset_to_rhino"]
+] + ["rookbim_export_preset_to_rhino", "rookbim_select_from_rhino"]
 
 ROOKBIM_READONLY_TOOLS = [
     "rookbim_status",
@@ -362,10 +362,14 @@ async def test_rookbim_dispatcher_dispatches_to_expected_bridge_route(name, rout
 
 
 def test_rookbim_tool_groups_match_phase1_scope():
-    expected_rookbim = list(ROOKBIM_TOOL_ROUTES) + ["rookbim_export_preset_to_rhino"]
+    expected_rookbim = list(ROOKBIM_TOOL_ROUTES) + [
+        "rookbim_export_preset_to_rhino",
+        "rookbim_select_from_rhino",
+    ]
     assert tool_groups.TOOL_GROUPS["rookbim"] == expected_rookbim
     assert tool_groups.TOOL_GROUPS["rookbim_readonly"] == ROOKBIM_READONLY_TOOLS
     assert "rookbim_select_elements" not in tool_groups.TOOL_GROUPS["rookbim_readonly"]
+    assert "rookbim_select_from_rhino" not in tool_groups.TOOL_GROUPS["rookbim_readonly"]
     assert "rookbim_clear_selection" not in tool_groups.TOOL_GROUPS["rookbim_readonly"]
     assert "rookbim_readonly" in tool_groups.READONLY_ALLOWED_GROUPS
     assert "rookbim" not in tool_groups.MCP_ONLY_GROUPS
@@ -381,6 +385,7 @@ def test_rookbim_context_categories_registered():
     for name in ROOKBIM_READONLY_TOOLS:
         assert context.get_tool_category(name) == "document"
     assert context.get_tool_category("rookbim_select_elements") == "select"
+    assert context.get_tool_category("rookbim_select_from_rhino") == "select"
     assert context.get_tool_category("rookbim_clear_selection") == "select"
 
 
