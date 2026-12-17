@@ -47,6 +47,20 @@ Always honor the caller's stage boundaries:
 - **Staleness checks (`gh2_provenance`):** Use `verify_live=True` to check `rook.provenance.v1` (`<= 512 B` UserString stamps) against the SQLite WAL provenance ledger (`fresh` vs `stale` / `superseded_by_rebake`).
 - **GraphRoots export:** Use `gh2_graphroots_snapshot` to inspect canonical graph snapshots (live and offline snapshots match cleanly) and `gh2_graphroots_push(output_path=...)` for local bundle export.
 
+## Bundled Curriculum & Knowledge Index
+
+Rook ships a bundled GH2 knowledge pack at `%LOCALAPPDATA%\Rook\app\knowledge\gh2\manifest.json` and `%LOCALAPPDATA%\Rook\app\knowledge\gh2\examples\curriculum\` (or `knowledge\gh2\` in a repo checkout) with **27 curated tiered notes** and **7 live-verified `.ghz` curriculum units**:
+
+1. `unit-01-basics-and-editing.ghz` — Blank doc creation (`gh2_document`), `gh2_library`, batched `gh2_edit`, `gh2_inspect_output`, and `gh2_undo`
+2. `unit-02-datatrees-and-modifiers.ghz` — `ITree`/`ITwig` model and persisted port modifiers (`graft`, `flatten`, `simplify`)
+3. `unit-03-metadata-pipelines.ghz` — Tree, branch, and item `MetaData` propagation and inspection
+4. `unit-04-rhino-referencing.ghz` — Live Rhino 9 GUID binding via `gh2_reference` + self-contained fallback branch
+5. `unit-05-scripting-csharp-py3.ghz` — Typed C# and Python 3 scripting via `gh2_create_script` and `gh2_update_script`
+6. `unit-06-clusters-and-groups.ghz` — Groups (`OpenColor.Family`) and reusable `gh2_cluster` boundary pins
+7. `unit-07-baking-provenance-graphroots.ghz` — Idempotent `replace` `gh2_bake`, `gh2_provenance`, and `gh2_graphroots_snapshot` / `gh2_graphroots_push`
+
+Rook pre-builds the default offline SQLite FTS5 index (`%LOCALAPPDATA%\Rook\gh2\gh2-knowledge.sqlite3`) during install (custom `ROOK_GH2_DATA_DIR` stores can be indexed on demand). Outside read-only `design` or `plan` stages, if `gh2_knowledge_query` reports `indexStatus: "unbuilt"`, or when the user wants to index their live Rhino 9 K1 component catalogue, run `gh2_knowledge_index` (pass `include_live_library=True` when Rhino 9 is running).
+
 ## Recording Learnings (Explicit Only)
 
-Never call `gh2_record_learning` automatically after routine execution. Write a durable user note via `gh2_record_learning` (or rebuild via `gh2_knowledge_index`) **only** when explicitly requested by the user or when persisting a verified, reusable GH2 discovery.
+Never call `gh2_record_learning` automatically after routine execution. Write a durable user note via `gh2_record_learning` **only** when explicitly requested by the user or when persisting a verified, reusable GH2 discovery. Run `gh2_knowledge_index` only outside read-only `design` or `plan` stages when explicitly requested by the user or when initializing an `unbuilt` index.

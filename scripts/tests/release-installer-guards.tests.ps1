@@ -162,7 +162,7 @@ function Test-LegacyRuiInstallerMigrationIsExact {
 
     Assert-NotContains -Text $files -Unexpected 'Rook.rui' -Message 'Installer files must not package Rook.rui.'
     Assert-NotContains -Text $installDelete -Unexpected '8.0\Plug-ins\RookNative' -Message 'Step 5B [InstallDelete] must not touch live Rhino 8 plugin paths.'
-    Assert-Contains -Text $codeContent -Expected "if HostRegVersion = '8.0' then" -Message 'Rhino 8 registration commit must delete obsolete RuiFile.'
+    Assert-Contains -Text $codeContent -Expected "if (HostRegVersion = '8.0') or (HostRegVersion = '9.0') then" -Message 'Rhino 8 and Rhino 9 registration commit must delete obsolete RuiFile.'
     Assert-Contains -Text $codeContent -Expected "RegDeleteValue(HKCU, CompBase, 'RuiFile');" -Message 'Rhino 8 registration commit must exact-delete only the obsolete RuiFile registry value.'
     Assert-Contains -Text $codeContent -Expected "RegValueExists(HKCU, BaseKey, 'RuiFile')" -Message 'Installer verification must require RuiFile absence.'
     Assert-NotContains -Text $codeContent -Unexpected 'RuiFile: String;' -Message 'Installer verification must not retain a RuiFile variable.'

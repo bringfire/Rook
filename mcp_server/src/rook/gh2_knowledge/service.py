@@ -6,6 +6,7 @@ import asyncio
 import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from rook.bridge import preflight_gh2_target, validate_gh2_target_instance
@@ -29,9 +30,11 @@ from .models import (
 from .parsers import discover_rhino9_corpus_root, parse_installed_rhino9_corpus
 from .store import (
     commit_index_projection,
+    load_bundled_notes,
     query_knowledge,
     read_existing_index_meta,
     record_user_note,
+    resolve_bundled_gh2_knowledge_root,
     resolve_knowledge_db_path,
 )
 
@@ -305,6 +308,61 @@ async def _fetch_live_library_records(ctx: DispatchContext) -> tuple[list[Knowle
         )
 
     return list(records_by_id.values()), expected_plugin_hash, None
+
+
+def build_offline_knowledge_index(
+    *,
+    storage_root: str | os.PathLike[str] | None = None,
+    bundled_root: str | os.PathLike[str] | None = None,
+    explicit_rhino9_dir: str | None = None,
+    include_examples: bool = True,
+    include_sdk_xml: bool = True,
+    force_rebuild: bool = False,
+) -> dict[str, Any]:
+    """Build or refresh the GH2 SQLite FTS5 knowledge index without requiring a running Rhino host."""
+    db_path = resolve_knowledge_db_path(storage_root)
+    data_dir = db_path.parent
+    effective_bundled = (
+        Path(bundled_root) if bundled_root is not None else resolve_bundled_gh2_knowledge_root()
+    )
+    if not (
+        effective_bundled.is_dir()
+        and (effective_bundled / "manifest.json").is_file()
+        and (effective_bundled / "notes").is_dir()
+    ):
+        raise CorpusRootError(
+            "invalid_bundled_root",
+            f"Bundled GH2 knowledge corpus is missing manifest.json or notes/: {effective_bundled}",
+        )
+    if not load_bundled_notes(effective_bundled):
+        raise CorpusRootError(
+            "invalid_bundled_root",
+            f"Bundled GH2 knowledge corpus contains no valid curated notes: {effective_bundled}",
+        )
+    rhino9_dir, _dir_kind, _ = discover_rhino9_corpus_root(explicit_rhino9_dir, data_dir=data_dir)
+    existing_meta = read_existing_index_meta(storage_root)
+    corpus_parsed = None
+    if rhino9_dir is not None:
+        corpus_parsed = parse_installed_rhino9_corpus(
+            rhino9_dir,
+            include_examples=include_examples,
+            include_sdk_xml=include_sdk_xml,
+            existing_xml_sha256=existing_meta.get("xml_sha256"),
+            sdk_xml_already_indexed=(existing_meta.get("sdk_xml_indexed") == "true"),
+            force_rebuild=force_rebuild,
+        )
+    return commit_index_projection(
+        storage_root=storage_root,
+        bundled_root=effective_bundled,
+        rhino9_dir=rhino9_dir,
+        corpus_parsed=corpus_parsed,
+        include_examples=include_examples,
+        include_sdk_xml=include_sdk_xml,
+        include_live_library=False,
+        live_records=None,
+        live_plugin_hash=None,
+        force_rebuild=force_rebuild,
+    )
 
 
 async def handle_knowledge_index(arguments: dict[str, Any], ctx: DispatchContext) -> dict[str, Any]:
