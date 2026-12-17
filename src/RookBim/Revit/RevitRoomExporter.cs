@@ -30,29 +30,40 @@ namespace RookBim.Revit
             this.unitScaleFromFeet = unitScaleFromFeet;
         }
 
-        public IReadOnlyList<RevitRoomExport> ExportRooms(Document document)
+        public IReadOnlyList<RevitRoomExport> ExportRooms(Document document, ISet<string>? levelFilter = null)
         {
             var results = new List<RevitRoomExport>();
             var collector = new FilteredElementCollector(document)
                 .OfClass(typeof(SpatialElement))
                 .WhereElementIsNotElementType();
 
+            var hasLevelFilter = levelFilter != null && levelFilter.Count > 0;
+
             foreach (var element in collector)
             {
                 if (element is Room room)
                 {
-                    results.Add(ExportRoom(room));
+                    var levelName = RevitLabelExtractor.ExtractLevel(document, room).Value;
+                    if (hasLevelFilter &&
+                        (string.IsNullOrWhiteSpace(levelName) || !levelFilter!.Contains(levelName!.Trim())))
+                    {
+                        continue;
+                    }
+
+                    results.Add(ExportRoom(room, levelName));
                 }
             }
 
             return results;
         }
 
-        private RevitRoomExport ExportRoom(Room room)
+        private RevitRoomExport ExportRoom(Room room, string? levelName)
         {
             var export = new RevitRoomExport
             {
                 UniqueId = room.UniqueId,
+                ElementIdValue = room.Id.Value,
+                LevelName = levelName,
                 Number = room.Number,
                 Name = room.Name,
                 Representation = RepLabelOnly,
@@ -102,6 +113,10 @@ namespace RookBim.Revit
     internal sealed class RevitRoomExport
     {
         public string UniqueId { get; set; } = string.Empty;
+
+        public long ElementIdValue { get; set; }
+
+        public string? LevelName { get; set; }
 
         public string? Number { get; set; }
 

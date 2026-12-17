@@ -107,5 +107,44 @@ namespace Rook.Tests.Bim
             Assert.False(result.Success);
             Assert.Equal(BimErrorCode.InvalidScope, result.ErrorCode);
         }
+
+        [Fact]
+        public void ColorPolicy_ParsesSerializesAndResolves()
+        {
+            Assert.True(BimExportOrganizationPolicy.TryParseColor("none", out var none));
+            Assert.Equal(BimColorPolicy.None, none);
+            Assert.True(BimExportOrganizationPolicy.TryParseColor("by_category", out var byCat));
+            Assert.Equal(BimColorPolicy.ByCategory, byCat);
+            Assert.False(BimExportOrganizationPolicy.TryParseColor("rainbow", out _));
+            Assert.Equal("none", BimExportOrganizationPolicy.ColorToWire(BimColorPolicy.None));
+            Assert.Equal("by_category", BimExportOrganizationPolicy.ColorToWire(BimColorPolicy.ByCategory));
+            Assert.Equal(BimColorPolicy.None, BimExportOrganizationPolicy.Legacy.ColorPolicy);
+
+            var def = new BimPresetDefinition();
+            var ok = BimExportOrganizationPolicy.Resolve(def, null, null, null, "none", out var policy);
+            Assert.True(ok.Success);
+            Assert.Equal(BimColorPolicy.None, policy.ColorPolicy);
+
+            var bad = BimExportOrganizationPolicy.Resolve(def, null, null, null, "rainbow", out _);
+            Assert.False(bad.Success);
+            Assert.Equal(BimErrorCode.InvalidScope, bad.ErrorCode);
+
+            var flatDefault = BimExportOrganizationPolicy.Resolve(def, "flat", null, null, null, out var flatPolicy);
+            Assert.True(flatDefault.Success);
+            Assert.Equal(BimColorPolicy.None, flatPolicy.ColorPolicy);
+
+            var flatByCat = BimExportOrganizationPolicy.Resolve(def, "flat", null, null, "by_category", out _);
+            Assert.False(flatByCat.Success);
+            Assert.Equal(BimErrorCode.InvalidScope, flatByCat.ErrorCode);
+        }
+
+        [Fact]
+        public void LayerColorPalette_ProvidesArchitecturalStructuralColors()
+        {
+            Assert.Equal((59, 110, 156), BimExportLayerColorPalette.CategoryRgb("Structural Columns"));
+            Assert.Equal((92, 141, 137), BimExportLayerColorPalette.CategoryRgb("Structural Framing"));
+            Assert.Equal((107, 101, 96), BimExportLayerColorPalette.CategoryRgb("Structural Foundations"));
+            Assert.Equal((74, 82, 90), BimExportLayerColorPalette.ParentLayerRgb);
+        }
     }
 }

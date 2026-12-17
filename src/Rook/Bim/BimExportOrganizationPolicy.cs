@@ -10,6 +10,8 @@ namespace Rook.Bim
 
         public BimMetadataProfile MetadataProfile { get; set; } = BimMetadataProfile.Minimal;
 
+        public BimColorPolicy ColorPolicy { get; set; } = BimColorPolicy.None;
+
         // The raw rookbim_export_elements path uses Legacy so its output stays semantically identical:
         // flat RookBim::Model layer, the four user strings, no object names.
         public static BimExportOrganizationPolicy Legacy
@@ -21,6 +23,7 @@ namespace Rook.Bim
                     LayerScheme = BimLayerScheme.Flat,
                     NameScheme = BimNameScheme.None,
                     MetadataProfile = BimMetadataProfile.Minimal,
+                    ColorPolicy = BimColorPolicy.None,
                 };
             }
         }
@@ -60,6 +63,16 @@ namespace Rook.Bim
             }
         }
 
+        public static bool TryParseColor(string? raw, out BimColorPolicy scheme)
+        {
+            switch ((raw ?? string.Empty).Trim().ToLowerInvariant())
+            {
+                case "none": scheme = BimColorPolicy.None; return true;
+                case "by_category": scheme = BimColorPolicy.ByCategory; return true;
+                default: scheme = BimColorPolicy.None; return false;
+            }
+        }
+
         // Wire-format serializers — the SINGLE source for every policy echo (summary/sidecar/
         // validation). Emits the request's wire vocabulary, never the C# enum name.
         public static string LayerToWire(BimLayerScheme scheme)
@@ -94,6 +107,15 @@ namespace Rook.Bim
             }
         }
 
+        public static string ColorToWire(BimColorPolicy scheme)
+        {
+            switch (scheme)
+            {
+                case BimColorPolicy.ByCategory: return "by_category";
+                default: return "none";
+            }
+        }
+
         public static string RoomsToWire(BimRoomsMode rooms)
         {
             switch (rooms)
@@ -111,9 +133,27 @@ namespace Rook.Bim
             string? profileOverride,
             out BimExportOrganizationPolicy policy)
         {
+            return Resolve(
+                definition,
+                layerOverride,
+                nameOverride,
+                profileOverride,
+                colorOverride: null,
+                out policy);
+        }
+
+        public static BimValidationResult Resolve(
+            BimPresetDefinition definition,
+            string? layerOverride,
+            string? nameOverride,
+            string? profileOverride,
+            string? colorOverride,
+            out BimExportOrganizationPolicy policy)
+        {
             var layer = definition.DefaultLayerScheme;
             var name = definition.DefaultNameScheme;
             var profile = definition.DefaultMetadataProfile;
+            var color = definition.DefaultColorPolicy;
 
             if (!string.IsNullOrWhiteSpace(layerOverride))
             {
@@ -139,11 +179,36 @@ namespace Rook.Bim
                 }
             }
 
+            if (!string.IsNullOrWhiteSpace(colorOverride))
+            {
+                if (!TryParseColor(colorOverride, out color))
+                {
+                    return Bad("colorPolicy", colorOverride!, out policy);
+                }
+            }
+
+            if (layer == BimLayerScheme.Flat)
+            {
+                if (!string.IsNullOrWhiteSpace(colorOverride) && color == BimColorPolicy.ByCategory)
+                {
+                    policy = Legacy;
+                    return new BimValidationResult
+                    {
+                        Success = false,
+                        ErrorCode = BimErrorCode.InvalidScope,
+                        Message = "colorPolicy='by_category' cannot be combined with layerPolicy='flat'.",
+                    };
+                }
+
+                color = BimColorPolicy.None;
+            }
+
             policy = new BimExportOrganizationPolicy
             {
                 LayerScheme = layer,
                 NameScheme = name,
                 MetadataProfile = profile,
+                ColorPolicy = color,
             };
             return BimValidationResult.Ok;
         }

@@ -220,6 +220,54 @@ public RevitPresetResolution Resolve()
                 "diagnostics");
         }
 
+        [Fact]
+        public void PresetResolver_And_ExportService_SupportLevelsDocumentKeyAndColors()
+        {
+            var presetSrc = Read("src/RookBim/Revit/RevitPresetResolver.cs");
+            var querySrc = Read("src/RookBim/Revit/RevitQueryService.cs");
+            var roomSrc = Read("src/RookBim/Revit/RevitRoomExporter.cs");
+            var exportSrc = Read("src/RookBim/Revit/RevitExportService.cs");
+
+            Assert.Contains("EffectiveLevels", presetSrc);
+            Assert.Contains("LevelNamesFilter", presetSrc);
+            Assert.Contains("anyTruncated", presetSrc);
+            Assert.Contains("LevelNamesFilter", querySrc);
+            Assert.Contains("MatchesLevel", querySrc);
+            Assert.Contains("RevitLabelExtractor.ExtractLevel(", querySrc);
+            Assert.DoesNotContain("new RevitLabelExtractor()", querySrc);
+            Assert.Contains("levelFilter", roomSrc);
+            Assert.Contains("RevitLabelExtractor.ExtractLevel(", roomSrc);
+            Assert.DoesNotContain("new RevitLabelExtractor()", roomSrc);
+            Assert.Contains("revit.documentKey", exportSrc);
+            Assert.Contains("BimColorPolicy.ByCategory", exportSrc);
+            Assert.Contains("BimExportLayerColorPalette", exportSrc);
+            Assert.Contains("BimExportOrganizationPolicy.ColorToWire", exportSrc);
+            Assert.Contains("roomLevelFilter", exportSrc);
+        }
+
+        [Fact]
+        public void LabelExtractor_IteratesLevelFallbackParametersWithoutShortCircuiting()
+        {
+            var extractorSrc = Read("src/RookBim/Revit/RevitLabelExtractor.cs");
+            var extractLevel = ExtractExecutableMember(
+                extractorSrc,
+                "internal sealed class RevitLabelExtractor",
+                "internal static BimSemanticLabel ExtractLevel(Document document, Element element)");
+
+            Assert.Contains("LevelFallbackParameters", extractorSrc);
+            Assert.Contains("BuiltInParameter.SCHEDULE_LEVEL_PARAM", extractorSrc);
+            Assert.Contains("BuiltInParameter.FAMILY_LEVEL_PARAM", extractorSrc);
+            Assert.Contains("BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM", extractorSrc);
+            Assert.Contains("BuiltInParameter.FAMILY_BASE_LEVEL_PARAM", extractorSrc);
+            Assert.Contains("foreach (var builtInParam in LevelFallbackParameters)", extractLevel);
+            Assert.Contains("StorageType.ElementId", extractLevel);
+            Assert.Contains("AsElementId()", extractLevel);
+            Assert.Contains("continue;", extractLevel);
+            Assert.Contains("AsValueString()", extractLevel);
+            Assert.Contains("instance.Host is Level", extractLevel);
+            Assert.DoesNotContain("?? element.get_Parameter(BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM)", extractLevel);
+        }
+
         private static string ExtractExecutableMember(
             string source,
             string typeDeclaration,
