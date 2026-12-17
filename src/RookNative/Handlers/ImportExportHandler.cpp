@@ -929,8 +929,7 @@ static bool ApplyReconstructionMaterialRepair(
 
 void HandleImport(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)docSn;
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     if (!strictReq.parseErrorCode.empty())
     {
