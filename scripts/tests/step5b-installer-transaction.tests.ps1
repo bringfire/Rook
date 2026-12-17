@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $TestDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $TestDir)
@@ -910,6 +910,66 @@ try {
     Assert-True ((Get-Content -LiteralPath (Join-Path $agPluginDirT 'plugin.json') -Raw) -eq '{"name":"rook","version":"prior-ag"}') 'Scenario T rollback must restore prior plugin.json'
     Assert-True (-not (Test-Path (Join-Path $agPluginDirT 'mcp_config.json'))) 'Scenario T rollback must keep suppressed plugin mcp_config.json removed'
     Assert-True (-not (Test-Path (Join-Path $sbT.LocalAppData 'Rook\logs\ag_mcp_suppressed.flag'))) 'Scenario T rollback must clean up ag_mcp_suppressed.flag'
+
+    # Scenario U: Rhino 9 takeover of migrated R8 / legacy R9 Rook registrations + foreign boundary rejections
+    Write-Host '3U. Rhino 9 takeover of migrated R8 / legacy R9 Rook paths & foreign boundaries...'
+    # U1: Rhino 8 Rook install + Rhino 9 migrated R8 registry entries (packages\9.0\Rook absent)
+    $sbU1 = New-Sandbox -BaseTemp $TempRoot -Name 'scU1'
+    Set-TestRhinoHostReg -Sandbox $sbU1 -RegVer '8.0' -PathVal (Join-Path $StubsDir 'r8\System\')
+    Set-TestRhinoHostReg -Sandbox $sbU1 -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
+    Seed-Legacy180Install -Sandbox $sbU1 -WithPriorPrime $true
+    $r8NatPathU1 = Join-Path $sbU1.AppData 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative\RookNative.rhp'
+    $r8CompPathU1 = Join-Path $sbU1.AppData 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative\net8.0\Rook.rhp'
+    New-Item -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Force | Out-Null
+    Set-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Name 'FileName' -Value $r8NatPathU1
+    New-Item -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Force | Out-Null
+    Set-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Name 'FileName' -Value $r8CompPathU1
+    $resU1 = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$($sbU1.AppDir)`"") -EnvVars (New-SandboxEnv $sbU1)
+    if ($resU1.ExitCode -ne 0) {
+        $logTail = if (Test-Path $resU1.LogPath) { (Get-Content $resU1.LogPath -Tail 50) -join "`n" } else { '(no log)' }
+        throw "Scenario U1 failed with exit $($resU1.ExitCode):`n$logTail"
+    }
+    $ownU1 = Get-Content -LiteralPath (Join-Path $sbU1.AppDir 'install-ownership.json') -Raw | ConvertFrom-Json
+    Assert-True ($ownU1.targets.rhino8.installed -and $ownU1.targets.rhino9.installed) 'Scenario U1 must install both rhino8 and rhino9'
+    $expectedR9NatU1 = Join-Path $sbU1.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\RookNative.rhp'
+    $expectedR9CompU1 = Join-Path $sbU1.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\net8.0\Rook.rhp'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $expectedR9NatU1) 'Scenario U1 R9 native FileName mismatch'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn").FileName -eq $expectedR9CompU1) 'Scenario U1 R9 companion FileName mismatch'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU1.HkcuRhinoRoot)\8.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $r8NatPathU1) 'Scenario U1 R8 native FileName mismatch'
+
+    # U2: Legacy 9.0\Plug-ins\RookNative takeover + rollback preservation
+    $sbU2 = New-Sandbox -BaseTemp $TempRoot -Name 'scU2'
+    Set-TestRhinoHostReg -Sandbox $sbU2 -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
+    $legacyR9NatU2 = Join-Path $sbU2.AppData 'McNeel\Rhinoceros\9.0\Plug-ins\RookNative\RookNative.rhp'
+    $legacyR9CompU2 = Join-Path $sbU2.AppData 'McNeel\Rhinoceros\9.0\Plug-ins\RookNative\net8.0\Rook.rhp'
+    New-Item -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Force | Out-Null
+    Set-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Name 'FileName' -Value $legacyR9NatU2
+    New-Item -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Force | Out-Null
+    Set-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn" -Name 'FileName' -Value $legacyR9CompU2
+    $resU2Fail = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=plugins\rhino9', "/DIR=`"$($sbU2.AppDir)`"") -EnvVars (New-SandboxEnv $sbU2 @{ 'ROOK_TEST_FAULT' = 'fail-verify' })
+    Assert-True ($resU2Fail.ExitCode -eq 1) "Scenario U2 fail-verify expected exit 1, got $($resU2Fail.ExitCode)"
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $legacyR9NatU2) 'Scenario U2 rollback did not preserve legacy R9 native FileName'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn").FileName -eq $legacyR9CompU2) 'Scenario U2 rollback did not preserve legacy R9 companion FileName'
+    $resU2Ok = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=plugins\rhino9', "/DIR=`"$($sbU2.AppDir)`"") -EnvVars (New-SandboxEnv $sbU2)
+    Assert-True ($resU2Ok.ExitCode -eq 0) "Scenario U2 takeover install failed: $($resU2Ok.ExitCode)"
+    $expectedR9NatU2 = Join-Path $sbU2.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\RookNative.rhp'
+    $expectedR9CompU2 = Join-Path $sbU2.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0\net8.0\Rook.rhp'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn").FileName -eq $expectedR9NatU2) 'Scenario U2 R9 native FileName not updated to packages\9.0\Rook\1.9.0'
+    Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbU2.HkcuRhinoRoot)\9.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn").FileName -eq $expectedR9CompU2) 'Scenario U2 R9 companion FileName not updated to packages\9.0\Rook\1.9.0'
+
+    # U3: Negative boundary checks — foreign builds still blocked for Rhino 9
+    $sbU3 = New-Sandbox -BaseTemp $TempRoot -Name 'scU3'
+    Set-TestRhinoHostReg -Sandbox $sbU3 -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
+    New-Item -Path "HKCU:\$($sbU3.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Force | Out-Null
+    foreach ($foreignPath in @(
+        (Join-Path $sbU3.AppData 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative2\RookNative.rhp'),
+        (Join-Path $sbU3.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\2.0.0-custom\RookNative.rhp'),
+        (Join-Path $sbU3.AppData 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative\OtherPlugin.rhp')
+    )) {
+        Set-ItemProperty -Path "HKCU:\$($sbU3.HkcuRhinoRoot)\9.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn" -Name 'FileName' -Value $foreignPath
+        $resU3 = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=plugins\rhino9', "/DIR=`"$($sbU3.AppDir)`"") -EnvVars (New-SandboxEnv $sbU3)
+        Assert-True ($resU3.ExitCode -ne 0) "Scenario U3 must block foreign Rhino 9 path: $foreignPath"
+    }
 
     Write-Host 'All Step 5B installer transaction tests passed.'
 }

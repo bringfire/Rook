@@ -1352,7 +1352,7 @@ end;
 
 function IsRookOwnedPluginFileName(const HostRegVersion, RawFileName, PriorR9InstalledPath: String; HasPriorOwnership: Boolean): Boolean;
 var
-  NormFile, R8Prefix, R9CurrentPrefix, PriorR9Prefix, ManifestTxt, TxtVer, Reason, LegacyR9Prefix: String;
+  NormFile, R8Prefix, R9CurrentPrefix, PriorR9Prefix, ManifestTxt, TxtVer, Reason, LegacyR9Prefix, R9LegacyPlugInsPrefix: String;
 begin
   Result := False;
   if Trim(RawFileName) = '' then
@@ -1401,6 +1401,20 @@ begin
           Exit;
         end;
       end;
+    end;
+    R8Prefix := GetR8LiveDir();
+    if StartsWithPathPrefix(NormFile, R8Prefix) then
+    begin
+      Log('Allowing Rhino 9 takeover of Rook-owned Rhino 8 migrated plug-in registration: ' + RawFileName);
+      Result := True;
+      Exit;
+    end;
+    R9LegacyPlugInsPrefix := GetRookUserAppData() + '\McNeel\Rhinoceros\9.0\Plug-ins\RookNative';
+    if StartsWithPathPrefix(NormFile, R9LegacyPlugInsPrefix) then
+    begin
+      Log('Allowing Rhino 9 takeover of legacy Rook Rhino 9 plug-in registration: ' + RawFileName);
+      Result := True;
+      Exit;
     end;
   end;
 end;
