@@ -18,6 +18,8 @@ EXPORT_FIELD_NAMES = {
     "layerPolicy",
     "namePolicy",
     "metadataProfile",
+    "colorPolicy",
+    "levels",
     "rooms",
     "limitPerCategory",
     "allowTruncated",
