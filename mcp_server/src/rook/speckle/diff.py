@@ -32,6 +32,10 @@ _IGNORED_DIFF_KEYS = frozenset(
         "versionId",
         "properties.rook:bake_time",
         "rook:bake_time",
+        "properties.rook:identity_source",
+        "rook:identity_source",
+        "properties.rook:identity_epoch",
+        "rook:identity_epoch",
         "minX",
         "minY",
         "minZ",
@@ -49,7 +53,12 @@ _STRICT_FLOAT_STR_RE = re.compile(
 
 
 def _is_ignored_diff_key(key: str) -> bool:
-    return key in _IGNORED_DIFF_KEYS or key.endswith(".rook:bake_time")
+    return (
+        key in _IGNORED_DIFF_KEYS
+        or key.endswith(".rook:bake_time")
+        or key.endswith(".rook:identity_source")
+        or key.endswith(".rook:identity_epoch")
+    )
 
 
 def _values_equal_for_diff(

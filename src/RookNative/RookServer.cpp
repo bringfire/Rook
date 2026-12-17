@@ -1735,12 +1735,18 @@ void CRookServer::RegisterRoutes()
     // (PR-9: object-level; PR-10: document-level + reserved-prefix
     // denylist + reserved_namespace error code).
     m_server->Post("/usertext/object-set", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::McpRequestGuard guard;
         Rook::Handlers::HandleUserTextObjectSet(req, res);
+    });
+    m_server->Post("/usertext/object-set-batch", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::McpRequestGuard guard;
+        Rook::Handlers::HandleUserTextObjectSetBatch(req, res);
     });
     m_server->Post("/usertext/object-get", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleUserTextObjectGet(req, res);
     });
     m_server->Post("/usertext/document-set", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::McpRequestGuard guard;
         Rook::Handlers::HandleUserTextDocumentSet(req, res);
     });
     m_server->Post("/usertext/document-get", [](const httplib::Request& req, httplib::Response& res) {
@@ -1750,9 +1756,11 @@ void CRookServer::RegisterRoutes()
     // Closes the usertext family — the empty-string rejection forward-
     // references from set routes now point at real, shipped surfaces.
     m_server->Post("/usertext/object-delete", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::McpRequestGuard guard;
         Rook::Handlers::HandleUserTextObjectDelete(req, res);
     });
     m_server->Post("/usertext/document-delete", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::McpRequestGuard guard;
         Rook::Handlers::HandleUserTextDocumentDelete(req, res);
     });
 
@@ -2175,6 +2183,9 @@ void CRookServer::RegisterRoutes()
     });
     m_server->Get("/session/list", [this](const httplib::Request& req, httplib::Response& res) {
         HandleSessionList(req, res);
+    });
+    m_server->Get("/session/lineage", [this](const httplib::Request& req, httplib::Response& res) {
+        HandleSessionLineage(req, res);
     });
     m_server->Post("/session/export", [this](const httplib::Request& req, httplib::Response& res) {
         HandleSessionExport(req, res);
@@ -3169,16 +3180,19 @@ void CRookServer::HandleCreateWithBody(const httplib::Request& req, const std::s
 
 void CRookServer::HandleDelete(const httplib::Request& req, httplib::Response& res)
 {
+    Rook::McpRequestGuard guard;
     Rook::Handlers::HandleDelete(req, res);
 }
 
 void CRookServer::HandleTransform(const httplib::Request& req, httplib::Response& res)
 {
+    Rook::McpRequestGuard guard;
     Rook::Handlers::HandleTransform(req, res);
 }
 
 void CRookServer::HandleCopy(const httplib::Request& req, httplib::Response& res)
 {
+    Rook::McpRequestGuard guard;
     Rook::Handlers::HandleCopy(req, res);
 }
 
@@ -4142,4 +4156,9 @@ void CRookServer::HandleSessionList(const httplib::Request& req, httplib::Respon
 void CRookServer::HandleSessionExport(const httplib::Request& req, httplib::Response& res)
 {
     Rook::Handlers::HandleSessionExport(req, res);
+}
+
+void CRookServer::HandleSessionLineage(const httplib::Request& req, httplib::Response& res)
+{
+    Rook::Handlers::HandleSessionLineage(req, res);
 }

@@ -3028,3 +3028,88 @@ def test_harvest_provenance_from_prepare_preserves_ownership_for_verified_preser
     assert owned_targets[0]["executionId"] == e1
     assert owned_targets[0]["verifiedByExecutionId"] == e2
     assert summary is not None and summary["copiedProvenanceReferences"] == []
+
+
+def test_harvest_provenance_keeps_gh2_ownership_on_rhino_guid_and_maps_speckle_app_id(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import uuid
+    from rook.gh2_graphroots import models as gh2_models
+
+    gh2_root = tmp_path / "gh2_data_remap"
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(gh2_root))
+
+    e1 = str(uuid.uuid4())
+    doc_id = str(uuid.uuid4())
+    v1 = str(uuid.uuid4())
+    param_id = str(uuid.uuid4())
+    live_rhino_guid = str(uuid.uuid4())
+    canonical_app_id = str(uuid.uuid4())
+    aid = gh2_models.compute_artifact_id(e1, live_rhino_guid)
+
+    gh2_ledger.record_execution_receipt(
+        {
+            "executionId": e1,
+            "operationId": "op-remap",
+            "gh2DocIdentity": doc_id,
+            "versionId": v1,
+            "versionBasis": "canonical_live_graph",
+            "extractionSource": "live_rhino9",
+            "rhinoDocSerial": 1,
+            "bakeKey": "k1",
+            "updateMode": "replace",
+            "stampProvenance": True,
+            "bakedCount": 1,
+            "targetParamIds": [param_id],
+            "createdUtc": "2026-12-10T01:00:00Z",
+            "bakedArtifacts": [
+                {
+                    "artifactId": aid,
+                    "rhinoObjectGuid": live_rhino_guid,
+                    "sourceObjectId": str(uuid.uuid4()),
+                    "sourceParamId": param_id,
+                    "bakeKey": "k1",
+                    "stampedUserString": True,
+                }
+            ],
+        },
+        storage_root=gh2_root,
+    )
+
+    stamp_raw = json.dumps({"v": 1, "doc": doc_id, "ver": v1, "exec": e1, "aid": aid, "bk": "k1"})
+    els, _up, _summary, owned_targets = speckle_publish._harvest_provenance_from_prepare(
+        {
+            "objects": [
+                {
+                    "id": live_rhino_guid,
+                    "speckleApplicationId": canonical_app_id,
+                    "objectType": "Brep",
+                    "layerPath": "Canopy",
+                    "provenanceV1Raw": stamp_raw,
+                }
+            ],
+            "definitionMembers": [],
+        },
+        gh2_storage_root=gh2_root,
+    )
+    assert els[0]["rhinoObjectGuid"] == live_rhino_guid
+    assert els[0]["speckleApplicationId"] == canonical_app_id
+    assert len(owned_targets) == 1
+    assert owned_targets[0]["rhinoObjectGuid"] == live_rhino_guid
+    assert owned_targets[0]["speckleApplicationId"] == canonical_app_id
+
+    ext_refs = speckle_publish._build_external_refs_by_aid(
+        storage=PrincipalStorage.for_principal(
+            canonical_origin="https://app.speckle.systems",
+            user_id="uid-1",
+            data_root=tmp_path,
+        ),
+        project_id="p1",
+        model_id="m1",
+        version_id="ver-1",
+        operation_id="op-1",
+        targets=owned_targets,
+    )
+    assert ext_refs[aid][0]["applicationId"] == canonical_app_id
+

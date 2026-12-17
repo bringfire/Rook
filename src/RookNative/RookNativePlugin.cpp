@@ -604,9 +604,10 @@ BOOL CRookNativePlugin::OnLoadPlugIn()
     // (HTTP handlers read the snapshot).
     Rook::CSceneGraph::Instance().Start();
 
-    // Start session recorder (CRhinoEventWatcher for command tracking).
+    // Start session recorder and lightweight lineage observer (CRhinoEventWatcher).
     // Must be after dispatcher (commands dispatch to main thread).
     Rook::CSessionRecorder::Instance().Start(PlugInID());
+    Rook::CLineageObserver::Instance().Start(PlugInID());
 
     // Phase 0: History routes (/object/{id}/history, /objects/with-history)
     // read whatever native HistoryRecord() data exists on objects.
@@ -673,6 +674,7 @@ void CRookNativePlugin::OnUnloadPlugIn()
     StopCompanionLoad();
     Rook::Handlers::ClearGrasshopperBridgeRegistration();
     Rook::CGumballManager::Instance().Deactivate();
+    Rook::CLineageObserver::Instance().Stop();
     Rook::CSessionRecorder::Instance().Stop();
     Rook::CSceneGraph::Instance().Stop();
     Rook::OcctExecutor::ShutdownIfStarted();

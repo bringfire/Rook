@@ -591,10 +591,12 @@ namespace Rook.Gh2
                                 var processName = bakeKey ?? "RookBake";
 
                                 var priorByGuid = new Dictionary<Guid, RhinoObject>();
+                                var ledgerOwnedGuids = new HashSet<Guid>();
                                 if (updateMode == "replace" && bakeKey != null)
                                 {
                                     foreach (var lg in _bakeLedger.GetOwnedGuids(capturedSerial, reResolved.Identity, srcParamId, bakeKey))
                                     {
+                                        ledgerOwnedGuids.Add(lg);
                                         var existing = rdoc.Objects.FindId(lg);
                                         if (existing != null && !existing.IsDeleted)
                                             priorByGuid[lg] = existing;
@@ -659,7 +661,21 @@ namespace Rook.Gh2
                                         resolutionSrc = "bake_key";
                                     }
 
-                                    priorCandidates.Add(new PriorSlotCandidate(pGuid, resolvedSlot, resolutionSrc));
+                                    Guid? priorBakeObjectGuid = null;
+                                    if (priorCandidateRo.Attributes.UserDictionary.TryGetValue(BakeKey.BakeObjectGuid, out var rawBog))
+                                    {
+                                        if (rawBog is Guid bogGuid)
+                                            priorBakeObjectGuid = bogGuid;
+                                        else if (rawBog is string bogStr && Guid.TryParse(bogStr, out var parsedBog))
+                                            priorBakeObjectGuid = parsedBog;
+                                    }
+
+                                    priorCandidates.Add(new PriorSlotCandidate(
+                                        pGuid,
+                                        resolvedSlot,
+                                        resolutionSrc,
+                                        BakeObjectGuid: priorBakeObjectGuid,
+                                        IsLedgerOwned: ledgerOwnedGuids.Contains(pGuid)));
                                 }
 
                                 var slotIndex = Gh2BakePlanner.BuildPriorSlotIndex(priorCandidates);
@@ -884,6 +900,7 @@ namespace Rook.Gh2
                                                     if (!replaceOk)
                                                     {
                                                         warnings.Add($"In-place geometry Replace failed for '{priorRo.Id:D}' at slot {slot}; falling back to delete+recreate.");
+                                                        var carryOver = SnapshotFallbackCarryOverMetadata(priorRo, priorManagedKeys, desiredMetaStrings);
                                                         DeleteForFallbackRecreate(rdoc, priorRo.Id, deletedPriorGuids);
                                                         AddNewSlotGeometry(
                                                             rdoc, reResolved.Identity, docVerInfo.VersionId, executionGuid,
@@ -893,7 +910,8 @@ namespace Rook.Gh2
                                                             isFallbackReplace: true, replacedPriorGuid: priorRo.Id,
                                                             addedGuidsForRollbackCheck, finalOwnedGuids,
                                                             bakedArtifacts, bakedObjects, stampWarnings,
-                                                            ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced);
+                                                            ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced,
+                                                            fallbackCarryOverUserStrings: carryOver);
                                                         continue;
                                                     }
 
@@ -942,6 +960,7 @@ namespace Rook.Gh2
                                                     if (!modOk || !postHkValid)
                                                     {
                                                         warnings.Add($"Post-replace BakeKey/attribute verification failed for '{priorRo.Id:D}' at slot {slot}; falling back to delete+recreate.");
+                                                        var carryOver = SnapshotFallbackCarryOverMetadata(priorRo, priorManagedKeys, desiredMetaStrings);
                                                         DeleteForFallbackRecreate(rdoc, priorRo.Id, deletedPriorGuids);
                                                         AddNewSlotGeometry(
                                                             rdoc, reResolved.Identity, docVerInfo.VersionId, executionGuid,
@@ -951,7 +970,8 @@ namespace Rook.Gh2
                                                             isFallbackReplace: true, replacedPriorGuid: priorRo.Id,
                                                             addedGuidsForRollbackCheck, finalOwnedGuids,
                                                             bakedArtifacts, bakedObjects, stampWarnings,
-                                                            ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced);
+                                                            ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced,
+                                                            fallbackCarryOverUserStrings: carryOver);
                                                         continue;
                                                     }
 
@@ -984,7 +1004,8 @@ namespace Rook.Gh2
                                 {
                                     foreach (var orphanGuid in priorByGuid.Keys)
                                     {
-                                        if (claimedPriorGuids.Contains(orphanGuid))
+                                        if (claimedPriorGuids.Contains(orphanGuid) ||
+                                            slotIndex.DetachedCloneGuids.Contains(orphanGuid))
                                             continue;
                                         if (!priorByGuid.TryGetValue(orphanGuid, out var orphanRo) || orphanRo.IsDeleted)
                                             continue;
@@ -2173,6 +2194,28 @@ namespace Rook.Gh2
             }
         }
 
+        private static IReadOnlyDictionary<string, string> SnapshotFallbackCarryOverMetadata(
+            RhinoObject priorRo,
+            IReadOnlyList<string> priorManagedKeys,
+            IReadOnlyDictionary<string, string> desiredMetaStrings)
+        {
+            var us = priorRo.Attributes.GetUserStrings();
+            var pairs = new List<(string Key, string? Value)>(us?.Count ?? 0);
+            if (us != null)
+            {
+                foreach (var k in us.AllKeys)
+                {
+                    if (!string.IsNullOrEmpty(k))
+                        pairs.Add((k, us[k]));
+                }
+            }
+            return Gh2BakePlanner.BuildFallbackCarryOverMetadata(
+                priorRo.Id,
+                pairs,
+                priorManagedKeys,
+                desiredMetaStrings);
+        }
+
         private static void DeleteForFallbackRecreate(
             RhinoDoc rdoc,
             Guid priorGuid,
@@ -2216,7 +2259,8 @@ namespace Rook.Gh2
             ref int bakeCommittedFlag,
             ref bool mutatedRhino,
             ref int totalBaked,
-            ref int totalReplaced)
+            ref int totalReplaced,
+            IReadOnlyDictionary<string, string>? fallbackCarryOverUserStrings = null)
         {
             EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, ref bakeCommittedFlag, ref mutatedRhino, out var targetLayerIndex);
 
@@ -2251,6 +2295,12 @@ namespace Rook.Gh2
             var candidateGeomSha = ComputeGeometrySha256(candidateGeom);
             var addedCommittedGeomKey = ComputeGeometryComparisonKey(addedRo.Geometry);
             ApplyManagedMetaAndBakeKey(postAttrs, metaDiff, processName, processGuid, ti, ii, partIndex, newGuid, postCrc, candidateGeomSha, addedCommittedGeomKey);
+
+            if (fallbackCarryOverUserStrings != null)
+            {
+                foreach (var (carryKey, carryValue) in fallbackCarryOverUserStrings)
+                    postAttrs.SetUserString(carryKey, carryValue);
+            }
 
             var artifactId = ProvenanceStamp.ComputeArtifactId(executionGuid, newGuid);
             var stampedUserString = false;

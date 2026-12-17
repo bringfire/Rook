@@ -86,8 +86,10 @@
 #include "RookServer.h"
 
 #include <nlohmann/json.hpp>
+#include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -1041,6 +1043,469 @@ void HandleUserTextDocumentGet(const httplib::Request& req, httplib::Response& r
     catch (const StrictDocError& ex)
     {
         EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
+    catch (const std::exception& ex)
+    {
+        EmitStructuredError(res, "operation_failed", ex.what());
+    }
+}
+
+// --- POST /usertext/object-set-batch ------------------------------------
+
+namespace {
+
+constexpr size_t kBatchMaxItems = 5000;
+constexpr size_t kBatchMaxRookKeys = 32;
+constexpr size_t kBatchMaxWrittenValueBytes = 512;
+constexpr size_t kBatchMaxTotalBytes = 4096;
+
+std::string ToLowerUuidBatch(const ON_UUID& id)
+{
+    std::string s = UuidToString(id);
+    for (char& ch : s)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return s;
+}
+
+bool StartsWithRookColon(const std::string& key)
+{
+    return key.size() >= 5 && key.compare(0, 5, "rook:") == 0;
+}
+
+struct ParsedBatchItem
+{
+    ON_UUID id = ON_nil_uuid;
+    std::string idStr;
+    std::vector<std::pair<std::string, std::string>> setPairs;
+    std::vector<std::string> deleteKeys;
+};
+
+struct BatchUndoGuard
+{
+    CRhinoDoc* doc = nullptr;
+    unsigned int sn = 0;
+    int& mutatedCountRef;
+    bool finalized = false;
+
+    BatchUndoGuard(CRhinoDoc* pDoc, const wchar_t* desc, int& mutatedCount)
+        : doc(pDoc), mutatedCountRef(mutatedCount)
+    {
+        if (doc && desc)
+            sn = doc->BeginUndoRecordEx(desc);
+    }
+
+    void Commit()
+    {
+        if (finalized)
+            return;
+        finalized = true;
+        if (doc && sn > 0)
+            doc->EndUndoRecord(sn);
+        sn = 0;
+    }
+
+    bool RollbackIfRecorded()
+    {
+        if (finalized)
+            return false;
+        finalized = true;
+        bool rolledBack = false;
+        if (doc && sn > 0)
+        {
+            const bool isTopRecording = (doc->CurrentUndoRecordSerialNumber() == sn);
+            const bool ended = doc->EndUndoRecord(sn);
+            if (isTopRecording && ended && mutatedCountRef > 0)
+                rolledBack = doc->Undo();
+        }
+        sn = 0;
+        return rolledBack;
+    }
+
+    ~BatchUndoGuard()
+    {
+        if (!finalized)
+            RollbackIfRecorded();
+    }
+
+    BatchUndoGuard(const BatchUndoGuard&) = delete;
+    BatchUndoGuard& operator=(const BatchUndoGuard&) = delete;
+};
+
+} // anonymous namespace
+
+void HandleUserTextObjectSetBatch(const httplib::Request& req, httplib::Response& res)
+{
+    const nlohmann::json body = ParseJsonBody(req);
+
+    auto invalidInput = [&](const std::string& message) {
+        EmitStructuredError(res, "invalid_input", message);
+    };
+
+    if (!body.contains("items") || !body["items"].is_array())
+    {
+        invalidInput("Missing or non-array required field: items");
+        return;
+    }
+    const auto& itemsJson = body["items"];
+    if (itemsJson.size() > kBatchMaxItems)
+    {
+        invalidInput("Batch exceeds maximum item limit (5000)");
+        return;
+    }
+
+    std::string undoDesc = "Rook Reconcile Tag Batch";
+    if (body.contains("undoDescription"))
+    {
+        if (!body["undoDescription"].is_string() || body["undoDescription"].get<std::string>().empty())
+        {
+            invalidInput("'undoDescription' must be a non-empty string when provided");
+            return;
+        }
+        undoDesc = body["undoDescription"].get<std::string>();
+    }
+
+    std::vector<ParsedBatchItem> parsedItems;
+    parsedItems.reserve(itemsJson.size());
+    std::unordered_set<std::string> seenIds;
+
+    try
+    {
+        for (size_t idx = 0; idx < itemsJson.size(); ++idx)
+        {
+            const auto& itemJson = itemsJson[idx];
+            if (!itemJson.is_object())
+                throw std::invalid_argument("items[" + std::to_string(idx) + "] must be an object");
+
+            ParsedBatchItem parsed;
+            parsed.id = ParseUuid(itemJson, "id");
+            parsed.idStr = ToLowerUuidBatch(parsed.id);
+            if (!seenIds.insert(parsed.idStr).second)
+            {
+                throw std::invalid_argument(
+                    "Duplicate object id in batch items[" + std::to_string(idx) + "]: " + parsed.idStr);
+            }
+
+            std::unordered_set<std::string> setKeySet;
+            if (itemJson.contains("userStrings"))
+            {
+                const auto& us = itemJson["userStrings"];
+                if (!us.is_object())
+                    throw std::invalid_argument("items[" + std::to_string(idx) + "].userStrings must be an object");
+                for (auto it = us.begin(); it != us.end(); ++it)
+                {
+                    if (it.key().empty())
+                        throw std::invalid_argument("items[" + std::to_string(idx) + "].userStrings contains empty key");
+                    if (!it.value().is_string())
+                        throw std::invalid_argument("items[" + std::to_string(idx) + "].userStrings['" + it.key() + "'] must be a string");
+                    const std::string val = it.value().get<std::string>();
+                    if (val.empty())
+                    {
+                        throw std::invalid_argument(
+                            "items[" + std::to_string(idx) + "].userStrings['" + it.key() +
+                            "'] must be non-empty (use deleteKeys to remove keys)");
+                    }
+                    if (val.size() > kBatchMaxWrittenValueBytes)
+                    {
+                        throw std::invalid_argument(
+                            "budget_exceeded: items[" + std::to_string(idx) + "].userStrings['" + it.key() +
+                            "'] value exceeds 512 UTF-8 byte limit for object " + parsed.idStr);
+                    }
+                    setKeySet.insert(it.key());
+                    parsed.setPairs.emplace_back(it.key(), val);
+                }
+            }
+
+            if (itemJson.contains("deleteKeys"))
+            {
+                const auto& dk = itemJson["deleteKeys"];
+                if (!dk.is_array())
+                    throw std::invalid_argument("items[" + std::to_string(idx) + "].deleteKeys must be an array");
+                std::unordered_set<std::string> seenDeleteKeys;
+                for (size_t di = 0; di < dk.size(); ++di)
+                {
+                    if (!dk[di].is_string())
+                        throw std::invalid_argument("items[" + std::to_string(idx) + "].deleteKeys[" + std::to_string(di) + "] must be a string");
+                    const std::string dkey = dk[di].get<std::string>();
+                    if (dkey.empty())
+                        throw std::invalid_argument("items[" + std::to_string(idx) + "].deleteKeys[" + std::to_string(di) + "] must be non-empty");
+                    if (setKeySet.count(dkey))
+                    {
+                        throw std::invalid_argument(
+                            "items[" + std::to_string(idx) + "] specifies overlapping key '" + dkey +
+                            "' in both userStrings and deleteKeys");
+                    }
+                    if (seenDeleteKeys.insert(dkey).second)
+                        parsed.deleteKeys.push_back(dkey);
+                }
+            }
+
+            parsedItems.push_back(std::move(parsed));
+        }
+    }
+    catch (const std::invalid_argument& ex)
+    {
+        invalidInput(ex.what());
+        return;
+    }
+
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+
+    auto future = CMainThreadDispatcher::Instance().Dispatch(
+        [strictReq, liveGenId, undoDesc, parsedItems = std::move(parsedItems)]() -> WriteResult
+    {
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId, /*requireExistingPositiveSerial=*/true);
+        const unsigned int resolvedDocSn = pDoc->RuntimeSerialNumber();
+
+        if (parsedItems.empty())
+        {
+            WriteResult wr;
+            wr.success = true;
+            wr.data = {
+                {"documentSerialNumber", resolvedDocSn},
+                {"updatedCount", 0},
+                {"noopCount", 0},
+                {"results", nlohmann::json::array()}
+            };
+            return wr;
+        }
+
+        struct PreparedMutation
+        {
+            const CRhinoObject* obj = nullptr;
+            ON_UUID id = ON_nil_uuid;
+            std::string idStr;
+            std::vector<std::string> setKeys;
+            std::vector<std::string> deletedKeys;
+            std::vector<std::pair<std::string, std::string>> setPairsToApply;
+            std::vector<std::string> deleteKeysToApply;
+            bool mutated = false;
+        };
+
+        std::vector<PreparedMutation> prepared;
+        prepared.reserve(parsedItems.size());
+        int mutatingItemCount = 0;
+
+        // Pass 1 (Wholesale Pre-Validation): validate EVERY object, state,
+        // effective diff, and budget BEFORE opening any UndoRecord.
+        for (const auto& item : parsedItems)
+        {
+            const CRhinoObject* obj = LookupObjectStrict(item.id, pDoc);
+            if (obj->IsDeleted())
+                throw StructuredError("not_found", "Object is deleted: " + item.idStr);
+            if (obj->IsInstanceDefinitionGeometry() || obj->Attributes().Mode() == ON::idef_object)
+            {
+                throw StructuredError(
+                    "invalid_input",
+                    "Object is inside a block definition (" + item.idStr + "); use /block/set-object-user-strings");
+            }
+            if (obj->IsReference())
+            {
+                throw StructuredError(
+                    "invalid_input",
+                    "Cannot mutate reference/worksession object: " + item.idStr);
+            }
+            bool layerLocked = false;
+            const int layerIdx = obj->Attributes().m_layer_index;
+            if (layerIdx >= 0 && layerIdx < pDoc->m_layer_table.LayerCount())
+                layerLocked = pDoc->m_layer_table[layerIdx].IsLocked();
+            if (obj->IsLocked() || layerLocked)
+            {
+                throw StructuredError(
+                    "object_locked",
+                    "Cannot mutate locked object or object on locked layer: " + item.idStr);
+            }
+
+            // Snapshot current UserStrings map
+            std::map<std::string, std::string> existingMap;
+            ON_ClassArray<ON_wString> existingKeys;
+            obj->Attributes().GetUserStringKeys(existingKeys);
+            for (int i = 0; i < existingKeys.Count(); ++i)
+            {
+                ON_wString val;
+                if (obj->Attributes().GetUserString(existingKeys[i], val))
+                    existingMap[WideToUtf8(existingKeys[i])] = WideToUtf8(val);
+            }
+
+            std::map<std::string, std::string> postMergeMap = existingMap;
+            std::unordered_set<std::string> writtenKeyNames;
+            PreparedMutation prep;
+            prep.obj = obj;
+            prep.id = item.id;
+            prep.idStr = item.idStr;
+
+            for (const auto& kv : item.setPairs)
+            {
+                writtenKeyNames.insert(kv.first);
+                auto exIt = existingMap.find(kv.first);
+                if (exIt == existingMap.end() || exIt->second != kv.second)
+                {
+                    prep.setKeys.push_back(kv.first);
+                    prep.setPairsToApply.push_back(kv);
+                    postMergeMap[kv.first] = kv.second;
+                }
+            }
+            for (const auto& dk : item.deleteKeys)
+            {
+                if (existingMap.count(dk))
+                {
+                    prep.deletedKeys.push_back(dk);
+                    prep.deleteKeysToApply.push_back(dk);
+                    postMergeMap.erase(dk);
+                }
+            }
+
+            prep.mutated = !prep.setPairsToApply.empty() || !prep.deleteKeysToApply.empty();
+            if (prep.mutated)
+            {
+                size_t rookKeyCount = 0;
+                size_t trackedTotalBytes = 0;
+                for (const auto& kv : postMergeMap)
+                {
+                    const bool isRook = StartsWithRookColon(kv.first);
+                    if (isRook)
+                        rookKeyCount++;
+                    if (isRook || writtenKeyNames.count(kv.first))
+                        trackedTotalBytes += kv.first.size() + kv.second.size();
+                }
+                if (rookKeyCount > kBatchMaxRookKeys)
+                {
+                    throw StructuredError(
+                        "invalid_input",
+                        "budget_exceeded: object " + item.idStr + " would exceed 32 rook:* keys");
+                }
+                if (trackedTotalBytes > kBatchMaxTotalBytes)
+                {
+                    throw StructuredError(
+                        "invalid_input",
+                        "budget_exceeded: object " + item.idStr +
+                        " exceeds 4096 UTF-8 byte cumulative budget across rook:* and written keys");
+                }
+                mutatingItemCount++;
+            }
+
+            prepared.push_back(std::move(prep));
+        }
+
+        // Declared all-no-op batch: skip BeginUndoRecordEx and Redraw.
+        if (mutatingItemCount == 0)
+        {
+            nlohmann::json resultsJson = nlohmann::json::array();
+            for (const auto& prep : prepared)
+            {
+                resultsJson.push_back({
+                    {"id", prep.idStr},
+                    {"mutated", false},
+                    {"setKeys", nlohmann::json::array()},
+                    {"deletedKeys", nlohmann::json::array()}
+                });
+            }
+            WriteResult wr;
+            wr.success = true;
+            wr.data = {
+                {"documentSerialNumber", resolvedDocSn},
+                {"updatedCount", 0},
+                {"noopCount", static_cast<int>(prepared.size())},
+                {"results", std::move(resultsJson)}
+            };
+            return wr;
+        }
+
+        // Pass 2: Atomic single-UndoRecord execution with explicit rollback on failure.
+        int actualMutatedCount = 0;
+        const ON_wString wUndoDesc = Utf8ToWide(undoDesc);
+        BatchUndoGuard undoGuard(pDoc, wUndoDesc, actualMutatedCount);
+
+        int updatedCount = 0;
+        int noopCount = 0;
+        nlohmann::json resultsJson = nlohmann::json::array();
+
+        for (const auto& prep : prepared)
+        {
+            if (!prep.mutated)
+            {
+                noopCount++;
+                resultsJson.push_back({
+                    {"id", prep.idStr},
+                    {"mutated", false},
+                    {"setKeys", nlohmann::json::array()},
+                    {"deletedKeys", nlohmann::json::array()}
+                });
+                continue;
+            }
+
+            const CRhinoObject* liveObj = pDoc->LookupObject(prep.id);
+            if (!liveObj || liveObj->IsDeleted())
+            {
+                const bool rolledBack = undoGuard.RollbackIfRecorded();
+                throw StructuredError(
+                    "operation_failed",
+                    "Object disappeared mid-batch (" + prep.idStr + "); rolledBack=" +
+                        (rolledBack ? "true" : "false"));
+            }
+
+            ON_3dmObjectAttributes attrs = liveObj->Attributes();
+            for (const auto& kv : prep.setPairsToApply)
+                attrs.SetUserString(Utf8ToWide(kv.first), Utf8ToWide(kv.second));
+            for (const auto& dk : prep.deleteKeysToApply)
+                attrs.SetUserString(Utf8ToWide(dk), L"");
+
+            if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(liveObj), attrs, TRUE))
+            {
+                const bool rolledBack = undoGuard.RollbackIfRecorded();
+                throw StructuredError(
+                    "operation_failed",
+                    "ModifyObjectAttributes failed mid-batch (" + prep.idStr + "); rolledBack=" +
+                        (rolledBack ? "true" : "false"));
+            }
+
+            actualMutatedCount++;
+            updatedCount++;
+            resultsJson.push_back({
+                {"id", prep.idStr},
+                {"mutated", true},
+                {"setKeys", prep.setKeys},
+                {"deletedKeys", prep.deletedKeys}
+            });
+        }
+
+        undoGuard.Commit();
+        if (updatedCount > 0)
+            pDoc->Redraw();
+
+        WriteResult wr;
+        wr.success = true;
+        wr.data = {
+            {"documentSerialNumber", resolvedDocSn},
+            {"updatedCount", updatedCount},
+            {"noopCount", noopCount},
+            {"results", std::move(resultsJson)}
+        };
+        return wr;
+    });
+
+    try
+    {
+        auto result = future.get();
+        if (result.success)
+            CRookServer::SendSuccess(res, result.data);
+        else
+            CRookServer::SendErrorData(res, result.data);
+    }
+    catch (const StructuredError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.message);
+    }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
+    catch (const std::invalid_argument& ex)
+    {
+        invalidInput(ex.what());
     }
     catch (const std::exception& ex)
     {
