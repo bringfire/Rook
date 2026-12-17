@@ -12,6 +12,7 @@ from .rhino_learning_and_session import RHINO_GUMBALL_TOOLS, RHINO_LEARNING_TOOL
 from .rhino_scene_and_blocks import RHINO_BLOCKS_AND_OPS_TOOLS
 from .rhino_uv_and_export import RHINO_UV_AND_EXPORT_TOOLS
 from .rhino_vision import VISION_CAPTURE_AND_3D_TOOLS, VISION_GENERATION_TOOLS
+from .reconcile import RECONCILE_TOOLS
 from .rookbim import ROOKBIM_TOOLS
 from .rookcad import ROOKCAD_TOOLS
 from .scene import SCENE_TOOLS
@@ -53,6 +54,7 @@ _BUILTIN_TOOL_SCHEMAS: tuple[Tool, ...] = (
     *VISION_GENERATION_TOOLS,
     *GH2_TOOLS,
     *SPECKLE_TOOLS,
+    *RECONCILE_TOOLS,
 )
 
 

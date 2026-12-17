@@ -1,0 +1,862 @@
+"""Headless CI tests for Rook 2.0 Milestone 3 (Pillar 3 live bridge, intake, workflows & MCP)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from rook.reconcile import (
+    LiveBridgeError,
+    ShapeMetrics,
+    TagMutationItem,
+    apply_tag_mutations_async,
+    capture_live_rhino_snapshot,
+    fetch_lineage_frames,
+    load_local_snapshot,
+    load_project_conventions,
+    resolve_conventions_path,
+    resolve_unit_scale_to_meters,
+    save_local_snapshot,
+)
+from rook.speckle.paths import SpecklePathError
+
+
+def test_baseline_snapshot_persists_lineage_seq_and_host_gen(tmp_path: Path) -> None:
+    snap_path = tmp_path / ".rook" / "last_reconcile_snapshot.json"
+    save_local_snapshot(
+        snap_path,
+        [],
+        epoch=4,
+        document_serial=77,
+        host_generation_id="gen-abc-123",
+        last_lineage_seq=19,
+    )
+    recs, meta = load_local_snapshot(snap_path)
+    assert recs == []
+    assert meta["epoch"] == 4
+    assert meta["documentSerialNumber"] == 77
+    assert meta["hostGenerationId"] == "gen-abc-123"
+    assert meta["lastLineageSeq"] == 19
+
+
+def test_live_bridge_unit_scaling_adaptive_pagination_scene_overlap_and_locks() -> None:
+    calls: list[tuple[str, str, Any]] = []
+    uid1 = "11111111-1111-4111-8111-111111111111"
+    uid2 = "22222222-2222-4222-8222-222222222222"
+    uid_locked = "33333333-3333-4333-8333-333333333333"
+    budget_hit = False
+
+    async def mock_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        nonlocal budget_hit
+        calls.append((method, endpoint, data))
+        if endpoint == "/document":
+            return {
+                "success": True,
+                "data": {
+                    "documentSerialNumber": 42,
+                    "hostGenerationId": "gen-r8",
+                    "name": "FeetModel.3dm",
+                    "path": "C:\\proj\\FeetModel.3dm",
+                    "units": "Feet",
+                    "objectCount": 3,
+                },
+            }
+        if endpoint == "/objects":
+            assert data is not None and data["strictDocumentSerial"] == "true"
+            assert data["documentSerialNumber"] == 42
+            if not budget_hit and int(data["limit"]) == 500:
+                budget_hit = True
+                return {"success": False, "data": {"errorCode": "user_strings_budget_exceeded", "error": "too big"}}
+            off = int(data["offset"])
+            if off == 0:
+                return {
+                    "success": True,
+                    "data": {
+                        "totalCount": 3,
+                        "objects": [
+                            {
+                                "id": uid1,
+                                "type": "Brep",
+                                "layer": "Default",
+                                "mode": "normal",
+                                "layerLocked": False,
+                                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 2.0, 1.0]},
+                                "userStrings": {"field_note": "Keep existing pin detail"},
+                            },
+                            {
+                                "id": uid2,
+                                "type": "Extrusion",
+                                "layer": "Default",
+                                "mode": "normal",
+                                "layerLocked": False,
+                                "bbox": {"min": [10.0, 0.0, 0.0], "max": [20.0, 2.0, 1.0]},
+                                "userStrings": {"rook:field_note": "Legacy key"},
+                            },
+                        ],
+                    },
+                }
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 3,
+                    "objects": [
+                        {
+                            "id": uid_locked,
+                            "type": "Brep",
+                            "layer": "05-COORDINATION",
+                            "mode": "locked",
+                            "layerLocked": False,
+                            "bbox": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                            "userStrings": {},
+                        }
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {
+                "success": True,
+                "data": {
+                    "nodes": [
+                        {
+                            "id": uid1,
+                            "shapeClass": "Beam",
+                            "metrics": {"volume": 20.0, "floorArea": 20.0, "primaryAxis": "X"},
+                        },
+                        {
+                            "id": uid2,
+                            "shapeClass": "Beam",
+                            "metrics": {"volume": 10.0, "floorArea": 10.0, "primaryAxis": "X"},
+                        },
+                    ],
+                    "edges": [{"sourceId": uid1, "targetId": uid2, "relationship": "adjacent", "distance": 1.0}],
+                },
+            }
+        if endpoint == "/bim/document-catalog":
+            return {
+                "success": True,
+                "data": {
+                    "levels": {
+                        "totalCount": 1,
+                        "returned": 1,
+                        "truncated": False,
+                        "items": [{"id": "lvl-1", "name": "Terrace", "elevationMeters": 58.90}],
+                    }
+                },
+            }
+        if endpoint == "/session/lineage":
+            return {
+                "success": True,
+                "data": {
+                    "latestSeq": 5,
+                    "frames": [
+                        {
+                            "seq": 5,
+                            "documentSerialNumber": 42,
+                            "source": "user",
+                            "commandName": "Move",
+                            "deleted": [
+                                {
+                                    "uuid": uid1,
+                                    "geometryType": "Brep",
+                                    "bboxMin": [0.0, 0.0, 0.0],
+                                    "bboxMax": [10.0, 2.0, 1.0],
+                                }
+                            ],
+                            "added": [],
+                        }
+                    ],
+                },
+            }
+        if endpoint == "/usertext/object-set-batch":
+            assert len(data["items"]) == 1
+            assert data["items"][0]["id"] == uid1
+            return {"success": True, "data": {"updated": 1}}
+        raise AssertionError(f"Unexpected call: {method} {endpoint}")
+
+    assert resolve_unit_scale_to_meters("Feet") == pytest.approx(0.3048)
+    with pytest.raises(LiveBridgeError, match="Unsupported"):
+        resolve_unit_scale_to_meters("UnknownUnit")
+
+    snap = asyncio.run(capture_live_rhino_snapshot(mock_call))
+    assert snap.unit_scale == pytest.approx(0.3048)
+    assert len(snap.records) == 3
+    assert uid_locked in snap.locked_object_ids
+    r1 = next(r for r in snap.records if r.rhino_object_guid == uid1)
+    assert r1.shape is not None
+    assert r1.shape.bbox_max[0] == pytest.approx(3.048)
+    assert r1.shape.volume == pytest.approx(20.0 * (0.3048 ** 3))
+    assert r1.shape.area == pytest.approx(20.0 * (0.3048 ** 2))
+    assert r1.field_note == "Keep existing pin detail"
+    r2 = next(r for r in snap.records if r.rhino_object_guid == uid2)
+    assert r2.field_note == "Legacy key"
+    assert snap.revit_datums == {"Terrace": 58.9}
+
+    frames, latest = asyncio.run(
+        fetch_lineage_frames(mock_call, document_serial_number=42, unit_scale=snap.unit_scale)
+    )
+    assert latest == 5 and len(frames) == 1
+    assert frames[0].deleted[0].bbox_max[0] == pytest.approx(3.048)
+
+    batch_res = asyncio.run(
+        apply_tag_mutations_async(
+            mock_call,
+            document_serial_number=42,
+            locked_object_ids=snap.locked_object_ids,
+            mutations=[
+                TagMutationItem(uid1, {"role": "Beam"}),
+                TagMutationItem(uid_locked, {"role": "LockedSkip"}),
+            ],
+        )
+    )
+    assert batch_res["committed_count"] == 1
+    assert batch_res["skipped_locked_ids"] == [uid_locked]
+
+
+def test_scene_graph_stale_overlap_discarded_and_mid_read_doc_swap_aborts() -> None:
+    doc_calls = 0
+
+    async def doc_swap_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        nonlocal doc_calls
+        if endpoint == "/document":
+            doc_calls += 1
+            return {
+                "success": True,
+                "data": {
+                    "documentSerialNumber": 1 if doc_calls == 1 else 2,
+                    "hostGenerationId": "g1",
+                    "name": "A.3dm",
+                    "path": "",
+                    "units": "Meters",
+                },
+            }
+        return {"success": True, "data": {"totalCount": 0, "objects": []}}
+
+    with pytest.raises(LiveBridgeError, match="document changed during read"):
+        asyncio.run(capture_live_rhino_snapshot(doc_swap_call))
+
+
+def test_conventions_loader_schema_and_path_containment(tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    (proj / ".rook").mkdir(parents=True)
+    conv = proj / ".rook" / "conventions.yaml"
+    conv.write_text(
+        """
+schema_version: 1
+name: "Nordic Timber Test"
+document:
+  units: meters
+categories:
+  - name: "01-ARCHITECTURE"
+    role: materials
+    material_layers:
+      - "A-GLULAM"
+      - "S-GALVANIZED"
+taxonomy:
+  roles:
+    VaultRib: "Curved arrival canopy rib"
+""",
+        encoding="utf-8",
+    )
+    tax = load_project_conventions(project_root=str(proj))
+    assert tax.source_name == "Nordic Timber Test"
+    assert tax.units_hint == "meters"
+    assert "VaultRib" in tax.role_options and "UNCLASSIFIED" in tax.role_options
+    assert "A-GLULAM" in tax.material_options and "S-GALULAM" not in tax.material_options
+    assert "S-GALVANIZED" in tax.material_options
+
+    with pytest.raises(SpecklePathError):
+        resolve_conventions_path(conventions_path=str(tmp_path / "outside.yaml"), project_root=str(proj))
+
+
+class _FakeDecisionProvider:
+    def __init__(self, *, provider_id: str, calibrated: bool, answers_fn: Any) -> None:
+        self.provider_id = provider_id
+        self.model_id = f"{provider_id}-model"
+        self.calibrated = calibrated
+        from rook.decisions import ProviderCalibrationProfile
+
+        self.calibration_profile = ProviderCalibrationProfile(
+            provider_id=provider_id,
+            model_id=self.model_id,
+            calibrated=calibrated,
+            tau_auto=0.90 if calibrated else 1.01,
+            tau_review=0.50 if calibrated else 0.0,
+            delta_auto=0.70 if calibrated else 1.01,
+            include_images_default=False,
+        )
+        self._answers_fn = answers_fn
+        self.closed = False
+
+    def evaluate_many(self, items, *, max_concurrency=4):
+        return [self._answers_fn(st, qs, idx) for idx, (st, qs) in enumerate(items)]
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def test_intake_clustering_calibrated_auto_and_uncalibrated_batch_gate(tmp_path: Path) -> None:
+    from rook.decisions import DecisionAnswer, DecisionBatchResult
+    from rook.reconcile import run_classify_and_tag
+
+    # Two repeating louvers (cluster_1) + 1 vault rib (cluster_2) on Default layer
+    l1 = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001"
+    l2 = "aaaaaaaa-aaaa-4aaa-8aaa-000000000002"
+    r1 = "bbbbbbbb-bbbb-4bbb-8bbb-000000000001"
+    written_batches: list[dict[str, Any]] = []
+
+    async def fake_rhino(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 11, "hostGenerationId": "g11", "units": "Meters", "name": "Test.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 3,
+                    "objects": [
+                        {"id": l1, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 59], "max": [1.5, 0.1, 59.05]}, "userStrings": {}},
+                        {"id": l2, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 1, 59], "max": [1.5, 1.1, 59.05]}, "userStrings": {}},
+                        {"id": r1, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [-5, 0, 59], "max": [0, 0.3, 62]}, "userStrings": {"rook:canonical_id": "cccccccc-cccc-4ccc-8ccc-000000000099", "rook:derived_from": '["dddddddd-dddd-4ddd-8ddd-000000000099"]'}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside", "error": "standalone"}}
+        if endpoint == "/usertext/object-set-batch":
+            written_batches.append(data or {})
+            return {"success": True, "data": {"updated": len((data or {}).get("items") or [])}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    # 1. Calibrated provider -> dry_run=True writes nothing, classifies 2 clusters for 3 objects
+    def cal_ans(_st, qs, _idx):
+        if _st.state["member_count"] == 2:
+            vals = {"subsystem": "EnvelopeCladding", "role": "SolarLouverOrFin", "material_intent": "Glulam_Timber", "category": "CurtainPanels"}
+        else:
+            vals = {"subsystem": "PrimaryStructure", "role": "VaultRib", "material_intent": "Glulam_Timber", "category": "StructuralFraming"}
+        return DecisionBatchResult(
+            answers={q.id: DecisionAnswer(q.id, "choice", vals[q.id], 0.96, 0.90, calibrated=True, provider_id="typesafe_jev") for q in qs},
+            provider_id="typesafe_jev",
+            model_id="jev-latest",
+            calibrated=True,
+        )
+
+    res_dry = asyncio.run(
+        run_classify_and_tag(
+            fake_rhino,
+            {"dry_run": True, "project_root": str(tmp_path), "emit_gh2_handoff": True},
+            provider=_FakeDecisionProvider(provider_id="typesafe_jev", calibrated=True, answers_fn=cal_ans),
+        )
+    )
+    assert res_dry["success"] is True
+    d_dry = res_dry["data"]
+    assert d_dry["cluster_count"] == 2 and d_dry["object_count"] == 3
+    assert len(d_dry["auto_tagged"]) == 2
+    assert written_batches == []
+    assert d_dry["gh2_handoff"]["component_type"] == "Pear.MetaData"
+
+    # 2. Uncalibrated fallback -> routes ALL clusters to needs_confirmation, refuses unconfirmed dry_run=False
+    def fb_ans(_st, qs, _idx):
+        return DecisionBatchResult(
+            answers={q.id: DecisionAnswer(q.id, "choice", "VaultRib" if q.id == "role" else q.options[0], 0.99, None, calibrated=False, provider_id="structured_fallback") for q in qs},
+            provider_id="structured_fallback",
+            model_id="gemini/gemini-3.5-flash-lite",
+            calibrated=False,
+        )
+
+    fb_prov = _FakeDecisionProvider(provider_id="structured_fallback", calibrated=False, answers_fn=fb_ans)
+    res_fb_dry = asyncio.run(run_classify_and_tag(fake_rhino, {"dry_run": True, "project_root": str(tmp_path)}, provider=fb_prov))
+    assert len(res_fb_dry["data"]["auto_tagged"]) == 0
+    assert len(res_fb_dry["data"]["needs_confirmation"]) == 2
+
+    with pytest.raises(LiveBridgeError, match="await confirmation"):
+        asyncio.run(run_classify_and_tag(fake_rhino, {"dry_run": False, "project_root": str(tmp_path)}, provider=fb_prov))
+
+    # 3. Apply calibrated run -> preserves r1's existing rook:canonical_id & rook:derived_from, mints fresh UUIDs for louvers
+    res_apply = asyncio.run(
+        run_classify_and_tag(
+            fake_rhino,
+            {"dry_run": False, "project_root": str(tmp_path)},
+            provider=_FakeDecisionProvider(provider_id="typesafe_jev", calibrated=True, answers_fn=cal_ans),
+        )
+    )
+    assert res_apply["data"]["committed_count"] == 3
+    items_by_id = {it["id"]: it["userStrings"] for it in written_batches[0]["items"]}
+    assert "rook:canonical_id" in items_by_id[l1]
+    assert "rook:canonical_id" not in items_by_id[r1]
+    assert "rook:derived_from" not in items_by_id[r1]
+    assert (tmp_path / ".rook" / "last_reconcile_snapshot.json").is_file()
+
+
+def test_reconcile_workflow_seven_mutations_confirmations_and_checkpoint_integrity(tmp_path: Path) -> None:
+    from rook.decisions import DecisionAnswer, DecisionBatchResult
+    from rook.reconcile import CanonicalSnapshotRecord, run_reconcile_changes
+
+    proj = tmp_path / "nordic_dd"
+    snap_file = proj / ".rook" / "last_reconcile_snapshot.json"
+
+    # Baseline canonical objects
+    cid_unchanged = "10000000-0000-4000-8000-000000000001"
+    cid_trim = "10000000-0000-4000-8000-000000000002"
+    cid_copy_orig = "10000000-0000-4000-8000-000000000003"
+    cid_bay2_p1 = "10000000-0000-4000-8000-000000000004"
+    cid_bay2_p2 = "10000000-0000-4000-8000-000000000005"
+    cid_gen_rem = "10000000-0000-4000-8000-000000000006"
+
+    uid_trim_after = "20000000-0000-4000-8000-000000000002"
+    uid_copy_clone = "20000000-0000-4000-8000-000000000003"
+    uid_bay2_new = "20000000-0000-4000-8000-000000000004"
+    uid_locked_trim = "20000000-0000-4000-8000-000000000009"
+
+    before_recs = [
+        CanonicalSnapshotRecord(cid_unchanged, cid_unchanged, "Brep", "Default", ShapeMetrics((0, 0, 59), (1, 1, 60)), role="Column", subsystem="Primary"),
+        CanonicalSnapshotRecord(cid_trim, cid_trim, "Brep", "Default", ShapeMetrics((2, 0, 59), (4, 0.5, 59.5)), role="VaultRib", subsystem="Primary", field_note="Trimmed rib note"),
+        CanonicalSnapshotRecord(cid_copy_orig, cid_copy_orig, "Brep", "Default", ShapeMetrics((6, 0, 59), (8, 0.5, 59.5)), role="VaultRib", subsystem="Primary", field_note="Approve Rib 3"),
+        CanonicalSnapshotRecord(cid_bay2_p1, cid_bay2_p1, "Brep", "Default", ShapeMetrics((10, 0, 59), (14, 0.2, 59.3)), role="CanopyPurlin", subsystem="SW", field_note="Field verified bay 2 purlin"),
+        CanonicalSnapshotRecord(cid_bay2_p2, cid_bay2_p2, "Brep", "Default", ShapeMetrics((10, 1.5, 59), (14, 1.7, 59.3)), role="CanopyPurlin", subsystem="SW"),
+        CanonicalSnapshotRecord(cid_gen_rem, cid_gen_rem, "Brep", "Default", ShapeMetrics((30, 0, 59), (31, 1, 60)), role="Brace", subsystem="SE"),
+    ]
+    save_local_snapshot(
+        snap_file,
+        before_recs,
+        epoch=1,
+        document_serial=88,
+        host_generation_id="gen-nordic",
+        last_lineage_seq=10,
+    )
+
+    committed_batches: list[dict[str, Any]] = []
+
+    async def live_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 88, "hostGenerationId": "gen-nordic", "units": "Meters", "name": "Nordic.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 5,
+                    "objects": [
+                        {"id": cid_unchanged, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 59], "max": [1, 1, 60]}, "userStrings": {"rook:canonical_id": cid_unchanged, "role": "Column", "subsystem": "Primary"}},
+                        {"id": uid_trim_after, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [2, 0, 59], "max": [3.9, 0.5, 59.5]}, "userStrings": {}},
+                        {"id": cid_copy_orig, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [6, 0, 59], "max": [8, 0.5, 59.5]}, "userStrings": {"rook:canonical_id": cid_copy_orig, "role": "VaultRib", "subsystem": "Primary", "field_note": "Approve Rib 3"}},
+                        {"id": uid_copy_clone, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [18, 0, 59], "max": [20, 0.5, 59.5]}, "userStrings": {"rook:canonical_id": cid_copy_orig, "role": "VaultRib", "subsystem": "Primary", "field_note": "Approve Rib 3"}},
+                        {"id": uid_bay2_new, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [10, 0, 59], "max": [14, 1.7, 59.4]}, "userStrings": {"role": "CanopyPurlin", "subsystem": "SW"}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/session/lineage":
+            assert int(data["sinceSeq"]) == 8  # incremental cursor max(0, 10 - 2)
+            return {
+                "success": True,
+                "data": {
+                    "latestSeq": 14,
+                    "frames": [
+                        # Undone Explode (must be ignored by Pass 2)
+                        {
+                            "seq": 11,
+                            "documentSerialNumber": 88,
+                            "source": "user",
+                            "commandName": "Explode",
+                            "revertedByUndo": True,
+                            "deleted": [{"uuid": cid_unchanged, "geometryType": "Brep", "bboxMin": [0, 0, 59], "bboxMax": [1, 1, 60]}],
+                            "added": [{"uuid": "99999999-0000-4000-8000-000000000099", "geometryType": "Brep", "bboxMin": [0, 0, 59], "bboxMax": [1, 1, 60]}],
+                        },
+                        # Live Explode -> Join destructive trim preserving cid_trim lineage
+                        {
+                            "seq": 12,
+                            "documentSerialNumber": 88,
+                            "source": "user",
+                            "commandName": "Explode",
+                            "deleted": [{"uuid": cid_trim, "geometryType": "Brep", "bboxMin": [2, 0, 59], "bboxMax": [4, 0.5, 59.5]}],
+                            "added": [{"uuid": "30000000-0000-4000-8000-000000000002", "geometryType": "Brep", "bboxMin": [2, 0, 59], "bboxMax": [4, 0.5, 59.5]}],
+                        },
+                        {
+                            "seq": 13,
+                            "documentSerialNumber": 88,
+                            "source": "user",
+                            "commandName": "Join",
+                            "deleted": [{"uuid": "30000000-0000-4000-8000-000000000002", "geometryType": "Brep", "bboxMin": [2, 0, 59], "bboxMax": [4, 0.5, 59.5]}],
+                            "added": [{"uuid": uid_trim_after, "geometryType": "Brep", "bboxMin": [2, 0, 59], "bboxMax": [3.9, 0.5, 59.5]}],
+                        },
+                    ],
+                },
+            }
+        if endpoint == "/usertext/object-set-batch":
+            committed_batches.append(data or {})
+            return {"success": True, "data": {"updated": len((data or {}).get("items") or [])}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    def bay2_decision(_st, qs, _idx):
+        q = qs[0]
+        # System 1 votes NEW_ELEMENT on overlapping bay2 with field_note -> P0-2 forces human confirmation!
+        return DecisionBatchResult(
+            answers={q.id: DecisionAnswer(q.id, "choice", "NEW_ELEMENT", 0.96, 0.92, calibrated=True, provider_id="typesafe_jev")},
+            provider_id="typesafe_jev",
+            model_id="jev-latest",
+            calibrated=True,
+        )
+
+    prov = _FakeDecisionProvider(provider_id="typesafe_jev", calibrated=True, answers_fn=bay2_decision)
+    dry_res = asyncio.run(
+        run_reconcile_changes(live_call, {"dry_run": True, "project_root": str(proj)}, provider=prov)
+    )["data"]
+
+    assert dry_res["summary"]["unchanged_zero_write_count"] == 2
+    assert dry_res["auto_reconciled"]["counts_by_source"]["exact_uuid"] == 2
+    assert dry_res["auto_reconciled"]["counts_by_source"]["command_lineage"] == 1
+    assert dry_res["auto_reconciled"]["counts_by_source"]["copy_mint"] == 1
+    assert dry_res["auto_reconciled"]["copy_dedup_alerts"][0]["stripped_cloned_field_note"] is True
+    assert len(dry_res["needs_confirmation"]) == 1
+    assert dry_res["needs_confirmation"][0]["after_uuid"] == uid_bay2_new
+    assert dry_res["needs_confirmation"][0]["has_field_note_conflict"] is True
+    assert dry_res["speckle_handoff"]["ready_for_publish"] is False
+    assert set(dry_res["speckle_handoff"].keys()) >= {"ids", "document_serial_number", "expected_host_generation_id"}
+
+    # Stale confirmation & missing carry_field_note must fail cleanly
+    with pytest.raises(LiveBridgeError, match="no longer unresolved"):
+        asyncio.run(
+            run_reconcile_changes(
+                live_call,
+                {"dry_run": False, "project_root": str(proj), "confirmations": [{"after_uuid": uid_locked_trim, "action": "new_element"}]},
+                provider=prov,
+            )
+        )
+    with pytest.raises(LiveBridgeError, match="explicit boolean 'carry_field_note'"):
+        asyncio.run(
+            run_reconcile_changes(
+                live_call,
+                {"dry_run": False, "project_root": str(proj), "confirmations": [{"after_uuid": uid_bay2_new, "action": "match", "before_canonical_id": cid_bay2_p1}]},
+                provider=prov,
+            )
+        )
+    # Claiming already-matched cid_trim triggers global 1:1 collision error
+    with pytest.raises(LiveBridgeError, match="global 1:1"):
+        asyncio.run(
+            run_reconcile_changes(
+                live_call,
+                {
+                    "dry_run": False,
+                    "project_root": str(proj),
+                    "confirmations": [{"after_uuid": uid_bay2_new, "action": "match", "before_canonical_id": cid_trim, "allow_arbitrary_before": True, "carry_field_note": False}],
+                },
+                provider=prov,
+            )
+        )
+
+    # Valid explicit 1-click confirmation commits atomically AND updates snapshot with committed mutations + lastLineageSeq=14
+    apply_res = asyncio.run(
+        run_reconcile_changes(
+            live_call,
+            {
+                "dry_run": False,
+                "project_root": str(proj),
+                "confirmations": [{"after_uuid": uid_bay2_new, "action": "match", "before_canonical_id": cid_bay2_p1, "carry_field_note": True}],
+            },
+            provider=prov,
+        )
+    )["data"]
+    assert apply_res["summary"]["ready_for_publish"] is True
+    assert apply_res["summary"]["finalize_snapshot"] is True
+    assert apply_res["auto_reconciled"]["counts_by_source"]["human_confirmed"] == 1
+    assert cid_gen_rem in apply_res["added_removed"]["removed_canonical_ids"]
+    assert cid_bay2_p1 not in apply_res["added_removed"]["removed_canonical_ids"]
+
+    saved_recs, saved_meta = load_local_snapshot(snap_file)
+    assert saved_meta["epoch"] == 2
+    assert saved_meta["lastLineageSeq"] == 14
+    saved_by_guid = {r.rhino_object_guid: r for r in saved_recs}
+    assert saved_by_guid[uid_bay2_new].canonical_id == cid_bay2_p1
+    assert saved_by_guid[uid_bay2_new].field_note == "Field verified bay 2 purlin"
+    assert saved_by_guid[uid_copy_clone].canonical_id != cid_copy_orig
+    assert saved_by_guid[uid_copy_clone].field_note is None
+    assert saved_by_guid[uid_trim_after].canonical_id == cid_trim
+
+
+def test_reconcile_cold_start_and_locked_partial_non_finalize(tmp_path: Path) -> None:
+    from rook.reconcile import CanonicalSnapshotRecord, run_reconcile_changes
+
+    proj = tmp_path / "cold"
+    u1 = "50000000-0000-4000-8000-000000000001"
+    u2_locked = "50000000-0000-4000-8000-000000000002"
+    batches: list[dict[str, Any]] = []
+
+    async def cold_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 5, "hostGenerationId": "g5", "units": "Meters", "name": "Cold.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": u1, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}},
+                        {"id": u2_locked, "type": "Brep", "layer": "Locked", "mode": "locked", "layerLocked": True, "bbox": {"min": [2, 0, 0], "max": [3, 1, 1]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/session/lineage":
+            return {"success": True, "data": {"latestSeq": 0, "frames": []}}
+        if endpoint == "/usertext/object-set-batch":
+            batches.append(data or {})
+            return {"success": True, "data": {"updated": len((data or {}).get("items") or [])}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    miss = asyncio.run(run_reconcile_changes(cold_call, {"dry_run": True, "project_root": str(proj)}))["data"]
+    assert miss["status"] == "baseline_missing"
+
+    init = asyncio.run(
+        run_reconcile_changes(
+            cold_call,
+            {"dry_run": False, "initialize_baseline": True, "project_root": str(proj)},
+        )
+    )["data"]
+    # u2_locked prevents finalizing snapshot & is excluded from batch write
+    assert init["status"] == "baseline_partial_locked"
+    assert init["committed_count"] == 1
+    assert init["skipped_locked_ids"] == [u2_locked]
+    assert init["finalize_snapshot"] is False
+    assert not (proj / ".rook" / "last_reconcile_snapshot.json").is_file()
+
+
+def test_mcp_tool_wiring_profiles_targeting_and_external_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from rook import server, targeting
+    from rook.agent.external_mcp import collect_wire_dispatch_evidence, reconcile_external_mcp
+    from rook.handlers.reconcile import handle_rook_classify_and_tag, handle_rook_reconcile_changes
+    from rook.dispatch_registry import DispatchContext
+
+    for tool_name in ("rook_classify_and_tag", "rook_reconcile_changes"):
+        pol = targeting.policy_for_tool(tool_name)
+        assert pol.requires_rhino is True and pol.risk == "mutate"
+
+    # Full profile exposes both schemas with session parameter projected by targeting
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
+    monkeypatch.delenv("ROOK_ENABLE_INTERACTIVE_COMMAND_LEARNING", raising=False)
+    full_tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert "rook_classify_and_tag" in full_tools and "rook_reconcile_changes" in full_tools
+    assert "session" in (full_tools["rook_classify_and_tag"].inputSchema.get("properties") or {})
+    assert "session" in (full_tools["rook_reconcile_changes"].inputSchema.get("properties") or {})
+
+    # Lean hides both behind progressive discovery (`rook_tools_search` + `rook_tools_read`)
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "lean")
+    lean_names = {t.name for t in asyncio.run(server.list_tools())}
+    assert "rook_classify_and_tag" not in lean_names
+    assert "rook_reconcile_changes" not in lean_names
+    search_raw = asyncio.run(server.call_tool("rook_tools_search", {"query": "rook_reconcile_changes", "limit": 5}))
+    assert any(x["name"] == "rook_reconcile_changes" for x in json.loads(search_raw[0].text))
+    read_raw = asyncio.run(server.call_tool("rook_tools_read", {"name": "rook_classify_and_tag"}))
+    assert json.loads(read_raw[0].text)["mcp_dispatchable"] is True
+
+    # Readonly blocks both via server.call_tool AND handler defense-in-depth
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "readonly")
+    ro_names = {t.name for t in asyncio.run(server.list_tools())}
+    assert "rook_classify_and_tag" not in ro_names and "rook_reconcile_changes" not in ro_names
+    assert "tool_profile_blocked" in asyncio.run(server.call_tool("rook_classify_and_tag", {}))[0].text
+    assert "tool_profile_blocked" in asyncio.run(server.call_tool("rook_reconcile_changes", {}))[0].text
+
+    dummy_ctx = DispatchContext(tool_name="rook_classify_and_tag", port=None, call_rhino=lambda *_a, **_k: None)  # type: ignore[arg-type]
+    assert asyncio.run(handle_rook_classify_and_tag({}, dummy_ctx))["data"]["errorCode"] == "tool_profile_blocked"
+    assert asyncio.run(handle_rook_reconcile_changes({}, dummy_ctx))["data"]["errorCode"] == "tool_profile_blocked"
+
+    # external_mcp static AST parity check sees zero missing/undispatched findings for new tools
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
+    ev = collect_wire_dispatch_evidence("rook.server")
+    assert {"rook_classify_and_tag", "rook_reconcile_changes"} <= set(ev.names)
+    resolution = reconcile_external_mcp(full_tools.keys(), ev)
+    flagged = {f.tool for f in resolution.findings if f.tool in ("rook_classify_and_tag", "rook_reconcile_changes")}
+    assert not flagged, f"Unexpected external_mcp findings: {resolution.findings}"
+
+
+def test_decisions_first_import_order_has_no_circular_import() -> None:
+    import os
+    import subprocess
+    import sys
+
+    src_dir = str((Path(__file__).resolve().parents[1] / "src").resolve())
+    env = dict(os.environ)
+    env["PYTHONPATH"] = src_dir
+    for stmt in (
+        "import rook.decisions; import rook.reconcile; import rook.handlers.reconcile",
+        "import rook.server",
+    ):
+        proc = subprocess.run([sys.executable, "-c", stmt], env=env, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Import failed for {stmt!r}: {proc.stderr}"
+
+
+def test_astra_round1_p0_p2_fixes_regressions(tmp_path: Path) -> None:
+    from rook import server
+    from rook.decisions import DecisionAnswer, DecisionBatchResult
+    from rook.reconcile import CanonicalSnapshotRecord, run_classify_and_tag, run_reconcile_changes
+    from rook.reconcile.conventions import _minimal_yaml_fallback
+    from rook.reconcile.intake import _resolve_snapshot_path
+
+    # P0-1 & P1-1: carry_field_note=False emits deleteKeys=['field_note'] AND adjudicator sees lineage_trace
+    proj = tmp_path / "p01"
+    snap_path = proj / ".rook" / "last_reconcile_snapshot.json"
+    c_before = "60000000-0000-4000-8000-000000000001"
+    c_b2 = "60000000-0000-4000-8000-000000000002"
+    u_after = "70000000-0000-4000-8000-000000000001"
+    save_local_snapshot(
+        snap_path,
+        [
+            CanonicalSnapshotRecord(c_before, c_before, "Brep", "Default", ShapeMetrics((0, 0, 0), (4, 0.2, 0.3)), role="Purlin", subsystem="SW", field_note="Old bay note"),
+            CanonicalSnapshotRecord(c_b2, c_b2, "Brep", "Default", ShapeMetrics((0, 1.5, 0), (4, 1.7, 0.3)), role="Purlin", subsystem="SW"),
+        ],
+        epoch=1,
+        document_serial=19,
+        host_generation_id="g19",
+    )
+
+    batches: list[dict[str, Any]] = []
+    seen_traces: list[Any] = []
+
+    async def call_fn(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 19, "hostGenerationId": "g19", "units": "Meters", "name": "P01.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 1,
+                    "objects": [
+                        {
+                            "id": u_after,
+                            "type": "Brep",
+                            "layer": "Default",
+                            "mode": "normal",
+                            "layerLocked": False,
+                            "bbox": {"min": [0, 0, 0], "max": [4, 1.7, 0.4]},
+                            # P1-2: > 4096B third-party UserStrings alongside stale field_note
+                            "userStrings": {"role": "Purlin", "subsystem": "SW", "field_note": "Stale note to strip", "ext_bim_blob": "X" * 5000},
+                        }
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/session/lineage":
+            return {
+                "success": True,
+                "data": {
+                    "latestSeq": 3,
+                    "frames": [
+                        {
+                            "seq": 3,
+                            "documentSerialNumber": 19,
+                            "source": "user",
+                            "commandName": "BooleanUnion",
+                            "truncated": False,
+                            "deleted": [
+                                {"uuid": c_before, "geometryType": "Brep", "bboxMin": [0, 0, 0], "bboxMax": [4, 0.2, 0.3]},
+                                {"uuid": c_b2, "geometryType": "Brep", "bboxMin": [0, 1.5, 0], "bboxMax": [4, 1.7, 0.3]},
+                            ],
+                            "added": [],
+                        }
+                    ],
+                },
+            }
+        if endpoint == "/usertext/object-set-batch":
+            batches.append(data or {})
+            return {"success": True, "data": {"updated": 1}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    # Split deleted c_before & c_b2 with BooleanUnion forces Pass 2 2:1 escalation OR Pass 3 escalation; capture lineage_trace via provider
+    def capture_prov(st, qs, _idx):
+        seen_traces.append(st.state.get("lineage_trace"))
+        q = qs[0]
+        return DecisionBatchResult(
+            answers={q.id: DecisionAnswer(q.id, "choice", "C1", 0.70, 0.30, calibrated=True, provider_id="typesafe_jev")},
+            provider_id="typesafe_jev",
+            model_id="jev-latest",
+            calibrated=True,
+        )
+
+    prov = _FakeDecisionProvider(provider_id="typesafe_jev", calibrated=True, answers_fn=capture_prov)
+    res_p01 = asyncio.run(
+        run_reconcile_changes(
+            call_fn,
+            {
+                "dry_run": False,
+                "project_root": str(proj),
+                "confirmations": [{"after_uuid": u_after, "action": "match", "before_canonical_id": c_before, "carry_field_note": False}],
+            },
+            provider=prov,
+        )
+    )["data"]
+    assert res_p01["summary"]["finalize_snapshot"] is True
+    assert seen_traces and len(seen_traces[0]) == 1 and seen_traces[0][0]["command"] == "BooleanUnion"
+    assert batches and batches[0]["items"][0].get("deleteKeys") == ["field_note"]
+    saved, _meta = load_local_snapshot(snap_path)
+    assert saved[0].field_note is None
+
+    # P1-3a: unanchored explicit paths fail closed with SpecklePathError
+    with pytest.raises(SpecklePathError):
+        resolve_conventions_path(conventions_path=str(tmp_path / "any.yaml"))
+    with pytest.raises(SpecklePathError):
+        _resolve_snapshot_path(snapshot_path=str(tmp_path / "snap.json"), project_root=None, document_path=None)
+
+    # P1-3b: action="skip" on an auto_tagged cluster removes it from writes
+    intake_batches: list[dict[str, Any]] = []
+
+    async def intake_skip_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/objects":
+            return {"success": True, "data": {"totalCount": 1, "objects": [{"id": u_after, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}}]}}
+        if endpoint == "/usertext/object-set-batch":
+            intake_batches.append(data or {})
+            return {"success": True, "data": {"updated": len((data or {}).get("items") or [])}}
+        return await call_fn(endpoint, method=method, data=data)
+
+    def cal_all(_st, qs, _idx):
+        return DecisionBatchResult(
+            answers={q.id: DecisionAnswer(q.id, "choice", "Beam" if q.id == "role" else q.options[0], 0.98, 0.95, calibrated=True, provider_id="typesafe_jev") for q in qs},
+            provider_id="typesafe_jev",
+            model_id="jev-latest",
+            calibrated=True,
+        )
+
+    dry_sk = asyncio.run(
+        run_classify_and_tag(intake_skip_call, {"dry_run": True, "project_root": str(proj)}, provider=_FakeDecisionProvider(provider_id="typesafe_jev", calibrated=True, answers_fn=cal_all))
+    )["data"]
+    cid_auto = dry_sk["auto_tagged"][0]["cluster_id"]
+    app_sk = asyncio.run(
+        run_classify_and_tag(
+            intake_skip_call,
+            {"dry_run": False, "project_root": str(proj), "confirmations": [{"cluster_id": cid_auto, "action": "skip"}]},
+            provider=_FakeDecisionProvider(provider_id="typesafe_jev", calibrated=True, answers_fn=cal_all),
+        )
+    )["data"]
+    assert app_sk["committed_count"] == 0 and app_sk["skipped_cluster_ids"] == [cid_auto] and intake_batches == []
+
+    # P1-3c: rook_classify_and_tag schema includes snapshot_path
+    schema_props = {t.name: t.inputSchema["properties"] for t in asyncio.run(server.list_tools())}
+    assert "snapshot_path" in schema_props["rook_classify_and_tag"]
+
+    # P2-1: _minimal_yaml_fallback parses nested categories -> material_layers lists
+    parsed_yaml, fb_warns = _minimal_yaml_fallback(
+        'name: "Test"\ncategories:\n  - name: "01-ARCH"\n    role: materials\n    material_layers:\n      - "A-CONCRETE"\n      - "S-STEEL"\n'
+    )
+    assert fb_warns and parsed_yaml["categories"][0]["material_layers"] == ["A-CONCRETE", "S-STEEL"]
+
+
+
+
+

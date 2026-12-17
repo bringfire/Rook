@@ -254,6 +254,8 @@ def save_local_snapshot(
     *,
     epoch: int = 1,
     document_serial: int | None = None,
+    host_generation_id: str | None = None,
+    last_lineage_seq: int | None = None,
 ) -> None:
     """Atomically write `.rook/last_reconcile_snapshot.json` via temp file + `os.replace`."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -286,12 +288,16 @@ def save_local_snapshot(
             item["edgeLength"] = rec.shape.edge_length
         serialized.append(item)
 
-    payload = {
+    payload: dict[str, Any] = {
         "schemaVersion": 1,
         "epoch": epoch,
         "documentSerialNumber": document_serial,
         "records": serialized,
     }
+    if host_generation_id:
+        payload["hostGenerationId"] = host_generation_id
+    if last_lineage_seq is not None:
+        payload["lastLineageSeq"] = int(last_lineage_seq)
 
     fd, tmp_name = tempfile.mkstemp(prefix=".snapshot-", suffix=".tmp", dir=str(path.parent))
     try:
@@ -358,10 +364,19 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
                 user_strings=dict(item.get("userStrings") or {}),
             )
         )
-    meta = {
+    meta: dict[str, Any] = {
         "epoch": int(data.get("epoch", 1)),
         "documentSerialNumber": data.get("documentSerialNumber"),
     }
+    raw_seq = data.get("lastLineageSeq")
+    if raw_seq is not None and not isinstance(raw_seq, bool):
+        try:
+            meta["lastLineageSeq"] = max(0, int(raw_seq))
+        except (TypeError, ValueError):
+            pass
+    raw_gen = data.get("hostGenerationId")
+    if isinstance(raw_gen, str) and raw_gen:
+        meta["hostGenerationId"] = raw_gen
     return records, meta
 
 

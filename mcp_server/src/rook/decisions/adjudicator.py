@@ -97,8 +97,8 @@ def _relevant_lineage_trace(
                     "seq": f.seq,
                     "source": f.source,
                     "command": f.command_name,
-                    "deleted_count": f.total_deleted_count,
-                    "added_count": f.total_added_count,
+                    "deleted_count": len(f.deleted),
+                    "added_count": len(f.added),
                     "truncated": f.truncated,
                 }
             )
