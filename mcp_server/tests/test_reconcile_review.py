@@ -148,15 +148,57 @@ def _make_fake_rhino(
             state["overlay_clears"] += 1
             return {"success": True, "data": {"active": False}}
         if endpoint == "/usertext/object-set-batch":
+            items = (data or {}).get("items") or []
+            seen_ids: set[str] = set()
+            for idx, item in enumerate(items):
+                oid = item["id"]
+                if oid in seen_ids:
+                    return {
+                        "success": False,
+                        "data": {
+                            "errorCode": "invalid_input",
+                            "error": f"Duplicate object id in batch items[{idx}]",
+                        },
+                    }
+                seen_ids.add(oid)
             state["writes"].append(data)
             committed = []
             skipped = []
-            for item in (data or {}).get("items") or []:
+            us_by_oid = {r.rhino_object_guid: dict(r.user_strings) for r in state["records"]}
+            for item in items:
                 oid = item["id"]
                 if oid in state["locked_ids"]:
                     skipped.append(oid)
                 else:
                     committed.append(oid)
+                    cur_us = us_by_oid.get(oid, {})
+                    for dk in item.get("deleteKeys") or ():
+                        cur_us.pop(dk, None)
+                    cur_us.update(item.get("userStrings") or {})
+                    us_by_oid[oid] = cur_us
+            if committed:
+                state["lineage_seq"] += 1
+                new_records = []
+                for r in state["records"]:
+                    if r.rhino_object_guid in us_by_oid and r.rhino_object_guid in committed:
+                        new_records.append(
+                            CanonicalSnapshotRecord(
+                                canonical_id=us_by_oid[r.rhino_object_guid].get("rook:canonical_id", r.canonical_id),
+                                rhino_object_guid=r.rhino_object_guid,
+                                geometry_type=r.geometry_type,
+                                layer_path=r.layer_path,
+                                shape=r.shape,
+                                subsystem=r.subsystem,
+                                role=r.role,
+                                field_note=us_by_oid[r.rhino_object_guid].get("field_note"),
+                                identity_source=us_by_oid[r.rhino_object_guid].get("rook:identity_source", r.identity_source),
+                                bake_object_guid=r.bake_object_guid,
+                                user_strings=us_by_oid[r.rhino_object_guid],
+                            )
+                        )
+                    else:
+                        new_records.append(r)
+                state["records"] = new_records
             return {
                 "success": True,
                 "data": {
@@ -667,3 +709,209 @@ def test_readonly_blocks_rook_reconcile_review(monkeypatch):
     payload = json.loads(text[len("Error: "):])
     assert payload["code"] == "tool_profile_blocked"
     assert payload["tool"] == "rook_reconcile_review"
+
+
+# 11. Astra P0 regression: clean_escape_uids already in auto_mutations must NOT duplicate batch IDs
+def test_commit_deduplicates_clean_escape_uids_in_auto_mutations(tmp_path: Path):
+    b1 = _make_record(_uuid(101), cid=_uuid(101))
+    a1 = _make_record(_uuid(201))
+    a_esc = _make_record(_uuid(202))
+    esc_cid = _uuid(902)
+    auto_mut = TagMutationItem(
+        object_id=a_esc.rhino_object_guid,
+        user_strings={
+            "rook:canonical_id": esc_cid,
+            "rook:identity_source": "new_mint",
+            "rook:identity_epoch": "2",
+        },
+    )
+    live = LiveSceneSnapshot(
+        document_serial_number=101,
+        host_generation_id="gen-1",
+        document_name="TestModel.3dm",
+        document_path=str(tmp_path / "TestModel.3dm"),
+        units="meters",
+        unit_scale=1.0,
+        records=[a1, a_esc],
+    )
+    report = ReconcileReport()
+    report.mutations = [auto_mut]
+    report.counts_by_source["new_mint"] = 1
+    proposals = [
+        ConfirmationProposal(
+            after_uuid=a1.rhino_object_guid,
+            candidate_canonical_ids=(b1.canonical_id,),
+            proposed_canonical_id=b1.canonical_id,
+            selected_option="C1",
+            probability=0.88,
+            runner_up_margin=0.4,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="routine",
+        )
+    ]
+    items = build_review_items(
+        proposals,
+        before_by_cid={b1.canonical_id: b1},
+        after_by_uid={a1.rhino_object_guid: a1, a_esc.rhino_object_guid: a_esc},
+        live=live,
+    )
+    session = build_review_session(
+        live=live,
+        items=items,
+        report=report,
+        before_by_cid={b1.canonical_id: b1},
+        after_by_uid={a1.rhino_object_guid: a1, a_esc.rhino_object_guid: a_esc},
+        already_claimed_before=set(),
+        clean_escape_uids=[a_esc.rhino_object_guid],
+        baseline_source="local_snapshot",
+        snapshot_path=tmp_path / ".rook" / "last_reconcile_snapshot.json",
+        next_epoch=2,
+        latest_lineage_seq=5,
+        coordination_status={},
+        provider_id="typesafe_jev",
+        calibrated=True,
+    )
+    save_review_session(tmp_path / ".rook" / "reconcile_review.json", session, tmp_path)
+    call_rhino, state, _ = _make_fake_rhino([a1, a_esc])
+
+    asyncio.run(
+        run_reconcile_review(
+            call_rhino,
+            {"action": "resolve", "item_id": "ITEM-1", "decision": "match", "candidate_label": "C1", "project_root": str(tmp_path)},
+        )
+    )
+    c_res = asyncio.run(run_reconcile_review(call_rhino, {"action": "commit", "project_root": str(tmp_path)}))["data"]
+    assert c_res["summary"]["committed_count"] == 2
+    assert c_res["auto_reconciled"]["counts_by_source"]["new_mint"] == 1
+    assert c_res["added_removed"]["new_elements"][0]["canonical_id"] == esc_cid
+    ids_written = [it["id"] for it in state["writes"][0]["items"]]
+    assert len(ids_written) == len(set(ids_written)) == 2
+
+
+# 12. Astra P1 regression: partial commit (apply_auto_only=True) stays resumable
+def test_partial_commit_is_resumable_to_final_commit(tmp_path: Path):
+    b1 = _make_record(_uuid(101), cid=_uuid(101))
+    b2 = _make_record(_uuid(102), cid=_uuid(102))
+    a1 = _make_record(_uuid(201))
+    a2 = _make_record(_uuid(202))
+    proposals = [
+        ConfirmationProposal(
+            after_uuid=a1.rhino_object_guid,
+            candidate_canonical_ids=(b1.canonical_id,),
+            proposed_canonical_id=b1.canonical_id,
+            selected_option="C1",
+            probability=0.88,
+            runner_up_margin=0.4,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="routine 1",
+        ),
+        ConfirmationProposal(
+            after_uuid=a2.rhino_object_guid,
+            candidate_canonical_ids=(b2.canonical_id,),
+            proposed_canonical_id=b2.canonical_id,
+            selected_option="C1",
+            probability=0.87,
+            runner_up_margin=0.4,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="routine 2",
+        ),
+    ]
+    rev_path, _ = _seed_session(tmp_path, proposals=proposals, before_recs=[b1, b2], after_recs=[a1, a2])
+    call_rhino, state, _ = _make_fake_rhino([a1, a2])
+
+    # Resolve only ITEM-1, partial commit
+    asyncio.run(
+        run_reconcile_review(
+            call_rhino,
+            {"action": "resolve", "item_id": "ITEM-1", "decision": "match", "candidate_label": "C1", "project_root": str(tmp_path)},
+        )
+    )
+    p_res = asyncio.run(
+        run_reconcile_review(call_rhino, {"action": "commit", "apply_auto_only": True, "project_root": str(tmp_path)})
+    )["data"]
+    assert p_res["status"] == "needs_confirmation"
+    assert p_res["summary"]["committed_count"] == 1
+    assert rev_path.is_file()
+
+    # Now resolve ITEM-2 and finish final commit without stale errors or replaying ITEM-1!
+    asyncio.run(
+        run_reconcile_review(
+            call_rhino,
+            {"action": "resolve", "item_id": "ITEM-2", "decision": "match", "candidate_label": "C1", "project_root": str(tmp_path)},
+        )
+    )
+    f_res = asyncio.run(run_reconcile_review(call_rhino, {"action": "commit", "project_root": str(tmp_path)}))["data"]
+    assert f_res["status"] == "reconciled"
+    assert f_res["summary"]["committed_count"] == 1
+    assert f_res["speckle_handoff"]["ready_for_publish"] is True
+    assert not rev_path.is_file()
+
+
+# 13. Astra P2 regression: allow_arbitrary_before=True preserves field_note & derived_from
+def test_allow_arbitrary_before_preserves_field_note_and_derived_from(tmp_path: Path):
+    b_short = _make_record(_uuid(101), cid=_uuid(101))
+    b_arb = CanonicalSnapshotRecord(
+        canonical_id=_uuid(199),
+        rhino_object_guid=_uuid(199),
+        geometry_type="Brep",
+        layer_path="Walls",
+        shape=ShapeMetrics(bbox_min=(10.0, 0.0, 0.0), bbox_max=(11.0, 2.0, 3.0)),
+        field_note="Arbitrary target note",
+        derived_from=(_uuid(888),),
+        user_strings={"field_note": "Arbitrary target note"},
+    )
+    a1 = _make_record(_uuid(201))
+    proposals = [
+        ConfirmationProposal(
+            after_uuid=a1.rhino_object_guid,
+            candidate_canonical_ids=(b_short.canonical_id,),
+            proposed_canonical_id=b_short.canonical_id,
+            selected_option="C1",
+            probability=0.80,
+            runner_up_margin=0.3,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="arb test",
+        )
+    ]
+    _seed_session(tmp_path, proposals=proposals, before_recs=[b_short, b_arb], after_recs=[a1])
+    call_rhino, state, _ = _make_fake_rhino([a1])
+
+    # Must demand carry_field_note when matching arbitrary prior carrying a note
+    with pytest.raises(LiveBridgeError) as exc:
+        asyncio.run(
+            run_reconcile_review(
+                call_rhino,
+                {
+                    "action": "resolve",
+                    "item_id": "ITEM-1",
+                    "decision": "match",
+                    "before_canonical_id": b_arb.canonical_id,
+                    "allow_arbitrary_before": True,
+                    "project_root": str(tmp_path),
+                },
+            )
+        )
+    assert exc.value.code == "field_note_choice_required"
+
+    asyncio.run(
+        run_reconcile_review(
+            call_rhino,
+            {
+                "action": "resolve",
+                "item_id": "ITEM-1",
+                "decision": "match",
+                "before_canonical_id": b_arb.canonical_id,
+                "allow_arbitrary_before": True,
+                "carry_field_note": True,
+                "project_root": str(tmp_path),
+            },
+        )
+    )
+    asyncio.run(run_reconcile_review(call_rhino, {"action": "commit", "project_root": str(tmp_path)}))
+    written_us = state["writes"][0]["items"][0]["userStrings"]
+    assert written_us["field_note"] == "Arbitrary target note"
+    assert _uuid(888) in written_us["rook:derived_from"]

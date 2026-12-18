@@ -28,6 +28,7 @@ constexpr size_t kMaxBoxes = 32;
 constexpr size_t kMaxLines = 64;
 constexpr size_t kMaxBadges = 64;
 constexpr size_t kMaxBadgeUtf8Bytes = 96;
+constexpr size_t kMaxItemIdUtf8Bytes = 64;
 constexpr double kMinFrameSpan = 0.25;
 
 void SendConflict409(httplib::Response& res, const std::string& errorCode, const std::string& message, unsigned int expectedDocSn, unsigned int actualDocSn)
@@ -241,16 +242,58 @@ bool FrameActiveViewportToBounds(CRhinoDoc* pDoc, const ON_BoundingBox& rawBox, 
 
 void HandleReconcileOverlayShow(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    if (!body.is_object())
+    unsigned int docSn = 0;
+    json body;
+    std::string itemId;
+    bool frameCamera = true;
+    double paddingFactor = 0.25;
+    try
     {
-        CRookServer::SendError(res, "invalid_input: JSON body must be an object");
+        std::tie(docSn, body) = ParseBodyAndDocSn(req);
+        if (!body.is_object())
+        {
+            CRookServer::SendError(res, "invalid_input: JSON body must be an object");
+            return;
+        }
+        if (body.contains("itemId"))
+        {
+            if (!body["itemId"].is_string())
+            {
+                CRookServer::SendError(res, "invalid_input: itemId must be a string");
+                return;
+            }
+            itemId = body["itemId"].get<std::string>();
+            if (itemId.size() > kMaxItemIdUtf8Bytes)
+            {
+                CRookServer::SendError(res, "invalid_input: itemId exceeds 64 UTF-8 bytes");
+                return;
+            }
+        }
+        if (body.contains("frameCamera"))
+        {
+            if (!body["frameCamera"].is_boolean())
+            {
+                CRookServer::SendError(res, "invalid_input: frameCamera must be a boolean");
+                return;
+            }
+            frameCamera = body["frameCamera"].get<bool>();
+        }
+        if (body.contains("paddingFactor"))
+        {
+            if (!body["paddingFactor"].is_number())
+            {
+                CRookServer::SendError(res, "invalid_input: paddingFactor must be a number");
+                return;
+            }
+            paddingFactor = body["paddingFactor"].get<double>();
+        }
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendError(res, std::string("invalid_input: ") + ex.what());
         return;
     }
 
-    const std::string itemId = body.value("itemId", std::string());
-    const bool frameCamera = body.value("frameCamera", true);
-    const double paddingFactor = body.value("paddingFactor", 0.25);
     if (!std::isfinite(paddingFactor) || paddingFactor < 0.0 || paddingFactor > 2.0)
     {
         CRookServer::SendError(res, "invalid_input: paddingFactor must be finite in [0.0, 2.0]");
@@ -379,8 +422,13 @@ void HandleReconcileOverlayShow(const httplib::Request& req, httplib::Response& 
         }
     }
 
-    if (body.contains("targetBounds") && body["targetBounds"].is_object())
+    if (body.contains("targetBounds"))
     {
+        if (!body["targetBounds"].is_object())
+        {
+            CRookServer::SendError(res, "invalid_input: targetBounds must be an object");
+            return;
+        }
         const auto& tb = body["targetBounds"];
         ON_3dPoint tMin, tMax;
         if (!tb.contains("min") || !tb.contains("max") ||
@@ -481,8 +529,17 @@ void HandleReconcileOverlayShow(const httplib::Request& req, httplib::Response& 
 
 void HandleReconcileOverlayClear(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)body;
+    unsigned int docSn = 0;
+    try
+    {
+        auto parsed = ParseBodyAndDocSn(req);
+        docSn = parsed.first;
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendError(res, std::string("invalid_input: ") + ex.what());
+        return;
+    }
 
     struct ClearResult
     {

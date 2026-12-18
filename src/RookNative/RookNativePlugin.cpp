@@ -8,6 +8,7 @@
 #include "RookNativePlugin.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "SceneGraph/SceneGraph.h"
+#include "SceneGraph/ReconcileOverlayConduit.h"
 #include "SceneGraph/OcctExecutor.h"
 #include "Interactive/SessionRecorder.h"
 #include "Interactive/GumballManager.h"
@@ -676,6 +677,7 @@ void CRookNativePlugin::OnUnloadPlugIn()
     Rook::CGumballManager::Instance().Deactivate();
     Rook::CLineageObserver::Instance().Stop();
     Rook::CSessionRecorder::Instance().Stop();
+    Rook::CReconcileOverlayConduit::Instance().Clear(/*redrawDoc=*/false);
     Rook::CSceneGraph::Instance().Stop();
     Rook::OcctExecutor::ShutdownIfStarted();
 

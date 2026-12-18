@@ -467,19 +467,19 @@ def _resolve_anchor_dir(
     document_path: str | None,
 ) -> Path | None:
     if project_root:
-        return Path(project_root).resolve()
+        return Path(os.path.abspath(project_root))
     if snapshot_path:
-        sp = Path(snapshot_path)
+        sp = Path(os.path.abspath(str(snapshot_path)))
         parent = sp.parent
         # If snapshot sits at <anchor>/.rook/last_reconcile_snapshot.json, anchor above .rook
         if parent.name == ".rook":
-            return parent.parent.resolve()
-        return parent.resolve()
+            return parent.parent
+        return parent
     if document_path:
-        dp = Path(document_path)
+        dp = Path(os.path.abspath(document_path))
         anc = dp.parent if dp.suffix else dp
         if anc.exists():
-            return anc.resolve()
+            return anc
     return None
 
 
@@ -694,13 +694,8 @@ def build_review_items(
             b = before_by_cid.get(cid)
             b_min = [round(x, 6) for x in b.shape.bbox_min] if (b and b.shape and b.shape.is_valid) else None
             b_max = [round(x, 6) for x in b.shape.bbox_max] if (b and b.shape and b.shape.is_valid) else None
-            # Only attach OBB axis vectors if the baseline record maps cleanly to a live node with matching geometry
-            # (normally prior baseline records fall back to AABB unless axis vectors are persisted later).
+            # Prior baseline records carry no OBB axis vectors yet; fall back cleanly to AABB.
             ext_l, pa_l, na_l = (None, None, None)
-            if b is not None and b.obb_extents and hasattr(b, "obb_primary_axis"):
-                ext_l = list(b.obb_extents)
-                pa_l = list(getattr(b, "obb_primary_axis") or ()) or None
-                na_l = list(getattr(b, "obb_normal_axis") or ()) or None
             if p.proposed_canonical_id == cid:
                 proposed_shift_m = _centroid_dist_m(a_min, a_max, b_min, b_max)
             cand_infos.append(
@@ -797,20 +792,18 @@ def build_review_session(
     """Build complete `schema_version = 1` review session with frozen zero-LLM commit plan."""
     session_id = uuid.uuid4().hex[:12]
 
-    # Collect every referenced before_canonical_id for field notes & derived_from.
-    ref_cids: set[str] = set()
+    # Record shortlist mappings for apply_auto_only=True removed_canonical_ids.
     unresolved_before_by_uid: dict[str, list[str]] = {}
     for item in items:
         cids = [str(c["canonical_id"]) for c in item.get("candidates") or []]
-        ref_cids.update(cids)
         unresolved_before_by_uid[item["after_uuid"]] = cids
 
+    # Store non-empty field notes & derived_from across ALL before_by_cid entries
+    # so allow_arbitrary_before=True never silently drops metadata.
     before_field_notes: dict[str, str] = {}
     before_derived_from: dict[str, list[str]] = {}
-    for cid in sorted(ref_cids):
-        b = before_by_cid.get(cid)
-        if b is None:
-            continue
+    for cid in sorted(before_by_cid.keys()):
+        b = before_by_cid[cid]
         if b.field_note:
             before_field_notes[cid] = b.field_note
         if b.derived_from:
@@ -1244,10 +1237,15 @@ async def run_reconcile_review(
                     details={"before_canonical_id": bcid, "item_id": item["item_id"]},
                 )
             carry_fn = arguments.get("carry_field_note")
-            if item.get("has_field_note_conflict") and not isinstance(carry_fn, bool):
+            arb_has_note = (
+                allow_arb
+                and bcid not in shortlist_cids
+                and bool((session["frozen_plan"].get("before_field_notes_by_cid") or {}).get(bcid))
+            )
+            if (item.get("has_field_note_conflict") or arb_has_note) and not isinstance(carry_fn, bool):
                 raise LiveBridgeError(
                     "field_note_choice_required",
-                    f"{item['item_id']} has a field_note conflict; explicit boolean 'carry_field_note' is required.",
+                    f"{item['item_id']} targets a prior element with a field_note; explicit boolean 'carry_field_note' is required.",
                     details={"item_id": item["item_id"], "after_uuid": item["after_uuid"]},
                 )
             item["resolution"] = {
@@ -1394,6 +1392,7 @@ async def run_reconcile_review(
 
         epoch_str = str(int(session["next_epoch"]))
         mutations: list[TagMutationItem] = [_deserialize_mutation(m) for m in (frozen.get("auto_mutations") or [])]
+        mut_by_oid: dict[str, TagMutationItem] = {m.object_id: m for m in mutations}
         already_claimed = set(frozen.get("already_claimed_before_ids") or ())
         new_claimed: set[str] = set()
         before_field_notes: dict[str, str] = dict(frozen.get("before_field_notes_by_cid") or {})
@@ -1402,6 +1401,7 @@ async def run_reconcile_review(
         human_new_uids: list[str] = []
         confirmed_uids: set[str] = set()
         counts_by_source: dict[str, int] = dict(frozen.get("counts_by_source") or {})
+        newly_committed_items: list[dict[str, Any]] = []
 
         for item in session["items"]:
             res = item.get("resolution")
@@ -1411,9 +1411,14 @@ async def run_reconcile_review(
             decision = str(res.get("decision") or "").lower()
             if decision == "skip":
                 continue
+            if res.get("committed") is True:
+                # Already committed in an earlier partial commit; keep counted without replaying.
+                confirmed_uids.add(uid)
+                continue
             if decision == "new_element":
                 confirmed_uids.add(uid)
                 human_new_uids.append(uid)
+                newly_committed_items.append(item)
                 resolved_confirmations.append({"item_id": item["item_id"], "after_uuid": uid, "action": "new_element"})
                 continue
             if decision == "match":
@@ -1444,6 +1449,7 @@ async def run_reconcile_review(
 
                 new_claimed.add(bcid)
                 confirmed_uids.add(uid)
+                newly_committed_items.append(item)
                 outcome = MatchOutcome(
                     after_uuid=uid,
                     before_canonical_id=bcid,
@@ -1463,14 +1469,27 @@ async def run_reconcile_review(
                 )
                 if mut is not None:
                     mutations.append(mut)
+                    mut_by_oid[mut.object_id] = mut
                 resolved_confirmations.append(
                     {"item_id": item["item_id"], "after_uuid": uid, "action": "match", "before_canonical_id": bcid}
                 )
 
-        # Clean escapes + human new_element creations
+        # Clean escapes + human new_element creations — NEVER duplicate mutations already in auto_mutations.
         all_new_uids = sorted(set(frozen.get("clean_escape_uids") or ()) | set(human_new_uids))
         new_elements: list[dict[str, Any]] = []
         for uid in all_new_uids:
+            existing_mut = mut_by_oid.get(uid)
+            if existing_mut is not None:
+                # Already emitted by workflow.py into frozen["auto_mutations"] (and already counted).
+                existing_cid = existing_mut.user_strings.get(KEY_CANONICAL_ID, "")
+                new_elements.append(
+                    {
+                        "after_uuid": uid,
+                        "canonical_id": existing_cid,
+                        "reason": "decision_clean_escape_new_mint",
+                    }
+                )
+                continue
             a_rec = live_by_uid.get(uid)
             if a_rec is None:
                 continue
@@ -1486,6 +1505,7 @@ async def run_reconcile_review(
             mut = _build_mutation_for_outcome(a_rec, new_out, epoch_str=epoch_str)
             if mut is not None:
                 mutations.append(mut)
+                mut_by_oid[mut.object_id] = mut
             new_elements.append({"after_uuid": uid, "canonical_id": fresh_cid, "reason": new_out.reason})
 
         # Accurate removed_canonical_ids under apply_auto_only=True
@@ -1527,8 +1547,10 @@ async def run_reconcile_review(
         snap_path_str = session.get("snapshot_path")
         warnings: list[str] = []
         if finalized_snapshot and snap_path_str:
+            snap_path = assert_contained_path(Path(snap_path_str), anchor_root)
+            assert_not_existing_reparse_leaf(snap_path)
             save_local_snapshot(
-                Path(snap_path_str),
+                snap_path,
                 updated_records,
                 epoch=int(session["next_epoch"]),
                 document_serial=live.document_serial_number,
@@ -1551,6 +1573,44 @@ async def run_reconcile_review(
             except OSError:
                 pass
         else:
+            # Update frozen_plan atomically so subsequent status/resolve/commit calls succeed!
+            committed_set = set(committed_ids)
+            updated_by_uid = {r.rhino_object_guid: r for r in updated_records}
+            frozen["auto_mutations"] = [
+                _serialize_mutation(m) for m in mutations if m.object_id not in committed_set
+            ]
+            frozen["clean_escape_uids"] = [
+                uid for uid in (frozen.get("clean_escape_uids") or ()) if uid not in committed_set
+            ]
+            frozen["already_claimed_before_ids"] = sorted(already_claimed | {
+                str((it.get("resolution") or {}).get("before_canonical_id"))
+                for it in newly_committed_items
+                if it["after_uuid"] in committed_set
+                and isinstance(it.get("resolution"), Mapping)
+                and it["resolution"].get("decision") == "match"
+                and it["resolution"].get("before_canonical_id")
+            })
+            for it in newly_committed_items:
+                if it["after_uuid"] in committed_set and isinstance(it.get("resolution"), dict):
+                    it["resolution"]["committed"] = True
+            target_fps = dict(frozen.get("target_fingerprints") or {})
+            for uid in committed_set:
+                u_rec = updated_by_uid.get(uid)
+                if u_rec is not None:
+                    target_fps[uid] = compute_record_fingerprint(u_rec)
+            frozen["target_fingerprints"] = target_fps
+            frozen["counts_by_source"] = dict(counts_by_source)
+            # Refresh latest_lineage_seq after our own UndoScope batch write.
+            _, post_seq = await fetch_lineage_frames(
+                call_rhino,
+                document_serial_number=live.document_serial_number,
+                unit_scale=live.unit_scale,
+                since_seq=max(0, int(frozen.get("latest_lineage_seq") or 0)),
+                include_reverted=True,
+            )
+            if post_seq is not None:
+                frozen["latest_lineage_seq"] = post_seq
+                session["latest_lineage_seq"] = post_seq
             save_review_session(session_path, session, anchor_root)
 
         canonical_bindings = {r.rhino_object_guid: r.canonical_id for r in updated_records}
