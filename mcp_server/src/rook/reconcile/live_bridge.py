@@ -231,6 +231,7 @@ def _record_from_wire(obj: Mapping[str, Any], *, unit_scale: float) -> tuple[Can
         derived_from=parse_derived_from(us.get(KEY_DERIVED_FROM)),
         bake_object_guid=bake_guid,
         user_strings=us,
+        block_name=str(obj.get("blockName") or ""),
     )
     return rec, is_locked
 
@@ -260,14 +261,22 @@ async def capture_live_rhino_snapshot(
     if expected_document_serial is not None and int(expected_document_serial) != doc_sn:
         raise LiveBridgeError(
             "document_serial_mismatch",
-            f"Active Rhino document serial {doc_sn} != expected {expected_document_serial}.",
-            details={"actual": doc_sn, "expected": expected_document_serial},
+            "The active Rhino document changed since this snapshot was taken.",
+            details={
+                "actual": doc_sn,
+                "expected": expected_document_serial,
+                "nextAction": "Switch back to the original Rhino document or refresh the snapshot, then retry.",
+            },
         )
     if expected_host_generation_id and host_gen and expected_host_generation_id != host_gen:
         raise LiveBridgeError(
             "host_generation_mismatch",
-            f"Rhino hostGenerationId {host_gen!r} != expected {expected_host_generation_id!r}.",
-            details={"actual": host_gen, "expected": expected_host_generation_id},
+            "The Rhino session restarted since this snapshot was taken.",
+            details={
+                "actual": host_gen,
+                "expected": expected_host_generation_id,
+                "nextAction": "Refresh the Rhino snapshot from the current session, then retry.",
+            },
         )
 
     units = str(doc_before.get("units") or "")
@@ -423,6 +432,7 @@ async def capture_live_rhino_snapshot(
                                 geometry_hash=rec.geometry_hash,
                                 bake_object_guid=rec.bake_object_guid,
                                 user_strings=rec.user_strings,
+                                block_name=rec.block_name,
                             )
                         )
                         scene_node_meta[rec.rhino_object_guid] = {

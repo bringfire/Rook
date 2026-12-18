@@ -46,8 +46,8 @@ struct ObjectSnapshot {
     bool layerLocked = false;  // true when the object's layer is locked
     BBoxSnapshot bbox;
     std::optional<ColorSnapshot> color;  // Only set when ColorSource == FromObject
-    std::string blockName;           // Non-empty only for InstanceReference (selection only)
-    std::string blockDefinitionId;   // Non-empty only for InstanceReference (selection only)
+    std::string blockName;           // Non-empty only for InstanceReference
+    std::string blockDefinitionId;   // Non-empty only for InstanceReference
     std::optional<std::unordered_map<std::string, std::string>> userStrings;
 };
 

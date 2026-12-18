@@ -1087,3 +1087,264 @@ def test_reconcile_handler_and_bridge_error_envelopes(monkeypatch: pytest.Monkey
     assert "project revoked" in speckle_err_res["data"]["error"]
     assert "sk-supersecretkey1234567890" not in speckle_err_res["data"]["error"]
 
+
+def test_wave1_intake_clustering_block_name_z_band_lineage_merge_and_plain_ux(tmp_path: Path) -> None:
+    from rook.dispatch_registry import DispatchContext
+    from rook.handlers.reconcile import handle_rook_reconcile_changes
+    from rook.reconcile import CanonicalSnapshotRecord, LineageFrame, run_reconcile_changes
+    from rook.reconcile.intake import _build_intake_state_and_questions, cluster_intake_objects
+    from rook.reconcile.conventions import load_project_conventions
+    from rook.reconcile.live_bridge import LiveSceneSnapshot, _record_from_wire
+    from rook.reconcile.models import LineageObjectSummary
+
+    # 1. Wire parsing preserves blockName + clustering groups rotated identical blocks, slender <=2.2x lengths, and bbox_min z-band
+    block_objs = [
+        {"id": f"71000000-0000-4000-8000-00000000000{i}", "type": "InstanceReference", "blockName": "CW_Mullion_Bay", "layer": "Default", "mode": "normal", "bbox": {"min": [i * 2.0, 0.0, 0.0], "max": [i * 2.0 + (0.2 if i == 1 else 0.35), 0.25, 3.2]}, "userStrings": {}}
+        for i in (1, 2)
+    ]
+    slender_objs = [
+        {"id": "72000000-0000-4000-8000-000000000001", "type": "Brep", "layer": "Default", "mode": "normal", "bbox": {"min": [0, 0, 0], "max": [0.2, 3.0, 0.25]}, "userStrings": {}},
+        {"id": "72000000-0000-4000-8000-000000000002", "type": "Brep", "layer": "Default", "mode": "normal", "bbox": {"min": [0, 5, 0], "max": [0.2, 9.2, 0.25]}, "userStrings": {}},
+        {"id": "72000000-0000-4000-8000-000000000003", "type": "Brep", "layer": "Default", "mode": "normal", "bbox": {"min": [0, 12, 0], "max": [0.2, 22.0, 0.25]}, "userStrings": {}},
+    ]
+    recs = [_record_from_wire(o, unit_scale=1.0)[0] for o in [*block_objs, *slender_objs]]
+    assert all(r is not None for r in recs)
+    live = LiveSceneSnapshot(
+        document_serial_number=1,
+        host_generation_id="g1",
+        document_name="T.3dm",
+        document_path="",
+        units="Meters",
+        unit_scale=1.0,
+        records=[r for r in recs if r is not None],
+    )
+    clusters, skipped_locked, deferred = cluster_intake_objects(live)
+    assert skipped_locked == [] and deferred == 0
+    # 1 block cluster (2 items) + 2 slender clusters ([3.0, 4.2] and [10.0]) = 3 clusters
+    assert len(clusters) == 3
+    block_cluster = next(c for c in clusters if c.representative.block_name == "CW_Mullion_Bay")
+    assert len(block_cluster.member_records) == 2
+    assert any(len(c.member_records) == 2 and c.representative.block_name == "" for c in clusters)
+
+    tax = load_project_conventions(project_root=str(tmp_path))
+    d_state, _qs = _build_intake_state_and_questions(block_cluster, live, tax, render_images=False)
+    for key in ("block_name", "orientation_class", "member_length_range_m", "slenderness_ratio", "extent_ratios", "fill_ratio"):
+        assert key in d_state.state
+    assert d_state.state["block_name"] == "CW_Mullion_Bay"
+    assert d_state.state["orientation_class"] == "vertical"
+
+    # 2. run_reconcile_changes removes NO parents on BooleanUnion (claimed_before_ids credits derived_from) + emits plain message/nextAction
+    proj = tmp_path / "bool_proj"
+    proj.mkdir()
+    u_a = "73000000-0000-4000-8000-000000000001"
+    u_b = "73000000-0000-4000-8000-000000000002"
+    u_union = "73000000-0000-4000-8000-000000000003"
+    saved_snap = proj / ".rook" / "last_reconcile_snapshot.json"
+    from rook.reconcile.baseline import save_local_snapshot
+
+    save_local_snapshot(
+        saved_snap,
+        [
+            CanonicalSnapshotRecord(u_a, u_a, "Brep", "Default", ShapeMetrics((0, 0, 0), (2, 0.3, 0.3)), user_strings={"rook:canonical_id": u_a}),
+            CanonicalSnapshotRecord(u_b, u_b, "Brep", "Default", ShapeMetrics((1.5, 0, 0), (3.5, 0.3, 0.3)), user_strings={"rook:canonical_id": u_b}),
+        ],
+        epoch=1,
+        document_serial=7,
+        host_generation_id="g7",
+        last_lineage_seq=0,
+    )
+
+    async def bool_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 7, "hostGenerationId": "g7", "units": "Meters", "name": "B.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 1,
+                    "objects": [{"id": u_union, "type": "Brep", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [3.5, 0.3, 0.3]}, "userStrings": {}}],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/session/lineage":
+            return {
+                "success": True,
+                "data": {
+                    "latestSeq": 1,
+                    "frames": [
+                        {
+                            "seq": 1,
+                            "documentSerialNumber": 7,
+                            "source": "mcp",
+                            "commandName": "BooleanUnion",
+                            "deleted": [
+                                {"uuid": u_a, "geometryType": "Brep", "bboxValid": True, "bboxMin": [0, 0, 0], "bboxMax": [2, 0.3, 0.3]},
+                                {"uuid": u_b, "geometryType": "Brep", "bboxValid": True, "bboxMin": [1.5, 0, 0], "bboxMax": [3.5, 0.3, 0.3]},
+                            ],
+                            "added": [
+                                {"uuid": u_union, "geometryType": "Brep", "bboxValid": True, "bboxMin": [0, 0, 0], "bboxMax": [3.5, 0.3, 0.3]},
+                            ],
+                        }
+                    ],
+                },
+            }
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    rec_res = asyncio.run(run_reconcile_changes(bool_call, {"dry_run": True, "project_root": str(proj)}))["data"]
+    assert rec_res["added_removed"]["removed_canonical_ids"] == []
+    assert rec_res["summary"]["removed_count"] == 0
+    assert rec_res["message"] and rec_res["nextAction"]
+
+    # 3. SpecklePathError from traversal/escape does not leak filesystem paths
+    outside = str(tmp_path.parent / "outside_bundle")
+    ctx = DispatchContext(tool_name="rook_reconcile_changes", port=None, call_rhino=bool_call)  # type: ignore[arg-type]
+    path_err = asyncio.run(handle_rook_reconcile_changes({"dry_run": True, "speckle_bundle_dir": outside}, ctx))
+    assert path_err["success"] is False
+    assert "outside_bundle" not in path_err["data"]["message"]
+    assert path_err["data"]["nextAction"]
+
+
+def test_wave1_tapered_louvers_orientation_locked_warning_and_mismatch_ux(tmp_path: Path) -> None:
+    from rook.dispatch_registry import DispatchContext
+    from rook.handlers.reconcile import handle_rook_classify_and_tag, handle_rook_reconcile_changes
+    from rook.reconcile.intake import cluster_intake_objects
+    from rook.reconcile.live_bridge import LiveSceneSnapshot, _record_from_wire
+
+    # 1. 24 tapered vertical louvers (1.80..3.18 m) collapse to 1 cluster with datums AND empty datums,
+    #    while an identical cross-section horizontal_x beam stays separate.
+    louver_recs = []
+    for idx in range(24):
+        height = 1.80 + (1.38 * idx / 23.0)
+        obj = {
+            "id": f"81000000-0000-4000-8000-{idx + 1:012d}",
+            "type": "Brep",
+            "layer": "Default",
+            "mode": "normal",
+            "bbox": {"min": [idx * 0.4, 0.0, 4.0], "max": [idx * 0.4 + 0.06, 0.20, 4.0 + height]},
+            "userStrings": {},
+        }
+        rec, _ = _record_from_wire(obj, unit_scale=1.0)
+        assert rec is not None
+        louver_recs.append(rec)
+
+    horiz_rec, _ = _record_from_wire(
+        {
+            "id": "82000000-0000-4000-8000-000000000001",
+            "type": "Brep",
+            "layer": "Default",
+            "mode": "normal",
+            "bbox": {"min": [0.0, 5.0, 4.0], "max": [2.40, 5.06, 4.20]},
+            "userStrings": {},
+        },
+        unit_scale=1.0,
+    )
+    assert horiz_rec is not None
+
+    for datums in ({"Level 2": 4.0}, {}):
+        snap = LiveSceneSnapshot(
+            document_serial_number=1,
+            host_generation_id="g1",
+            document_name="T.3dm",
+            document_path="",
+            units="Meters",
+            unit_scale=1.0,
+            records=[*louver_recs, horiz_rec],
+            revit_datums=datums,
+        )
+        cls_list, _, _ = cluster_intake_objects(snap)
+        assert len(cls_list) == 2
+        assert sorted(len(c.member_records) for c in cls_list) == [1, 24]
+
+    # 2. Targeting locked objects emits plain locked-object warning (seam 5C)
+    #    & custody mismatches return plain English message + nextAction without leaking hostGenerationId (seam 5D)
+    locked_uid = "83000000-0000-4000-8000-000000000001"
+
+    async def lock_and_mismatch_call(endpoint: str, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 9, "hostGenerationId": "gen-live-9", "units": "Meters", "name": "M.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 1,
+                    "objects": [
+                        {"id": locked_uid, "type": "Brep", "layer": "Revit_Ref", "mode": "locked", "layerLocked": True, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    ctx_cls = DispatchContext(tool_name="rook_classify_and_tag", port=None, call_rhino=lock_and_mismatch_call)  # type: ignore[arg-type]
+    cls_res = asyncio.run(handle_rook_classify_and_tag({"dry_run": True, "ids": [locked_uid], "project_root": str(tmp_path)}, ctx_cls))
+    assert cls_res["success"] is True
+    assert cls_res["data"]["skipped_locked_ids"] == [locked_uid]
+    assert any("locked" in w.lower() and "unlock" in w.lower() for w in cls_res["data"]["warnings"])
+
+    ctx_rec = DispatchContext(tool_name="rook_reconcile_changes", port=None, call_rhino=lock_and_mismatch_call)  # type: ignore[arg-type]
+    ser_err = asyncio.run(handle_rook_reconcile_changes({"dry_run": True, "document_serial_number": 999, "project_root": str(tmp_path)}, ctx_rec))
+    assert ser_err["success"] is False and ser_err["data"]["errorCode"] == "document_serial_mismatch"
+    assert ser_err["data"]["nextAction"]
+
+    gen_err = asyncio.run(handle_rook_reconcile_changes({"dry_run": True, "expected_host_generation_id": "gen-old-1", "project_root": str(tmp_path)}, ctx_rec))
+    assert gen_err["success"] is False and gen_err["data"]["errorCode"] == "host_generation_mismatch"
+    assert "hostGenerationId" not in gen_err["data"]["message"]
+    assert gen_err["data"]["nextAction"]
+
+
+def test_scene_graph_enrichment_preserves_block_name_and_90deg_rotated_blocks_cluster() -> None:
+    from rook.reconcile.intake import cluster_intake_objects
+    from rook.reconcile.live_bridge import capture_live_rhino_snapshot
+
+    u_x = "91000000-0000-4000-8000-000000000001"
+    u_y = "91000000-0000-4000-8000-000000000002"
+
+    async def sg_block_call(endpoint: str, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 21, "hostGenerationId": "g21", "units": "Meters", "name": "B.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": u_x, "type": "InstanceReference", "blockName": "Beam_W12", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 4.0], "max": [2.0, 0.2, 4.3]}, "userStrings": {}},
+                        {"id": u_y, "type": "InstanceReference", "blockName": "Beam_W12", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [5, 0, 4.0], "max": [5.2, 2.0, 4.3]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {
+                "success": True,
+                "data": {
+                    "nodes": [
+                        {"id": u_x, "shapeClass": "extrusion", "metrics": {"volume": 0.12, "area": 2.08, "isVertical": False, "isHorizontal": True}},
+                        {"id": u_y, "shapeClass": "extrusion", "metrics": {"volume": 0.12, "area": 2.08, "isVertical": False, "isHorizontal": True}},
+                    ],
+                    "edges": [],
+                },
+            }
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    live = asyncio.run(capture_live_rhino_snapshot(sg_block_call, include_scene_graph=True, include_revit_datums=False))
+    assert len(live.records) == 2
+    assert all(r.block_name == "Beam_W12" for r in live.records)
+    assert all(r.shape is not None and r.shape.volume == pytest.approx(0.12) for r in live.records)
+
+    # Identical horizontal block rotated 90 deg in plan (horizontal_x vs horizontal_y) still forms 1 cluster
+    clusters, _, _ = cluster_intake_objects(live)
+    assert len(clusters) == 1
+    assert len(clusters[0].member_records) == 2
+    assert clusters[0].representative.block_name == "Beam_W12"
+
+
+
+

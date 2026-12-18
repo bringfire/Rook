@@ -534,3 +534,76 @@ def test_p2_uppercase_canonical_id_normalized_and_guarded_in_pass1() -> None:
     assert len(rep.mutations) == 1
     assert rep.mutations[0].user_strings[KEY_CANONICAL_ID] == lower_cid
 
+
+def test_replaced_plus_overlapping_deleted_propagates_and_multi_note_merge_escalates() -> None:
+    from rook.reconcile.lineage_pass import claimed_before_ids
+
+    c1, c2, c3, c4 = _uid(90), _uid(91), _uid(92), _uid(93)
+    res_rep = _uid(94)
+    res_merge = _uid(95)
+
+    # 1. frame.replaced (c1 -> res_rep) + overlapping frame.deleted (c2) combines both parents into derived_from
+    before_rep = [
+        _rec(c1, bbox=(0.0, 0.0, 0.0, 3.0, 1.0, 1.0)),
+        _rec(c2, bbox=(1.0, 0.0, 0.0, 2.0, 1.0, 1.0)),
+    ]
+    after_rep = [
+        _rec(res_rep, live_guid=res_rep, bbox=(0.0, 0.0, 0.0, 3.0, 1.0, 1.0)),
+    ]
+    rep_frame = LineageFrame.from_json(
+        {
+            "seq": 20,
+            "documentSerialNumber": 1,
+            "source": "mcp",
+            "commandName": "BooleanDifference",
+            "replaced": [
+                {
+                    "oldObject": {"uuid": c1, "geometryType": "Brep", "bboxValid": True, "bboxMin": [0, 0, 0], "bboxMax": [3, 1, 1]},
+                    "newObject": {"uuid": res_rep, "geometryType": "Brep", "bboxValid": True, "bboxMin": [0, 0, 0], "bboxMax": [3, 1, 1]},
+                }
+            ],
+            "deleted": [
+                {"uuid": c2, "geometryType": "Brep", "bboxValid": True, "bboxMin": [1, 0, 0], "bboxMax": [2, 1, 1]},
+            ],
+        }
+    )
+    out_rep = reconcile_changes(before_rep, after_rep, [rep_frame], epoch=2)
+    assert out_rep.unresolved == []
+    assert out_rep.removed_canonical_ids == []
+    assert len(out_rep.matched) == 1
+    assert set(out_rep.matched[0].derived_from) == {c1, c2}
+    assert claimed_before_ids(out_rep.matched) == {c1, c2}
+
+    # 2. Same-frame N:1 merge where >=2 parents carry distinct non-empty field_notes escalates explicitly
+    before_notes = [
+        _rec(c3, bbox=(0.0, 0.0, 0.0, 2.0, 1.0, 1.0), field_note="Inspect weld A"),
+        _rec(c4, bbox=(1.5, 0.0, 0.0, 3.5, 1.0, 1.0), field_note="Inspect weld B"),
+    ]
+    after_notes = [
+        _rec(res_merge, live_guid=res_merge, bbox=(0.0, 0.0, 0.0, 3.5, 1.0, 1.0)),
+    ]
+    merge_frame = LineageFrame.from_json(
+        {
+            "seq": 21,
+            "documentSerialNumber": 1,
+            "source": "user",
+            "commandName": "BooleanUnion",
+            "deleted": [
+                {"uuid": c3, "geometryType": "Brep", "bboxValid": True, "bboxMin": [0, 0, 0], "bboxMax": [2, 1, 1]},
+                {"uuid": c4, "geometryType": "Brep", "bboxValid": True, "bboxMin": [1.5, 0, 0], "bboxMax": [3.5, 1, 1]},
+            ],
+            "added": [
+                {"uuid": res_merge, "geometryType": "Brep", "bboxValid": True, "bboxMin": [0, 0, 0], "bboxMax": [3.5, 1, 1]},
+            ],
+        }
+    )
+    out_notes = reconcile_changes(before_notes, after_notes, [merge_frame], epoch=2)
+    assert out_notes.matched == []
+    assert out_notes.new_minted == []
+    assert out_notes.removed_canonical_ids == []
+    assert len(out_notes.unresolved) == 1
+    assert out_notes.unresolved[0].reason == "lineage_merge_field_note_conflict"
+    assert set(out_notes.unresolved[0].before_canonical_ids) == {c3, c4}
+    assert len(out_notes.unresolved[0].shortlist[res_merge]) == 2
+
+

@@ -55,12 +55,38 @@ def _quantize_dims(sh: ShapeMetrics | None, step_m: float = 0.02) -> tuple[int, 
     return tuple(int(round(d / step_m)) for d in dims)  # type: ignore[return-value]
 
 
+def _orientation_class(sh: ShapeMetrics | None) -> str:
+    if sh is None or not sh.is_valid:
+        return "unknown"
+    dx, dy, dz = sh.extents
+    if dz >= max(2.0 * max(dx, dy), 0.3):
+        return "vertical"
+    if dx >= max(2.0 * max(dy, dz), 0.3):
+        return "horizontal_x"
+    if dy >= max(2.0 * max(dx, dz), 0.3):
+        return "horizontal_y"
+    if min(dx, dy) >= 2.5 * max(dz, 0.01) and max(dx, dy) >= 0.3:
+        return "planar"
+    if max(dx, dy, dz) / max(min(dx, dy, dz), 0.02) >= 2.5 and dz >= 0.3 and max(dx, dy) >= 0.3:
+        return "sloped_or_diagonal"
+    return "compact"
+
+
+def _is_slender_member(sh: ShapeMetrics | None) -> bool:
+    if sh is None or not sh.is_valid:
+        return False
+    _, d_mid, d_max = sorted(sh.extents)
+    return (d_max / max(d_mid, 0.02)) >= 3.0
+
+
 def _nearest_datum_name(sh: ShapeMetrics | None, datums: Mapping[str, float]) -> str | None:
-    if sh is None or not sh.is_valid or not datums:
-        return f"z{int(round(sh.centroid[2] / 0.5))}" if (sh and sh.is_valid) else None
-    cz = sh.centroid[2]
+    if sh is None or not sh.is_valid:
+        return None
+    base_z = sh.bbox_min[2]
+    if not datums:
+        return f"z{int(round(base_z / 2.0))}"
     best_name, best_dist = min(
-        ((k, abs(cz - v)) for k, v in datums.items()),
+        ((k, abs(base_z - v)) for k, v in datums.items()),
         key=lambda item: item[1],
     )
     return best_name if best_dist <= 3.0 else f"above_{best_name}"
@@ -107,10 +133,20 @@ def cluster_intake_objects(
             )[:2]
         )
         z_band = _nearest_datum_name(rec.shape, live.revit_datums)
+        orient = "block" if rec.block_name else _orientation_class(rec.shape)
+        if rec.block_name:
+            dim_key: tuple[Any, ...] = ("block", rec.block_name)
+        elif _is_slender_member(rec.shape) and rec.shape is not None and rec.shape.is_valid:
+            d_min, d_mid, _ = sorted(rec.shape.extents)
+            dim_key = ("slender", int(round(d_min / 0.02)), int(round(d_mid / 0.02)))
+        else:
+            dim_key = ("rigid", *_quantize_dims(rec.shape))
         key = (
             rec.layer_path,
             rec.geometry_type,
-            _quantize_dims(rec.shape),
+            rec.block_name,
+            orient,
+            dim_key,
             z_band,
             neighbors,
         )
@@ -118,29 +154,56 @@ def cluster_intake_objects(
 
     clusters: list[IntakeCluster] = []
     for key in sorted(buckets.keys(), key=lambda k: repr(k)):
-        members = sorted(buckets[key], key=lambda r: r.rhino_object_guid)
-        rep = members[0]
-        raw_id = "|".join([str(key), rep.rhino_object_guid])
-        cid = "cls_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:10]
-        neigh = tuple(
-            sorted(
-                {
-                    str(n.get("neighbor_role") or "")
-                    for m in members
-                    for n in live.scene_neighbors.get(m.rhino_object_guid, ())
-                    if n.get("neighbor_role")
-                }
-            )[:4]
-        )
-        clusters.append(
-            IntakeCluster(
-                cluster_id=cid,
-                representative=rep,
-                member_records=tuple(members),
-                neighbor_roles=neigh,
-                z_band_datum=str(key[3]) if key[3] is not None else None,
+        raw_members = buckets[key]
+        dim_mode = key[4][0] if key[4] else "rigid"
+        if dim_mode == "slender" and len(raw_members) > 1:
+            ordered_members = sorted(
+                raw_members,
+                key=lambda r: (sorted(r.shape.extents)[2] if (r.shape and r.shape.is_valid) else 0.0, r.rhino_object_guid),
             )
-        )
+            sub_groups: list[list[CanonicalSnapshotRecord]] = []
+            cur_group: list[CanonicalSnapshotRecord] = []
+            anchor_len = 0.0
+            for m in ordered_members:
+                m_len = sorted(m.shape.extents)[2] if (m.shape and m.shape.is_valid) else 0.0
+                if not cur_group:
+                    cur_group = [m]
+                    anchor_len = m_len
+                elif m_len <= 2.2 * max(anchor_len, 0.02):
+                    cur_group.append(m)
+                else:
+                    sub_groups.append(cur_group)
+                    cur_group = [m]
+                    anchor_len = m_len
+            if cur_group:
+                sub_groups.append(cur_group)
+        else:
+            sub_groups = [sorted(raw_members, key=lambda r: r.rhino_object_guid)]
+
+        for members in sub_groups:
+            members = sorted(members, key=lambda r: r.rhino_object_guid)
+            rep = members[0]
+            raw_id = "|".join([str(key), rep.rhino_object_guid])
+            cid = "cls_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:10]
+            neigh = tuple(
+                sorted(
+                    {
+                        str(n.get("neighbor_role") or "")
+                        for m in members
+                        for n in live.scene_neighbors.get(m.rhino_object_guid, ())
+                        if n.get("neighbor_role")
+                    }
+                )[:4]
+            )
+            clusters.append(
+                IntakeCluster(
+                    cluster_id=cid,
+                    representative=rep,
+                    member_records=tuple(members),
+                    neighbor_roles=neigh,
+                    z_band_datum=str(key[5]) if key[5] is not None else None,
+                )
+            )
 
     clusters.sort(key=lambda c: (-len(c.member_records), c.cluster_id))
     deferred = max(0, len(clusters) - max(1, max_clusters))
@@ -188,11 +251,41 @@ def _build_intake_state_and_questions(
         else None
     )
 
+    orient_cls = _orientation_class(sh)
+    slenderness_ratio: float | None = None
+    extent_ratios: list[float] | None = None
+    fill_ratio: float | None = None
+    if sh and sh.is_valid:
+        d_min, d_mid, d_max = sorted(sh.extents)
+        slenderness_ratio = round(d_max / max(d_mid, 0.02), 3)
+        extent_ratios = [round(d_mid / max(d_min, 0.005), 3), round(d_max / max(d_mid, 0.005), 3)]
+        dx, dy, dz = sh.extents
+        bbox_vol = dx * dy * dz
+        if sh.volume is not None and bbox_vol > 1e-9:
+            fill_ratio = round(float(sh.volume) / bbox_vol, 4)
+
+    valid_lengths = [
+        max(m.shape.extents)
+        for m in cluster.member_records
+        if m.shape is not None and m.shape.is_valid
+    ]
+    member_length_range_m = (
+        [round(min(valid_lengths), 4), round(max(valid_lengths), 4)]
+        if valid_lengths
+        else None
+    )
+
     state_obj: dict[str, Any] = {
         "cluster_id": cluster.cluster_id,
         "member_count": len(cluster.member_records),
         "layer_path": rep.layer_path,
         "geometry_type": rep.geometry_type,
+        "block_name": rep.block_name or None,
+        "orientation_class": orient_cls,
+        "member_length_range_m": member_length_range_m,
+        "slenderness_ratio": slenderness_ratio,
+        "extent_ratios": extent_ratios,
+        "fill_ratio": fill_ratio,
         "dims_m": ext,
         "centroid_m": cen,
         "bbox_min_m": [round(x, 4) for x in sh.bbox_min] if (sh and sh.is_valid) else None,
@@ -353,11 +446,17 @@ async def run_classify_and_tag(
     )
 
     warnings = [*live.warnings, *taxonomy.warnings]
+    if skipped_locked:
+        warnings.append(
+            f"Skipped {len(skipped_locked)} locked object(s); unlock them or their layer in Rhino to include them."
+        )
     if not clusters:
         return {
             "success": True,
             "data": {
                 "dry_run": dry_run,
+                "message": "No untagged unlocked objects matched the selection.",
+                "nextAction": "Check locked layers or widen your selection if you expected objects here.",
                 "document_serial_number": live.document_serial_number,
                 "host_generation_id": live.host_generation_id,
                 "units": live.units,
@@ -423,6 +522,7 @@ async def run_classify_and_tag(
                     "geometry_type": cluster.representative.geometry_type,
                     "proposed_tags": {},
                     "reason": "decision_provider_unconfigured",
+                    "message": "No decision model is configured, so this group was routed for manual review.",
                 }
             )
             proposed_tags_by_cluster[cluster.cluster_id] = {}
@@ -540,7 +640,7 @@ async def run_classify_and_tag(
         if remaining_confirmation and not apply_auto_only:
             raise LiveBridgeError(
                 "unresolved_confirmations_required",
-                f"{len(remaining_confirmation)} cluster(s) await confirmation; pass confirmations or apply_auto_only=True.",
+                f"{len(remaining_confirmation)} group(s) still await confirmation before applying tags; submit confirmations or enable auto-only apply.",
                 details={"remaining_cluster_ids": [c["cluster_id"] for c in remaining_confirmation]},
             )
         mutations: list[TagMutationItem] = []
@@ -563,6 +663,11 @@ async def run_classify_and_tag(
             host_generation_id=live.host_generation_id,
             undo_description="Rook Classify And Tag Intake",
         )
+        newly_skipped_locked = set(batch_result.get("skipped_locked_ids") or ()) - set(skipped_locked)
+        if newly_skipped_locked:
+            warnings.append(
+                f"Skipped {len(newly_skipped_locked)} additional locked object(s) during tag write; unlock them or their layer in Rhino to apply changes."
+            )
         batch_result["skipped_locked_ids"] = sorted(
             set(skipped_locked) | set(batch_result.get("skipped_locked_ids") or ())
         )
@@ -602,6 +707,7 @@ async def run_classify_and_tag(
                         derived_from=rec.derived_from,
                         bake_object_guid=rec.bake_object_guid,
                         user_strings=new_us,
+                        block_name=rec.block_name,
                     )
                 )
             save_local_snapshot(
@@ -626,10 +732,27 @@ async def run_classify_and_tag(
             "note": "Read-only GH2 Pear.MetaData wrapper recipe; apply explicitly via gh2_create_script/gh2_edit if Rhino 9 parametric ownership is desired.",
         }
 
+    obj_total = sum(len(c.member_records) for c in clusters)
+    if dry_run:
+        intake_message = (
+            f"Preview grouped {obj_total} object(s) into {len(clusters)} cluster(s): "
+            f"{len(auto_tagged)} ready automatically and {len(remaining_confirmation)} needing confirmation."
+        )
+        intake_next_action = (
+            "Review the groups needing confirmation, then apply your choices with dry run turned off."
+            if remaining_confirmation
+            else "Run classification again with dry run turned off to write tags to Rhino objects."
+        )
+    else:
+        intake_message = f"Applied classification tags to {batch_result['committed_count']} object(s) across {len(clusters)} cluster(s)."
+        intake_next_action = "Proceed to pre-publish reconciliation or Grasshopper handoff."
+
     return {
         "success": True,
         "data": {
             "dry_run": dry_run,
+            "message": intake_message,
+            "nextAction": intake_next_action,
             "document_serial_number": live.document_serial_number,
             "host_generation_id": live.host_generation_id,
             "units": live.units,

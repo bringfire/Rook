@@ -160,22 +160,6 @@ void HandleGetSelection(const httplib::Request& req, httplib::Response& res)
         {
             if (!obj->IsSelected()) continue;
             auto snap = CaptureObjectSnapshot(obj, pDoc);
-
-            // Block instance enrichment (selection only — not in GET /objects)
-            if (obj->ObjectType() == ON::instance_reference)
-            {
-                const CRhinoInstanceObject* pInst = CRhinoInstanceObject::Cast(obj);
-                if (pInst)
-                {
-                    const CRhinoInstanceDefinition* pDef = pInst->InstanceDefinition();
-                    if (pDef)
-                    {
-                        snap.blockName = WideToUtf8(pDef->Name());
-                        snap.blockDefinitionId = UuidToString(pDef->Id());
-                    }
-                }
-            }
-
             selected.push_back(std::move(snap));
         }
 

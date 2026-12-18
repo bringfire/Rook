@@ -123,6 +123,7 @@ class CanonicalSnapshotRecord:
     geometry_hash: str | None = None
     bake_object_guid: str | None = None
     user_strings: Mapping[str, str] = field(default_factory=dict)
+    block_name: str = ""
 
     @property
     def semantic_class_key(self) -> tuple[str, str, str]:

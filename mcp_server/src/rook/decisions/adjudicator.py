@@ -7,6 +7,7 @@ from typing import Any, Mapping, Sequence
 
 from ..reconcile.constants import KEY_FIELD_NOTE, mint_canonical_uuid
 from ..reconcile.engine import _build_mutation_for_outcome
+from ..reconcile.lineage_pass import claimed_before_ids
 from ..reconcile.models import (
     CanonicalSnapshotRecord,
     LineageFrame,
@@ -299,11 +300,10 @@ def adjudicate_unresolved_clusters(
     epoch_str = str(epoch)
     before_by_cid = {r.canonical_id: r for r in before_snapshot}
     after_by_uuid = {(r.rhino_object_guid or r.canonical_id): r for r in after_snapshot}
-    consumed_before_cids: set[str] = {
-        m.before_canonical_id for m in out_report.matched if m.before_canonical_id
-    } | {
-        c.before_canonical_id for c in out_report.copy_minted if c.before_canonical_id
-    }
+    consumed_before_cids: set[str] = (
+        claimed_before_ids(out_report.matched)
+        | claimed_before_ids(out_report.copy_minted)
+    )
 
     context_shapes: list[ShapeMetrics] = [
         r.shape for r in (context_records or after_snapshot) if r.shape is not None and r.shape.is_valid

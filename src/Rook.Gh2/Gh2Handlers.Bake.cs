@@ -403,10 +403,10 @@ namespace Rook.Gh2
                     if (!solveIfExpired)
                     {
                         ReleaseIntentIfUncommitted();
-                        const string staleMsg = "Targeted output parameter(s) are expired/unsolved and solve_if_expired=false.";
+                        const string staleMsg = "One or more targeted Grasshopper 2 outputs are expired or unsolved, so baking was skipped.";
                         CompleteOnce("failed", false, "stale", staleMsg);
                         return Gh2Responses.Error(409, "bake_outputs_stale_or_faulted", staleMsg,
-                            "Set solve_if_expired=true or solve the document first.", operationId: opRecord!.OperationId);
+                            "Solve the Grasshopper 2 document first, or retry baking with automatic solve enabled.", operationId: opRecord!.OperationId);
                     }
 
                     var settlement = _runtime.ExecuteSolveAndWait(

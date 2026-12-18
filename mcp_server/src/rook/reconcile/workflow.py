@@ -23,6 +23,7 @@ from .constants import (
 )
 from .engine import _build_mutation_for_outcome, reconcile_changes
 from .intake import _resolve_snapshot_path
+from .lineage_pass import claimed_before_ids
 from .live_bridge import (
     CallRhinoAsync,
     LiveBridgeError,
@@ -53,7 +54,7 @@ async def _resolve_parquet_baseline_args(
             return dict(read_json_file(manifest_path, contained)), contained
         raise LiveBridgeError(
             "incomplete_bundle",
-            f"Speckle bundle directory has no manifest.json: {contained}",
+            "The selected Speckle cache bundle is incomplete because its manifest file is missing. Re-download the Speckle model version first.",
         )
 
     project_id = str(arguments.get("project_id") or "").strip()
@@ -142,6 +143,7 @@ def _apply_committed_mutations_to_records(
                 geometry_hash=rec.geometry_hash,
                 bake_object_guid=rec.bake_object_guid,
                 user_strings=us,
+                block_name=rec.block_name,
             )
         )
     return updated
@@ -219,8 +221,13 @@ async def run_reconcile_changes(
                     "needs_confirmation_count": 0,
                     "ready_for_publish": False,
                     "message": (
-                        "No cached Speckle Parquet bundle or .rook/last_reconcile_snapshot.json baseline found. "
-                        "Pass initialize_baseline=true with dry_run=false to assign initial canonical UUIDs and create a baseline."
+                        "No Speckle cache or local baseline exists for this Rhino model yet. "
+                        "Nothing was written because dry run preview mode is on."
+                        if dry_run
+                        else "No Speckle cache or local baseline exists for this Rhino model yet."
+                    ),
+                    "nextAction": (
+                        "Initialize a new local baseline (with dry run turned off) to assign tracking IDs to the current objects."
                     ),
                     "warnings": warnings,
                 },
@@ -247,7 +254,7 @@ async def run_reconcile_changes(
             )
         if skipped_on_init_count:
             warnings.append(
-                f"Skipped {skipped_on_init_count} locked object(s) during baseline initialization (skip_locked_on_init=true)."
+                f"Skipped {skipped_on_init_count} locked object(s) during baseline initialization."
             )
         existing_us = {r.rhino_object_guid: r.user_strings for r in live.records}
         batch_res = await apply_tag_mutations_async(
@@ -360,8 +367,10 @@ async def run_reconcile_changes(
     # Validate & apply explicit 1-click confirmations
     raw_confs = arguments.get("confirmations") or []
     prop_by_uid = {p.after_uuid: p for p in adj.confirmations}
-    already_claimed_before = {m.before_canonical_id for m in report.matched if m.before_canonical_id}
-    already_claimed_before.update(m.before_canonical_id for m in report.copy_minted if m.before_canonical_id)
+    already_claimed_before = (
+        claimed_before_ids(report.matched)
+        | claimed_before_ids(report.copy_minted)
+    )
     new_claimed_before: set[str] = set()
     resolved_confirmations: list[dict[str, Any]] = []
     human_outcomes: list[MatchOutcome] = []
@@ -561,7 +570,7 @@ async def run_reconcile_changes(
         if remaining_proposals and not apply_auto_only:
             raise LiveBridgeError(
                 "unresolved_confirmations_required",
-                f"{len(remaining_proposals)} item(s) still require 1-click confirmation; provide confirmations or pass apply_auto_only=True.",
+                f"{len(remaining_proposals)} item(s) still require confirmation before committing changes; confirm or skip them, or enable auto-only apply.",
                 details={"remaining_proposal_ids": [p["proposal_id"] for p in needs_confirmation_receipt]},
             )
         existing_us = {r.rhino_object_guid: r.user_strings for r in live.records}
@@ -610,10 +619,25 @@ async def run_reconcile_changes(
     canonical_bindings = {r.rhino_object_guid: r.canonical_id for r in updated_records}
     ready_for_publish = len(remaining_proposals) == 0 and len(skipped_locked) == 0
 
+    if ready_for_publish and dry_run:
+        receipt_message = (
+            f"Preview complete: {len(report.matched)} matched, {len(report.new_minted)} new, "
+            f"{len(report.removed_canonical_ids)} removed. Ready to apply."
+        )
+        receipt_next_action = "Run reconciliation again with dry run turned off to save tracking IDs and update the baseline."
+    elif ready_for_publish:
+        receipt_message = f"Reconciliation applied to {committed_count} object(s) and saved to epoch {next_epoch}."
+        receipt_next_action = "Proceed with publishing or Grasshopper handoff."
+    else:
+        receipt_message = f"{len(remaining_proposals)} item(s) need confirmation before finalizing the baseline."
+        receipt_next_action = "Review the items needing confirmation and submit your choices."
+
     return {
         "success": True,
         "data": {
             "status": "reconciled" if ready_for_publish else "needs_confirmation",
+            "message": receipt_message,
+            "nextAction": receipt_next_action,
             "dry_run": dry_run,
             "baseline_source": baseline_source,
             "epoch": next_epoch,

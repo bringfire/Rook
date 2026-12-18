@@ -1527,16 +1527,38 @@ void HandleBlockExplode(const httplib::Request& req, httplib::Response& res)
         for (int i = 0; i < pDef->ObjectCount(); ++i)
         {
             const CRhinoObject* defObj = pDef->Object(i);
-            if (!defObj || !defObj->Geometry()) continue;
-
-            ON_Geometry* dupGeom = defObj->Geometry()->Duplicate();
-            if (!dupGeom) continue;
-
-            dupGeom->Transform(instXform);
+            if (!defObj) continue;
 
             ON_3dmObjectAttributes attrs = defObj->Attributes();
-            const CRhinoObject* newObj = AddGeometryToDoc(pDoc, dupGeom, &attrs);
-            delete dupGeom;
+            attrs.m_uuid = ON_nil_uuid;
+            if (attrs.Mode() == ON::idef_object)
+                attrs.SetMode(ON::normal_object);
+
+            const CRhinoObject* newObj = nullptr;
+            if (const CRhinoInstanceObject* childInst = CRhinoInstanceObject::Cast(defObj))
+            {
+                const CRhinoInstanceDefinition* childDef = childInst->InstanceDefinition();
+                if (!childDef) continue;
+                ON_Xform nestedXform = instXform * childInst->InstanceXform();
+                newObj = pDoc->m_instance_definition_table.CreateInstanceObject(
+                    childDef->Index(),
+                    nestedXform,
+                    &attrs,
+                    nullptr,
+                    false,
+                    false,
+                    true);
+            }
+            else
+            {
+                if (!defObj->Geometry()) continue;
+                ON_Geometry* dupGeom = defObj->Geometry()->Duplicate();
+                if (!dupGeom) continue;
+
+                dupGeom->Transform(instXform);
+                newObj = AddGeometryToDoc(pDoc, dupGeom, &attrs);
+                delete dupGeom;
+            }
 
             if (newObj)
                 createdIds.push_back(UuidToString(newObj->Attributes().m_uuid));
