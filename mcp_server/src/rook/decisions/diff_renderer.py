@@ -242,10 +242,14 @@ def render_three_view_diff_png(
             if ctx in focus:
                 continue
             cx0, cy0, cx1, cy1 = _proj(ctx)
-            if cx1 < px0 or cx0 > px1 or cy1 < py0 or cy0 > py1:
+            rx0 = max(px0 + 2, cx0)
+            ry0 = max(py0 + 2, cy0)
+            rx1 = min(px1 - 2, cx1)
+            ry1 = min(py1 - 2, cy1)
+            if rx1 < rx0 or ry1 < ry0:
                 continue
             draw.rectangle(
-                [max(px0 + 2, cx0), max(py0 + 2, cy0), min(px1 - 2, cx1), min(py1 - 2, cy1)],
+                [rx0, ry0, rx1, ry1],
                 outline=_CONTEXT_COLOR,
                 width=1,
             )
