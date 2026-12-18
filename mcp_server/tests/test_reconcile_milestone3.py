@@ -343,8 +343,14 @@ def test_intake_clustering_calibrated_auto_and_uncalibrated_batch_gate(tmp_path:
             vals = {"subsystem": "EnvelopeCladding", "role": "SolarLouverOrFin", "material_intent": "Glulam_Timber", "category": "CurtainPanels"}
         else:
             vals = {"subsystem": "PrimaryStructure", "role": "VaultRib", "material_intent": "Glulam_Timber", "category": "StructuralFraming"}
+        answers = {}
+        for q in qs:
+            if q.question_type == "noul":
+                answers[q.id] = DecisionAnswer(q.id, "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="typesafe_jev")
+            else:
+                answers[q.id] = DecisionAnswer(q.id, "choice", vals[q.id], 0.96, 0.90, calibrated=True, provider_id="typesafe_jev")
         return DecisionBatchResult(
-            answers={q.id: DecisionAnswer(q.id, "choice", vals[q.id], 0.96, 0.90, calibrated=True, provider_id="typesafe_jev") for q in qs},
+            answers=answers,
             provider_id="typesafe_jev",
             model_id="jev-latest",
             calibrated=True,
@@ -366,8 +372,14 @@ def test_intake_clustering_calibrated_auto_and_uncalibrated_batch_gate(tmp_path:
 
     # 2. Uncalibrated fallback -> routes ALL clusters to needs_confirmation, refuses unconfirmed dry_run=False
     def fb_ans(_st, qs, _idx):
+        answers = {}
+        for q in qs:
+            if q.question_type == "noul":
+                answers[q.id] = DecisionAnswer(q.id, "noul", True, 0.99, 0.98, distribution={"true": 0.99, "false": 0.01}, calibrated=False, provider_id="structured_fallback")
+            else:
+                answers[q.id] = DecisionAnswer(q.id, "choice", "VaultRib" if q.id == "role" else q.options[0], 0.99, None, calibrated=False, provider_id="structured_fallback")
         return DecisionBatchResult(
-            answers={q.id: DecisionAnswer(q.id, "choice", "VaultRib" if q.id == "role" else q.options[0], 0.99, None, calibrated=False, provider_id="structured_fallback") for q in qs},
+            answers=answers,
             provider_id="structured_fallback",
             model_id="gemini/gemini-3.5-flash-lite",
             calibrated=False,
@@ -826,8 +838,14 @@ def test_astra_round1_p0_p2_fixes_regressions(tmp_path: Path) -> None:
         return await call_fn(endpoint, method=method, data=data)
 
     def cal_all(_st, qs, _idx):
+        answers = {}
+        for q in qs:
+            if q.question_type == "noul":
+                answers[q.id] = DecisionAnswer(q.id, "noul", True, 0.98, 0.96, distribution={"true": 0.98, "false": 0.02}, calibrated=True, provider_id="typesafe_jev")
+            else:
+                answers[q.id] = DecisionAnswer(q.id, "choice", "Beam" if q.id == "role" else q.options[0], 0.98, 0.95, calibrated=True, provider_id="typesafe_jev")
         return DecisionBatchResult(
-            answers={q.id: DecisionAnswer(q.id, "choice", "Beam" if q.id == "role" else q.options[0], 0.98, 0.95, calibrated=True, provider_id="typesafe_jev") for q in qs},
+            answers=answers,
             provider_id="typesafe_jev",
             model_id="jev-latest",
             calibrated=True,

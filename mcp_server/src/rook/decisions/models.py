@@ -46,6 +46,11 @@ TaggingDisposition: TypeAlias = Literal[
     "needs_confirmation",
     "unclassified",
 ]
+NoulGateDisposition: TypeAlias = Literal[
+    "confident_yes",
+    "borderline",
+    "confident_no",
+]
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,9 +17,17 @@ from rook.decisions import (
     DecisionAnswer,
     DecisionProvider,
     DecisionState,
+    MicroDecisionGraphRunner,
+    MicroDecisionItemContext,
+    MicroDecisionStage,
+    NoulQuestion,
+    ProviderCalibrationProfile,
+    compute_shannon_entropy,
     create_decision_provider,
+    evaluate_noul_gate,
     evaluate_tagging_policy,
     get_calibration_profile,
+    render_plan_zone_highlight_png,
     render_three_view_diff_png,
 )
 from rook.speckle.paths import SpecklePathError, assert_contained_path
@@ -737,14 +745,112 @@ def cluster_intake_objects(
     return clusters[: max(1, max_clusters)], sorted(skipped_locked), deferred
 
 
-def _build_intake_state_and_questions(
+def _compute_array_yaw_span_deg(members: Sequence[CanonicalSnapshotRecord]) -> float | None:
+    """Compute minimal angular spread (in degrees, mod 180) across member OBB yaw axes."""
+    yaws = sorted(
+        float(m.obb_yaw_deg) % 180.0
+        for m in members
+        if m.obb_yaw_deg is not None and math.isfinite(float(m.obb_yaw_deg))
+    )
+    if len(yaws) < 2:
+        return None
+    max_gap = max((yaws[i + 1] - yaws[i] for i in range(len(yaws) - 1)), default=0.0)
+    wrap_gap = (yaws[0] + 180.0) - yaws[-1]
+    max_gap = max(max_gap, wrap_gap)
+    return round(max(0.0, 180.0 - max_gap), 1)
+
+
+_COINCIDENT_TOL_M = 0.005
+_COINCIDENT_CELL_M = 0.02
+
+
+def _build_unlocked_spatial_index(
+    live: LiveSceneSnapshot,
+    *,
+    cell_m: float = _COINCIDENT_CELL_M,
+) -> dict[tuple[str, int, int, int], list[CanonicalSnapshotRecord]]:
+    """Build O(N) spatial hash over unlocked live records with valid ShapeMetrics."""
+    inv = 1.0 / max(cell_m, 1e-4)
+    grid: dict[tuple[str, int, int, int], list[CanonicalSnapshotRecord]] = {}
+    for rec in live.records:
+        if rec.rhino_object_guid in live.locked_object_ids:
+            continue
+        sh = rec.shape
+        if sh is None or not sh.is_valid:
+            continue
+        cx, cy, cz = sh.centroid
+        key = (
+            rec.geometry_type,
+            int(math.floor(cx * inv)),
+            int(math.floor(cy * inv)),
+            int(math.floor(cz * inv)),
+        )
+        grid.setdefault(key, []).append(rec)
+    return grid
+
+
+def _compute_coincident_duplicate_stats(
     cluster: IntakeCluster,
     live: LiveSceneSnapshot,
-    taxonomy: ProjectTaxonomy,
     *,
-    render_images: bool,
+    tol_m: float = _COINCIDENT_TOL_M,
+    cell_m: float = _COINCIDENT_CELL_M,
+    spatial_index: Mapping[tuple[str, int, int, int], Sequence[CanonicalSnapshotRecord]] | None = None,
+) -> tuple[int, float]:
+    """Detect CAD coincident duplicate geometry (centroid & bbox delta <= tol_m) in O(N)."""
+    grid = spatial_index if spatial_index is not None else _build_unlocked_spatial_index(live, cell_m=cell_m)
+    inv = 1.0 / max(cell_m, 1e-4)
+    dup_count = 0
+    for mem in cluster.member_records:
+        if mem.rhino_object_guid in live.locked_object_ids:
+            continue
+        msh = mem.shape
+        if msh is None or not msh.is_valid:
+            continue
+        mx, my, mz = msh.centroid
+        gx = int(math.floor(mx * inv))
+        gy = int(math.floor(my * inv))
+        gz = int(math.floor(mz * inv))
+        found_dup = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    bucket = grid.get((mem.geometry_type, gx + dx, gy + dy, gz + dz))
+                    if not bucket:
+                        continue
+                    for cand in bucket:
+                        if cand.rhino_object_guid == mem.rhino_object_guid:
+                            continue
+                        csh = cand.shape
+                        if csh is None or not csh.is_valid:
+                            continue
+                        cx, cy, cz = csh.centroid
+                        if math.sqrt((mx - cx) ** 2 + (my - cy) ** 2 + (mz - cz) ** 2) > tol_m:
+                            continue
+                        max_min_d = max(abs(a - b) for a, b in zip(msh.bbox_min, csh.bbox_min))
+                        max_max_d = max(abs(a - b) for a, b in zip(msh.bbox_max, csh.bbox_max))
+                        if max_min_d <= tol_m and max_max_d <= tol_m:
+                            found_dup = True
+                            break
+                    if found_dup:
+                        break
+                if found_dup:
+                    break
+            if found_dup:
+                break
+        if found_dup:
+            dup_count += 1
+    ratio = round(dup_count / max(1, len(cluster.member_records)), 4)
+    return dup_count, ratio
+
+
+def _build_cluster_base_state(
+    cluster: IntakeCluster,
+    live: LiveSceneSnapshot,
+    *,
     geo_features: Mapping[str, Any] | None = None,
-) -> tuple[DecisionState, tuple[ChoiceQuestion, ...]]:
+    duplicate_stats: tuple[int, float] | None = None,
+) -> dict[str, Any]:
     rep = cluster.representative
     sh = rep.shape
     eff_dims = _effective_dims_m(rep)
@@ -756,29 +862,6 @@ def _build_intake_state_and_questions(
         else {}
     )
     node_meta = live.scene_node_meta.get(rep.rhino_object_guid, {})
-
-    context_shapes = [
-        r.shape
-        for r in live.records[:80]
-        if r.shape is not None and r.shape.is_valid and r.rhino_object_guid != rep.rhino_object_guid
-    ]
-    cand_shapes = [
-        (f"M{idx + 2}", m.shape)
-        for idx, m in enumerate(cluster.member_records[1:5])
-        if m.shape is not None and m.shape.is_valid
-    ]
-    img = (
-        render_three_view_diff_png(
-            title=f"Intake {cluster.cluster_id} ({len(cluster.member_records)}x {rep.geometry_type})",
-            target_shape=sh,
-            candidate_shapes=cand_shapes,
-            context_shapes=context_shapes,
-            revit_datums=live.revit_datums or None,
-            target_label="T1",
-        )
-        if render_images
-        else None
-    )
 
     orient_cls = _orientation_class_v2(rep)
     slenderness_ratio: float | None = None
@@ -825,6 +908,33 @@ def _build_intake_state_and_questions(
         if valid_lengths
         else None
     )
+    dup_count, dup_ratio = (
+        duplicate_stats
+        if duplicate_stats is not None
+        else _compute_coincident_duplicate_stats(cluster, live)
+    )
+    is_open_planar_shell = bool(
+        rep.is_solid is False and rep.curved_face_ratio is not None and rep.curved_face_ratio == 0.0
+    )
+    is_non_3d_curve = rep.geometry_type in ("Curve", "Point", "PointSet")
+    is_periodic_array = bool(cluster.array_pattern)
+    is_uncapped_3d_shell = bool(
+        rep.is_solid is False
+        and rep.is_closed is False
+        and rep.curved_face_ratio is not None
+        and rep.curved_face_ratio == 0.0
+        and eff_dims is not None
+        and eff_dims[0] >= 0.05
+    )
+    is_isolated_flat_sheet = bool(
+        rep.is_solid is False
+        and rep.is_closed is False
+        and eff_dims is not None
+        and eff_dims[0] <= 0.01
+        and not cluster.array_pattern
+        and not cluster.neighbor_roles
+        and (cluster.exact_contact is None or cluster.exact_contact.get("status") == "isolated")
+    )
 
     state_obj: dict[str, Any] = {
         "cluster_id": cluster.cluster_id,
@@ -836,9 +946,17 @@ def _build_intake_state_and_questions(
         "obb_pitch_deg": round(rep.obb_pitch_deg, 2) if rep.obb_pitch_deg is not None else None,
         "obb_normal_pitch_deg": round(rep.obb_normal_pitch_deg, 2) if rep.obb_normal_pitch_deg is not None else None,
         "obb_yaw_deg": round(rep.obb_yaw_deg, 1) if rep.obb_yaw_deg is not None else None,
+        "array_yaw_span_deg": _compute_array_yaw_span_deg(cluster.member_records),
         "is_solid": rep.is_solid,
         "is_closed": rep.is_closed,
         "curved_face_ratio": round(rep.curved_face_ratio, 4) if rep.curved_face_ratio is not None else None,
+        "is_open_planar_shell": is_open_planar_shell,
+        "is_non_3d_curve": is_non_3d_curve,
+        "is_periodic_array": is_periodic_array,
+        "is_uncapped_3d_shell": is_uncapped_3d_shell,
+        "is_isolated_flat_sheet": is_isolated_flat_sheet,
+        "coincident_duplicate_count": dup_count,
+        "coincident_duplicate_ratio": dup_ratio,
         "member_length_range_m": member_length_range_m,
         "slenderness_ratio": slenderness_ratio,
         "extent_ratios": extent_ratios,
@@ -863,9 +981,54 @@ def _build_intake_state_and_questions(
         "z_band": cluster.z_band_datum,
         "revit_datum_offsets_m": z_offsets,
     }
-    if len(json.dumps(state_obj, separators=(",", ":")).encode("utf-8")) > 60_000 and len(z_offsets) > 8:
-        nearest_z = dict(sorted(z_offsets.items(), key=lambda kv: abs(kv[1]))[:8])
-        state_obj["revit_datum_offsets_m"] = nearest_z
+    return state_obj
+
+
+def _trim_large_datums(state_obj: dict[str, Any]) -> dict[str, Any]:
+    z_offsets = state_obj.get("revit_datum_offsets_m")
+    if isinstance(z_offsets, Mapping) and len(z_offsets) > 8:
+        if len(json.dumps(state_obj, separators=(",", ":")).encode("utf-8")) > 60_000:
+            state_obj["revit_datum_offsets_m"] = dict(
+                sorted(z_offsets.items(), key=lambda kv: abs(float(kv[1])))[:8]
+            )
+    return state_obj
+
+
+def _render_cluster_three_view(cluster: IntakeCluster, live: LiveSceneSnapshot):
+    rep = cluster.representative
+    context_shapes = [
+        r.shape
+        for r in live.records[:80]
+        if r.shape is not None and r.shape.is_valid and r.rhino_object_guid != rep.rhino_object_guid
+    ]
+    cand_shapes = [
+        (f"M{idx + 2}", m.shape)
+        for idx, m in enumerate(cluster.member_records[1:5])
+        if m.shape is not None and m.shape.is_valid
+    ]
+    return render_three_view_diff_png(
+        title=f"Intake {cluster.cluster_id} ({len(cluster.member_records)}x {rep.geometry_type})",
+        target_shape=rep.shape,
+        candidate_shapes=cand_shapes,
+        context_shapes=context_shapes,
+        revit_datums=live.revit_datums or None,
+        target_label="T1",
+    )
+
+
+def _build_intake_state_and_questions(
+    cluster: IntakeCluster,
+    live: LiveSceneSnapshot,
+    taxonomy: ProjectTaxonomy,
+    *,
+    render_images: bool,
+    geo_features: Mapping[str, Any] | None = None,
+) -> tuple[DecisionState, tuple[ChoiceQuestion, ...]]:
+    """Backward-compatible single-state/4-question builder used by legacy unit tests."""
+    state_obj = _trim_large_datums(
+        _build_cluster_base_state(cluster, live, geo_features=geo_features)
+    )
+    img = _render_cluster_three_view(cluster, live) if render_images else None
     questions = (
         ChoiceQuestion(
             id="subsystem",
@@ -915,6 +1078,346 @@ def _build_intake_state_and_questions(
         ),
     )
     return DecisionState(state=state_obj, images=(img,) if img else (), state_id=cluster.cluster_id), questions
+
+
+_STAGE1_KEYS = (
+    "cluster_id",
+    "member_count",
+    "layer_path",
+    "geometry_type",
+    "block_name",
+    "is_solid",
+    "is_closed",
+    "curved_face_ratio",
+    "is_open_planar_shell",
+    "is_non_3d_curve",
+    "is_periodic_array",
+    "is_uncapped_3d_shell",
+    "is_isolated_flat_sheet",
+    "array_pattern",
+    "neighbor_roles",
+    "fill_ratio",
+    "coincident_duplicate_count",
+    "coincident_duplicate_ratio",
+    "dims_m",
+    "exact_contact",
+)
+
+_STAGE2_ROLE_KEYS = (
+    "cluster_id",
+    "member_count",
+    "layer_path",
+    "geometry_type",
+    "block_name",
+    "orientation_class",
+    "obb_pitch_deg",
+    "obb_normal_pitch_deg",
+    "obb_yaw_deg",
+    "array_yaw_span_deg",
+    "is_solid",
+    "is_closed",
+    "curved_face_ratio",
+    "member_length_range_m",
+    "slenderness_ratio",
+    "extent_ratios",
+    "fill_ratio",
+    "dims_m",
+    "obb_volume_m3",
+    "true_volume_m3",
+    "true_area_m2",
+    "scene_shape_class",
+    "is_vertical",
+    "is_horizontal",
+    "exact_contact",
+    "array_pattern",
+    "neighbor_roles",
+    "z_band",
+)
+
+_STAGE3_SUBSYSTEM_KEYS = (
+    "cluster_id",
+    "member_count",
+    "layer_path",
+    "geometry_type",
+    "orientation_class",
+    "obb_pitch_deg",
+    "obb_yaw_deg",
+    "array_yaw_span_deg",
+    "curved_face_ratio",
+    "dims_m",
+    "centroid_m",
+    "bbox_min_m",
+    "bbox_max_m",
+    "z_band",
+    "revit_datum_offsets_m",
+    "exact_contact",
+    "array_pattern",
+    "neighbor_roles",
+)
+
+
+def _project_state(base: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:
+    return {k: base.get(k) for k in keys if k in base}
+
+
+def _build_scene_zone_summary(
+    target_ctx: MicroDecisionItemContext,
+    all_contexts: Sequence[MicroDecisionItemContext],
+    *,
+    max_items: int = 32,
+    max_bytes: int = 4000,
+) -> list[dict[str, Any]]:
+    """Build compact <4 KiB surviving-cluster spatial summary conditioned on Stage-2 roles."""
+    target_cluster: IntakeCluster = target_ctx.payload["cluster"]
+    t_sh = target_cluster.representative.shape
+    t_valid = t_sh is not None and t_sh.is_valid
+    tx, ty = (t_sh.centroid[0], t_sh.centroid[1]) if t_valid and t_sh is not None else (0.0, 0.0)
+
+    candidates: list[tuple[float, str, dict[str, Any]]] = []
+    for other in all_contexts:
+        if other.halted or other.item_id == target_ctx.item_id:
+            continue
+        o_cluster: IntakeCluster = other.payload["cluster"]
+        o_rep = o_cluster.representative
+        o_sh = o_rep.shape
+        if o_sh is not None and o_sh.is_valid:
+            ox, oy = o_sh.centroid[0], o_sh.centroid[1]
+            dist_xy = math.hypot(ox - tx, oy - ty) if t_valid else 0.0
+            xy = [round(ox, 1), round(oy, 1)]
+        else:
+            dist_xy = float("inf") if t_valid else 0.0
+            xy = None
+
+        role_rec = other.stage_answers.get("role")
+        role_ans = role_rec.answer if role_rec is not None else None
+        role_sel = str(role_ans.selected) if (role_ans and role_ans.selected is not None) else "UNCLASSIFIED"
+        role_p = round(float(role_ans.probability), 3) if role_ans else 0.0
+        entry = {
+            "id": o_cluster.cluster_id,
+            "n": len(o_cluster.member_records),
+            "role": role_sel,
+            "p": role_p,
+            "xy": xy,
+            "z": o_cluster.z_band_datum,
+            "yaw": round(o_rep.obb_yaw_deg, 1) if o_rep.obb_yaw_deg is not None else None,
+            "dist_xy_m": round(dist_xy, 2) if math.isfinite(dist_xy) else None,
+        }
+        candidates.append((dist_xy, o_cluster.cluster_id, entry))
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    trimmed = [entry for _, _, entry in candidates[: max(0, max_items)]]
+    while trimmed and len(json.dumps(trimmed, separators=(",", ":")).encode("utf-8")) > max_bytes:
+        trimmed.pop()
+    return trimmed
+
+
+def _build_intake_micro_stages(
+    live: LiveSceneSnapshot,
+    taxonomy: ProjectTaxonomy,
+    *,
+    include_images: bool,
+) -> tuple[MicroDecisionStage, ...]:
+    """Build the 3-stage (+ conditional Stage 4 fallback) composable intake Micro-Decision DAG."""
+
+    def _build_stage1(
+        ctx: MicroDecisionItemContext,
+        _all: Sequence[MicroDecisionItemContext],
+    ) -> tuple[DecisionState, NoulQuestion]:
+        base = ctx.payload["base_state"]
+        st = _project_state(base, _STAGE1_KEYS)
+        q = NoulQuestion(
+            id="is_architectural_element",
+            instructions=(
+                "Is this cluster valid architectural or structural building geometry? "
+                "Answer TRUE for closed solid framing/plates/columns/beams/braces/ribs, "
+                "curved 3D architectural panels or SubDs (curved_face_ratio > 0 with dims_m[0] > 0.01), "
+                "valid BIM blocks, or flat planar glazing/louver sheets in a periodic array (is_periodic_array=true) "
+                "or touching structural neighbor_roles. "
+                "Answer FALSE for CAD modeling defects or debris: 2D construction curves/points (is_non_3d_curve=true), "
+                "coincident duplicate geometry (coincident_duplicate_ratio > 0), "
+                "uncapped hollow planar 3D extrusions (is_uncapped_3d_shell=true, even if arrayed), "
+                "or isolated floating flat construction patches (is_isolated_flat_sheet=true)."
+            ),
+        )
+        return DecisionState(state=st, images=(), state_id=ctx.item_id), q
+
+    def _on_stage1(
+        ctx: MicroDecisionItemContext,
+        answers: Mapping[str, DecisionAnswer],
+        profile: ProviderCalibrationProfile,
+    ) -> None:
+        ans = answers.get("is_architectural_element")
+        if ans is None:
+            ctx.flags["stage1_gate"] = "borderline"
+            return
+        gate = evaluate_noul_gate(ans, profile)
+        ctx.flags["stage1_gate"] = gate
+        if gate == "confident_no":
+            ctx.halted = True
+            ctx.halt_stage_id = "is_architectural_element"
+            ctx.halt_reason = "stage1_non_architectural_short_circuit"
+
+    def _build_stage2(
+        ctx: MicroDecisionItemContext,
+        _all: Sequence[MicroDecisionItemContext],
+    ) -> tuple[DecisionState, ChoiceQuestion]:
+        cluster: IntakeCluster = ctx.payload["cluster"]
+        base = ctx.payload["base_state"]
+        st = _project_state(base, _STAGE2_ROLE_KEYS)
+        # Only attach axis-aligned 3-view PNG when native Tier-1 OBB is absent; axis-aligned AABBs
+        # visually contradict rotated/inclined OBB geometry and degrade confidence.
+        attach_three_view = include_images and cluster.representative.obb_extents is None
+        img = _render_cluster_three_view(cluster, live) if attach_three_view else None
+        q = ChoiceQuestion(
+            id="role",
+            instructions=(
+                "Assign the physical BIM element role matching dims_m (true OBB extents), "
+                "orientation_class + obb_pitch_deg (vertical/<=20 deg for columns & vertical louvers; "
+                "inclined 20..70 deg with square/slender section for sloped diagonal braces even in structural grids; "
+                "horizontal/>=70 deg for beams), cross-section proportions (square/compact vs thin blade vs thin plate), "
+                "is_solid/fill_ratio, curved_face_ratio/geometry_type (curved ribs, open NURBS panels, SubD soffits), "
+                "and periodic array geometry (vertical thin rectangular blades with array_pattern / array_yaw_span_deg > 0 / "
+                "varying member_length_range_m indicate vertical solar louvers or fins). "
+                "Scope of exact_contact: distinguish touching connections ('touch') from unattached 50mm decoys ('decoy') "
+                "ONLY for compact plates/brackets (dims_m[2] <= 1.0m); status=='isolated' on taller elements (>1.0m) "
+                "or periodic vertical arrays is normal and must NOT be classified as UnassignedBracket."
+            ),
+            options=taxonomy.role_options,
+            criteria=taxonomy.roles,
+            escape_options=("UNCLASSIFIED",),
+            require_escape=True,
+        )
+        return DecisionState(state=st, images=(img,) if img else (), state_id=ctx.item_id), q
+
+    def _build_stage3(
+        ctx: MicroDecisionItemContext,
+        all_contexts: Sequence[MicroDecisionItemContext],
+    ) -> tuple[DecisionState, ChoiceQuestion]:
+        cluster: IntakeCluster = ctx.payload["cluster"]
+        base = ctx.payload["base_state"]
+        st = _project_state(base, _STAGE3_SUBSYSTEM_KEYS)
+        role_rec = ctx.stage_answers.get("role")
+        role_ans = role_rec.answer if role_rec is not None else None
+        st["stage2_role"] = {
+            "selected": role_ans.selected if role_ans else None,
+            "probability": round(float(role_ans.probability), 4) if role_ans else 0.0,
+            "margin": (
+                round(float(role_ans.runner_up_margin), 4)
+                if (role_ans and role_ans.runner_up_margin is not None)
+                else None
+            ),
+        }
+        st["scene_clusters_summary"] = _build_scene_zone_summary(ctx, all_contexts)
+        st = _trim_large_datums(st)
+
+        img = None
+        if include_images:
+            target_shapes = [
+                m.shape for m in cluster.member_records if m.shape is not None and m.shape.is_valid
+            ]
+            other_summaries: list[tuple[str, Sequence[ShapeMetrics]]] = []
+            for other in all_contexts:
+                if other.halted or other.item_id == ctx.item_id:
+                    continue
+                oc: IntakeCluster = other.payload["cluster"]
+                or_rec = other.stage_answers.get("role")
+                or_ans = or_rec.answer if or_rec is not None else None
+                lbl = str(or_ans.selected) if (or_ans and or_ans.selected) else "UNK"
+                osh = [m.shape for m in oc.member_records if m.shape is not None and m.shape.is_valid]
+                if osh:
+                    other_summaries.append((lbl[:14], osh))
+            img = render_plan_zone_highlight_png(
+                title=f"Subsystem Plan {cluster.cluster_id} ({st['stage2_role'].get('selected') or 'UNK'})",
+                target_shapes=target_shapes,
+                cluster_summaries=other_summaries,
+                target_label="T1",
+            )
+
+        q = ChoiceQuestion(
+            id="subsystem",
+            instructions=(
+                "Assign the macro architectural subsystem matching the taxonomy criteria, conditioned on "
+                "stage2_role, obb_pitch_deg, obb_yaw_deg, array_yaw_span_deg, curved_face_ratio, array_pattern, z_band, "
+                "and surrounding scene_clusters_summary layout. Note: exact_contact ('touch' vs 'decoy') applies ONLY when "
+                "stage2_role is a connection or bracket role; primary framing (columns, beams, braces), canopy elements, "
+                "and louvers belong to their respective subsystem even when status is 'isolated' or when plates touch them."
+            ),
+            options=taxonomy.subsystem_options,
+            criteria=taxonomy.subsystems,
+            escape_options=("UNCLASSIFIED",),
+            require_escape=True,
+        )
+        return DecisionState(state=st, images=(img,) if img else (), state_id=ctx.item_id), q
+
+    def _build_stage4(
+        ctx: MicroDecisionItemContext,
+        _all: Sequence[MicroDecisionItemContext],
+    ) -> tuple[DecisionState, Sequence[ChoiceQuestion]] | None:
+        role_rec = ctx.stage_answers.get("role")
+        role_ans = role_rec.answer if role_rec is not None else None
+        selected_role = str(role_ans.selected) if (role_ans and role_ans.selected is not None) else ""
+        if not selected_role or selected_role == "UNCLASSIFIED":
+            return None
+
+        defaults = taxonomy.role_defaults.get(selected_role, {})
+        ctx.flags["role_defaults_used"] = dict(defaults)
+
+        missing_qs: list[ChoiceQuestion] = []
+        if not defaults.get("category"):
+            missing_qs.append(
+                ChoiceQuestion(
+                    id="category",
+                    instructions=(
+                        "Assign high-level BIM category for Speckle / Revit schedules conditioned on "
+                        "stage2_role and stage3_subsystem."
+                    ),
+                    options=taxonomy.category_options,
+                    criteria=taxonomy.categories,
+                    escape_options=("UNCLASSIFIED",),
+                    require_escape=True,
+                )
+            )
+        if not defaults.get("material_intent"):
+            missing_qs.append(
+                ChoiceQuestion(
+                    id="material_intent",
+                    instructions=(
+                        "Assign material_intent consistent with project conventions, stage2_role, and stage3_subsystem. "
+                        "Return UNCLASSIFIED when material intent cannot be inferred reliably."
+                    ),
+                    options=taxonomy.material_options,
+                    criteria=taxonomy.material_intents,
+                    escape_options=("UNCLASSIFIED",),
+                    require_escape=True,
+                )
+            )
+        if not missing_qs:
+            return None
+
+        base = ctx.payload["base_state"]
+        sub_rec = ctx.stage_answers.get("subsystem")
+        sub_ans = sub_rec.answer if sub_rec is not None else None
+        st = {
+            "cluster_id": base.get("cluster_id"),
+            "layer_path": base.get("layer_path"),
+            "geometry_type": base.get("geometry_type"),
+            "dims_m": base.get("dims_m"),
+            "curved_face_ratio": base.get("curved_face_ratio"),
+            "stage2_role": selected_role,
+            "stage3_subsystem": sub_ans.selected if sub_ans else None,
+        }
+        return DecisionState(state=st, images=(), state_id=ctx.item_id), tuple(missing_qs)
+
+    return (
+        MicroDecisionStage(
+            stage_id="is_architectural_element",
+            build_item=_build_stage1,
+            on_answer=_on_stage1,
+        ),
+        MicroDecisionStage(stage_id="role", build_item=_build_stage2),
+        MicroDecisionStage(stage_id="subsystem", build_item=_build_stage3),
+        MicroDecisionStage(stage_id="metadata_fallback", build_item=_build_stage4),
+    )
 
 
 def _resolve_snapshot_path(
@@ -1114,6 +1617,7 @@ async def run_classify_and_tag(
     cluster_by_id = {c.cluster_id: c for c in clusters}
     proposed_tags_by_cluster: dict[str, dict[str, str]] = {}
 
+    total_wall_ms = 0.0
     total_latency_ms = 0.0
     total_in_tok = 0
     total_out_tok = 0
@@ -1136,27 +1640,41 @@ async def run_classify_and_tag(
             max_objects=50,
         )
 
+    spatial_index = _build_unlocked_spatial_index(live)
+    graph_items: list[tuple[str, dict[str, Any]]] = []
+    for c in clusters:
+        dup_stats = _compute_coincident_duplicate_stats(c, live, spatial_index=spatial_index)
+        base_state = _build_cluster_base_state(
+            c,
+            live,
+            geo_features=geo_features_by_id.get(c.representative.rhino_object_guid),
+            duplicate_stats=dup_stats,
+        )
+        graph_items.append((c.cluster_id, {"cluster": c, "base_state": base_state}))
+
+    stage1_gate_counts: dict[str, int] = {"confident_yes": 0, "borderline": 0, "confident_no": 0}
+    decision_telemetry: dict[str, Any] = {
+        "total_wall_latency_ms": 0.0,
+        "total_api_latency_ms": 0.0,
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "degraded_calls": 0,
+        "stage1_gate_counts": stage1_gate_counts,
+        "stages": [],
+    }
+
+    run_result = None
     try:
-        batch_inputs = [
-            _build_intake_state_and_questions(
-                c,
-                live,
-                taxonomy,
-                render_images=use_imgs,
-                geo_features=geo_features_by_id.get(c.representative.rhino_object_guid),
-            )
-            for c in clusters
-        ]
         if eff_provider is not None:
-            results = eff_provider.evaluate_many(batch_inputs)
-        else:
-            results = []
+            stages = _build_intake_micro_stages(live, taxonomy, include_images=use_imgs)
+            runner = MicroDecisionGraphRunner()
+            run_result = runner.run(eff_provider, graph_items, stages)
     finally:
         if owns_provider and eff_provider is not None:
             eff_provider.close()
 
-    for idx, cluster in enumerate(clusters):
-        if not results:
+    if run_result is None:
+        for cluster in clusters:
             needs_confirmation.append(
                 {
                     "cluster_id": cluster.cluster_id,
@@ -1170,58 +1688,215 @@ async def run_classify_and_tag(
                 }
             )
             proposed_tags_by_cluster[cluster.cluster_id] = {}
-            continue
+    else:
+        total_wall_ms = float(run_result.total_wall_latency_ms)
+        total_latency_ms = float(run_result.total_api_latency_ms)
+        total_in_tok = int(run_result.total_input_tokens)
+        total_out_tok = int(run_result.total_output_tokens)
+        degraded_calls = int(run_result.degraded_calls)
+        warnings.extend(run_result.warnings)
 
-        b_res = results[idx]
-        total_latency_ms += float(b_res.api_latency_ms)
-        total_in_tok += int(b_res.input_tokens)
-        total_out_tok += int(b_res.output_tokens)
-        if b_res.degraded_from:
-            degraded_calls += 1
-        warnings.extend(b_res.warnings)
+        for ctx in run_result.contexts:
+            cluster = ctx.payload["cluster"]
+            cid = cluster.cluster_id
+            s1_rec = ctx.stage_answers.get("is_architectural_element")
+            s1_ans = s1_rec.answer if s1_rec is not None else None
+            stage1_gate = str(ctx.flags.get("stage1_gate") or "borderline")
+            stage1_gate_counts[stage1_gate] = stage1_gate_counts.get(stage1_gate, 0) + 1
 
-        axes = ("subsystem", "role", "material_intent", "category")
-        dispositions: dict[str, str] = {}
-        proposed: dict[str, str] = {}
-        scores: dict[str, dict[str, Any]] = {}
-        for ax in axes:
-            ans = b_res.answers.get(ax) or DecisionAnswer(
-                question_id=ax, question_type="choice", selected=None, probability=0.0, calibrated=False
-            )
-            disp = evaluate_tagging_policy(ans, prof, escape_options=("UNCLASSIFIED",))
-            dispositions[ax] = disp
-            if isinstance(ans.selected, str) and ans.selected != "UNCLASSIFIED":
-                proposed[ax] = ans.selected
-            scores[ax] = {
-                "selected": ans.selected,
-                "probability": round(float(ans.probability), 4),
-                "margin": round(float(ans.runner_up_margin), 4) if ans.runner_up_margin is not None else None,
-                "disposition": disp,
-                "calibrated": ans.calibrated,
+            scores: dict[str, dict[str, Any]] = {
+                "is_architectural_element": {
+                    "selected": s1_ans.selected if s1_ans else None,
+                    "probability": round(float(s1_ans.probability), 4) if s1_ans else 0.0,
+                    "margin": (
+                        round(float(s1_ans.runner_up_margin), 4)
+                        if (s1_ans and s1_ans.runner_up_margin is not None)
+                        else None
+                    ),
+                    "entropy_bits": s1_rec.entropy_bits if s1_rec is not None else None,
+                    "gate": stage1_gate,
+                    "calibrated": s1_ans.calibrated if s1_ans else False,
+                    "source": "micro_decision",
+                }
             }
 
-        proposed_tags_by_cluster[cluster.cluster_id] = proposed
-        req_disps = [dispositions[a] for a in ("subsystem", "role", "material_intent")]
-        item_summary = {
-            "cluster_id": cluster.cluster_id,
-            "member_count": len(cluster.member_records),
-            "object_ids": [r.rhino_object_guid for r in cluster.member_records],
-            "layer_path": cluster.representative.layer_path,
-            "geometry_type": cluster.representative.geometry_type,
-            "proposed_tags": proposed,
-            "axes": scores,
-        }
-        if all(d == "tag_auto" for d in req_disps):
-            auto_tagged.append(item_summary)
-        elif all(d == "unclassified" for d in req_disps):
-            unclassified.append(item_summary)
-        else:
-            item_summary["reason"] = (
-                "uncalibrated_provider_requires_batch_approval"
-                if (eff_provider is not None and not eff_provider.calibrated)
-                else "low_confidence_or_partial_axis"
+            if ctx.halted:
+                for ax in ("subsystem", "role", "material_intent", "category"):
+                    scores[ax] = {
+                        "selected": None,
+                        "probability": 0.0,
+                        "margin": None,
+                        "entropy_bits": None,
+                        "disposition": "unclassified",
+                        "calibrated": False,
+                        "source": "short_circuited",
+                    }
+                proposed_tags_by_cluster[cid] = {}
+                unclassified.append(
+                    {
+                        "cluster_id": cid,
+                        "member_count": len(cluster.member_records),
+                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                        "layer_path": cluster.representative.layer_path,
+                        "geometry_type": cluster.representative.geometry_type,
+                        "proposed_tags": {},
+                        "axes": scores,
+                        "reason": ctx.halt_reason or "stage1_non_architectural_short_circuit",
+                    }
+                )
+                continue
+
+            dispositions: dict[str, str] = {}
+            proposed: dict[str, str] = {}
+            intake_tau_auto = (
+                max(0.82, round(float(prof.tau_auto) - 0.06, 4))
+                if prof.calibrated
+                else None
             )
-            needs_confirmation.append(item_summary)
+            intake_delta_auto = (
+                max(0.70, round(float(prof.delta_auto) - 0.10, 4))
+                if prof.calibrated
+                else None
+            )
+
+            for st_key in ("role", "subsystem"):
+                st_rec = ctx.stage_answers.get(st_key)
+                ans = (st_rec.answer if st_rec is not None else None) or DecisionAnswer(
+                    question_id=st_key,
+                    question_type="choice",
+                    selected=None,
+                    probability=0.0,
+                    calibrated=False,
+                )
+                disp = evaluate_tagging_policy(
+                    ans,
+                    prof,
+                    escape_options=("UNCLASSIFIED",),
+                    tau_auto=intake_tau_auto,
+                    delta_auto=intake_delta_auto,
+                )
+                dispositions[st_key] = disp
+                if isinstance(ans.selected, str) and ans.selected != "UNCLASSIFIED":
+                    proposed[st_key] = ans.selected
+                scores[st_key] = {
+                    "selected": ans.selected,
+                    "probability": round(float(ans.probability), 4),
+                    "margin": round(float(ans.runner_up_margin), 4) if ans.runner_up_margin is not None else None,
+                    "entropy_bits": st_rec.entropy_bits if st_rec is not None else None,
+                    "disposition": disp,
+                    "calibrated": ans.calibrated,
+                    "source": "micro_decision",
+                }
+
+            role_defaults_used = ctx.flags.get("role_defaults_used") or {}
+            s4_rec = ctx.stage_answers.get("metadata_fallback")
+            for ax in ("category", "material_intent"):
+                default_val = role_defaults_used.get(ax)
+                if isinstance(default_val, str) and default_val:
+                    dispositions[ax] = "tag_auto"
+                    proposed[ax] = default_val
+                    scores[ax] = {
+                        "selected": default_val,
+                        "probability": 1.0,
+                        "margin": 1.0,
+                        "entropy_bits": 0.0,
+                        "disposition": "tag_auto",
+                        "calibrated": True,
+                        "source": "role_default",
+                    }
+                elif s4_rec is not None and ax in s4_rec.answers:
+                    ans = s4_rec.answers[ax]
+                    disp = evaluate_tagging_policy(
+                        ans,
+                        prof,
+                        escape_options=("UNCLASSIFIED",),
+                        tau_auto=intake_tau_auto,
+                        delta_auto=intake_delta_auto,
+                    )
+                    dispositions[ax] = disp
+                    if isinstance(ans.selected, str) and ans.selected != "UNCLASSIFIED":
+                        proposed[ax] = ans.selected
+                    scores[ax] = {
+                        "selected": ans.selected,
+                        "probability": round(float(ans.probability), 4),
+                        "margin": round(float(ans.runner_up_margin), 4) if ans.runner_up_margin is not None else None,
+                        "entropy_bits": s4_rec.entropies_bits.get(ax),
+                        "disposition": disp,
+                        "calibrated": ans.calibrated,
+                        "source": "micro_decision",
+                    }
+                else:
+                    dispositions[ax] = "unclassified"
+                    scores[ax] = {
+                        "selected": None,
+                        "probability": 0.0,
+                        "margin": None,
+                        "entropy_bits": None,
+                        "disposition": "unclassified",
+                        "calibrated": False,
+                        "source": "skipped",
+                    }
+
+            if (
+                stage1_gate == "confident_yes"
+                and dispositions["role"] == "tag_auto"
+                and dispositions["subsystem"] == "tag_auto"
+            ):
+                # Never auto-stamp low-confidence fallback metadata (`category` / `material_intent`).
+                for ax in ("category", "material_intent"):
+                    if scores[ax]["source"] != "role_default" and dispositions[ax] != "tag_auto":
+                        proposed.pop(ax, None)
+                proposed_tags_by_cluster[cid] = dict(proposed)
+                auto_tagged.append(
+                    {
+                        "cluster_id": cid,
+                        "member_count": len(cluster.member_records),
+                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                        "layer_path": cluster.representative.layer_path,
+                        "geometry_type": cluster.representative.geometry_type,
+                        "proposed_tags": proposed,
+                        "axes": scores,
+                    }
+                )
+            elif dispositions["role"] == "unclassified" and dispositions["subsystem"] == "unclassified":
+                proposed_tags_by_cluster[cid] = dict(proposed)
+                unclassified.append(
+                    {
+                        "cluster_id": cid,
+                        "member_count": len(cluster.member_records),
+                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                        "layer_path": cluster.representative.layer_path,
+                        "geometry_type": cluster.representative.geometry_type,
+                        "proposed_tags": proposed,
+                        "axes": scores,
+                    }
+                )
+            else:
+                reason = (
+                    "uncalibrated_provider_requires_batch_approval"
+                    if (eff_provider is not None and not eff_provider.calibrated)
+                    else (
+                        "stage1_borderline_requires_confirmation"
+                        if stage1_gate == "borderline"
+                        else "low_confidence_or_partial_axis"
+                    )
+                )
+                proposed_tags_by_cluster[cid] = dict(proposed)
+                needs_confirmation.append(
+                    {
+                        "cluster_id": cid,
+                        "member_count": len(cluster.member_records),
+                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                        "layer_path": cluster.representative.layer_path,
+                        "geometry_type": cluster.representative.geometry_type,
+                        "proposed_tags": proposed,
+                        "axes": scores,
+                        "reason": reason,
+                    }
+                )
+
+        decision_telemetry = run_result.to_telemetry_dict()
+        decision_telemetry["stage1_gate_counts"] = dict(stage1_gate_counts)
 
     # Process explicit human confirmations / overrides
     confirmations = arguments.get("confirmations") or []
@@ -1406,8 +2081,10 @@ async def run_classify_and_tag(
             "committed_count": batch_result["committed_count"],
             "committed_object_ids": batch_result["committed_object_ids"],
             "api_latency_ms": round(total_latency_ms, 2),
+            "wall_latency_ms": round(total_wall_ms, 2),
             "input_tokens": total_in_tok,
             "output_tokens": total_out_tok,
+            "decision_telemetry": decision_telemetry,
             "gh2_handoff": gh2_handoff,
             "warnings": warnings,
         },

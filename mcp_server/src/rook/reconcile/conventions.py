@@ -70,6 +70,7 @@ class ProjectTaxonomy:
     material_intents: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_MATERIALS))
     categories: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_CATEGORIES))
     warnings: tuple[str, ...] = ()
+    role_defaults: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def subsystem_options(self) -> tuple[str, ...]:
@@ -193,6 +194,43 @@ def _normalize_taxonomy_map(
     return out
 
 
+def _normalize_role_defaults(
+    raw: Any,
+    valid_roles: Mapping[str, str],
+    valid_categories: Mapping[str, str],
+    valid_materials: Mapping[str, str],
+) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """Parse optional `taxonomy.role_defaults` (`role -> {category?, material_intent?}`)."""
+    if not isinstance(raw, Mapping):
+        return {}, []
+    out: dict[str, dict[str, str]] = {}
+    warnings: list[str] = []
+    for raw_role, raw_spec in raw.items():
+        role_key = str(raw_role or "").strip()
+        if not role_key or not isinstance(raw_spec, Mapping):
+            continue
+        if role_key not in valid_roles:
+            warnings.append(f"role_defaults references unknown role {role_key!r}.")
+        entry: dict[str, str] = {}
+        cat_val = str(raw_spec.get("category") or "").strip()
+        if cat_val:
+            if cat_val not in valid_categories:
+                warnings.append(
+                    f"role_defaults[{role_key!r}].category references unknown category {cat_val!r}."
+                )
+            entry["category"] = cat_val
+        mat_val = str(raw_spec.get("material_intent") or "").strip()
+        if mat_val:
+            if mat_val not in valid_materials:
+                warnings.append(
+                    f"role_defaults[{role_key!r}].material_intent references unknown material {mat_val!r}."
+                )
+            entry["material_intent"] = mat_val
+        if entry:
+            out[role_key] = entry
+    return out, warnings
+
+
 def resolve_conventions_path(
     *,
     conventions_path: str | None = None,
@@ -294,6 +332,14 @@ def load_project_conventions(
         else:
             materials = dict(_DEFAULT_MATERIALS)
 
+    role_defaults, role_default_warnings = _normalize_role_defaults(
+        tax.get("role_defaults"),
+        roles,
+        categories,
+        materials,
+    )
+    warnings.extend(role_default_warnings)
+
     return ProjectTaxonomy(
         source_path=str(resolved),
         source_name=source_name,
@@ -303,4 +349,5 @@ def load_project_conventions(
         material_intents=materials,
         categories=categories,
         warnings=tuple(warnings),
+        role_defaults=role_defaults,
     )
