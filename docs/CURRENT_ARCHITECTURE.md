@@ -17,7 +17,7 @@ Rook MCP Server (Python)          ← lifecycle-admitted MCP tools, knowledge gr
   │
   │ HTTP (127.0.0.1, OS-assigned port via bridge.py instance discovery)
   ▼
-RookNative (C++ plugin)           ← sole HTTP server, 340 route paths, 46 handlers
+RookNative (C++ plugin)           ← sole HTTP server, 343 route paths, 47 handlers
        │
        │ P/Invoke callbacks
        ▼
@@ -47,7 +47,7 @@ Bundled Prime runtime            ← reasoning, transcript, goals, compaction, m
 
 | Fact | Value |
 |------|-------|
-| HTTP routes | 361 source registrations (340 unique paths) across 46 handler files |
+| HTTP routes | 364 source registrations (343 unique paths) across 47 handler files |
 | HTTP library | cpp-httplib, port 0 (OS-assigned) |
 | Thread pool | 8 threads (capped) |
 | Thread dispatch | CMainThreadDispatcher — all Rhino API calls serialize through UI thread |

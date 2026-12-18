@@ -10,6 +10,7 @@ from ..dispatch_registry import DispatchContext, register_handlers
 from ..mcp_tool_profiles import Profile, resolve_profile
 from ..reconcile.intake import run_classify_and_tag
 from ..reconcile.live_bridge import CallRhinoAsync, LiveBridgeError
+from ..reconcile.review import run_reconcile_review
 from ..reconcile.workflow import run_reconcile_changes
 from ..speckle.accounts import AccountResolutionError
 from ..speckle.client import SpeckleClientError
@@ -129,9 +130,28 @@ async def handle_rook_reconcile_changes(
         )
 
 
+async def handle_rook_reconcile_review(
+    arguments: dict[str, Any],
+    ctx: DispatchContext,
+) -> dict[str, Any]:
+    if resolve_profile(os.environ) is Profile.READONLY:
+        return _readonly_error("rook_reconcile_review")
+    try:
+        return await run_reconcile_review(_scoped_call_rhino(ctx), arguments or {})
+    except LiveBridgeError as exc:
+        return _safe_error(exc.code, str(exc), details=exc.details)
+    except (SpeckleClientError, SpecklePathError, AccountResolutionError, ValueError) as exc:
+        return _safe_error(
+            getattr(exc, "code", "invalid_input"),
+            _safe_user_error_text(exc),
+            next_action=_safe_user_next_action(exc),
+        )
+
+
 register_handlers(
     {
         "rook_classify_and_tag": handle_rook_classify_and_tag,
         "rook_reconcile_changes": handle_rook_reconcile_changes,
+        "rook_reconcile_review": handle_rook_reconcile_review,
     }
 )

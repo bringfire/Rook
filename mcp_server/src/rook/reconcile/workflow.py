@@ -33,6 +33,15 @@ from .live_bridge import (
     fetch_lineage_frames,
 )
 from .models import CanonicalSnapshotRecord, MatchOutcome, TagMutationItem
+from .review import (
+    build_coordination_status,
+    build_review_items,
+    build_review_session,
+    counts_by_risk_tier,
+    render_review_diff_pngs,
+    resolve_review_session_path,
+    save_review_session,
+)
 
 
 async def _resolve_parquet_baseline_args(
@@ -225,6 +234,12 @@ async def run_reconcile_changes(
                         "Initialize a new local baseline (with dry run turned off) to assign tracking IDs to the current objects."
                     ),
                     "warnings": warnings,
+                    "coordination_status": build_coordination_status(
+                        live,
+                        baseline_source="none",
+                        epoch=None,
+                        ready_for_publish=False,
+                    ),
                 },
             }
 
@@ -303,6 +318,12 @@ async def run_reconcile_changes(
                     "canonical_id_bindings": {r.rhino_object_guid: r.canonical_id for r in updated_recs},
                 },
                 "warnings": warnings,
+                "coordination_status": build_coordination_status(
+                    live,
+                    baseline_source="initialized",
+                    epoch=1,
+                    ready_for_publish=finalized,
+                ),
             },
         }
 
@@ -504,15 +525,78 @@ async def run_reconcile_changes(
         if cid not in consumed_all_before and cid not in unresolved_before_pool
     )
 
-    # Format 3-bucket receipt
+    # Format 3-bucket receipt + Edge Case #3 risk-tiered review items
+    review_items = build_review_items(
+        remaining_proposals,
+        before_by_cid=before_by_cid,
+        after_by_uid=after_by_uid,
+        live=live,
+    )
+    review_session_meta: dict[str, Any] | None = None
+    coordination_status = build_coordination_status(
+        live,
+        baseline_source=baseline_source,
+        epoch=next_epoch,
+        ready_for_publish=False,
+    )
+
+    if dry_run and review_items:
+        resolved_rev = resolve_review_session_path(
+            project_root=project_root,
+            snapshot_path=snap_path,
+            document_path=live.document_path,
+        )
+        if resolved_rev is not None:
+            rev_path, rev_anchor = resolved_rev
+            session_obj = build_review_session(
+                live=live,
+                items=review_items,
+                report=report,
+                before_by_cid=before_by_cid,
+                after_by_uid=after_by_uid,
+                already_claimed_before=(already_claimed_before | new_claimed_before),
+                clean_escape_uids=adj.clean_escapes,
+                baseline_source=baseline_source,
+                snapshot_path=snap_path,
+                next_epoch=next_epoch,
+                latest_lineage_seq=latest_seq,
+                coordination_status=coordination_status,
+                provider_id=(eff_provider.provider_id if eff_provider is not None else "unconfigured"),
+                calibrated=(eff_provider.calibrated if eff_provider is not None else False),
+                speckle_args=arguments,
+            )
+            diff_warnings = render_review_diff_pngs(
+                anchor_root=rev_anchor,
+                session_id=session_obj["session_id"],
+                items=review_items,
+                before_by_cid=before_by_cid,
+                after_by_uid=after_by_uid,
+                revit_datums=live.revit_datums,
+            )
+            warnings.extend(diff_warnings)
+            save_review_session(rev_path, session_obj, rev_anchor)
+            review_session_meta = {
+                "session_id": session_obj["session_id"],
+                "review_path": str(rev_path),
+                "counts_by_risk_tier": counts_by_risk_tier(review_items, pending_only=True),
+                "next_pending_item_id": review_items[0]["item_id"],
+            }
+        else:
+            warnings.append(
+                "No persistent review session file (.rook/reconcile_review.json) could be saved because no project_root or saved Rhino document path is available."
+            )
+
+    review_by_uid = {i["after_uuid"]: i for i in review_items}
     needs_confirmation_receipt: list[dict[str, Any]] = []
     for p in remaining_proposals:
         a_rec = after_by_uid.get(p.after_uuid)
+        ri = review_by_uid.get(p.after_uuid) or {}
         cand_infos = []
-        for cid in p.candidate_canonical_ids:
+        for c_idx, cid in enumerate(p.candidate_canonical_ids):
             b = before_by_cid.get(cid)
             cand_infos.append(
                 {
+                    "label": f"C{c_idx + 1}",
                     "canonical_id": cid,
                     "role": b.role if b else "",
                     "subsystem": b.subsystem if b else "",
@@ -522,8 +606,13 @@ async def run_reconcile_changes(
             )
         needs_confirmation_receipt.append(
             {
+                "item_id": ri.get("item_id"),
                 "proposal_id": p.after_uuid,
                 "after_uuid": p.after_uuid,
+                "risk_tier": ri.get("risk_tier"),
+                "summary_line": ri.get("summary_line"),
+                "why_needs_review": ri.get("why_needs_review"),
+                "diff_image_path": ri.get("diff_image_path"),
                 "after_summary": {
                     "role": a_rec.role if a_rec else "",
                     "subsystem": a_rec.subsystem if a_rec else "",
@@ -613,6 +702,7 @@ async def run_reconcile_changes(
     # Canonical bindings map for speckle_handoff (excludes locked skips / unresolved items if any)
     canonical_bindings = {r.rhino_object_guid: r.canonical_id for r in updated_records}
     ready_for_publish = len(remaining_proposals) == 0 and len(skipped_locked) == 0
+    coordination_status["speckle"]["ready_for_publish"] = ready_for_publish
 
     if ready_for_publish and dry_run:
         receipt_message = (
@@ -678,6 +768,8 @@ async def run_reconcile_changes(
                 "expected_host_generation_id": live.host_generation_id,
                 "canonical_id_bindings": canonical_bindings,
             },
+            "coordination_status": coordination_status,
+            "review_session": review_session_meta,
             "warnings": warnings,
         },
     }
