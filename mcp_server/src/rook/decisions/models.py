@@ -323,3 +323,4 @@ class AdjudicatedReconcileResult:
     total_input_tokens: int = 0
     total_output_tokens: int = 0
     warnings: list[str] = field(default_factory=list)
+    stage_telemetry: dict[str, Any] | None = None

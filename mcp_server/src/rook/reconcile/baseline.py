@@ -9,6 +9,7 @@ Tier 2 (fallback): project-local `.rook/last_reconcile_snapshot.json` written at
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -80,7 +81,40 @@ def _as_float(val: Any) -> float | None:
         f = float(val)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(f):
+        return None
     return f
+
+
+def _as_bool(val: Any) -> bool | None:
+    return val if isinstance(val, bool) else None
+
+
+def _parse_obb_extents(val: Any) -> tuple[float, float, float] | None:
+    if isinstance(val, (str, bytes, Mapping)) or not isinstance(val, Sequence) or len(val) != 3:
+        return None
+    parsed = [_as_float(x) for x in val]
+    if any(x is None or x < 0.0 for x in parsed):
+        return None
+    return (float(parsed[0]), float(parsed[1]), float(parsed[2]))  # type: ignore[arg-type]
+
+
+def _extract_obb_and_topology_fields(source: Mapping[str, Any]) -> dict[str, Any]:
+    """Decode optional Wave 4 OBB, topology, and block fields defensively."""
+    raw_block = source.get("blockName")
+    block_name = raw_block if isinstance(raw_block, str) else ""
+    return {
+        "block_name": block_name,
+        "obb_extents": _parse_obb_extents(source.get("obbExtents")),
+        "obb_pitch_deg": _as_float(source.get("obbPitchDeg")),
+        "obb_normal_pitch_deg": _as_float(source.get("obbNormalPitchDeg")),
+        "obb_yaw_deg": _as_float(source.get("obbYawDeg")),
+        "obb_volume": _as_float(source.get("obbVolume")),
+        "is_solid": _as_bool(source.get("isSolid")),
+        "is_closed": _as_bool(source.get("isClosed")),
+        "planar_face_ratio": _as_float(source.get("planarFaceRatio")),
+        "curved_face_ratio": _as_float(source.get("curvedFaceRatio")),
+    }
 
 
 def _extract_eav_props_via_locked_duckdb(
@@ -225,6 +259,7 @@ def load_before_snapshot_from_parquet(
             if isinstance(v, (str, int, float)) and k not in ("area", "volume", "edgeLength")
         }
 
+        topo_fields = _extract_obb_and_topology_fields(row)
         records.append(
             CanonicalSnapshotRecord(
                 canonical_id=canonical_id,
@@ -243,6 +278,7 @@ def load_before_snapshot_from_parquet(
                 identity_epoch=epoch_val,
                 derived_from=parse_derived_from(props.get(KEY_DERIVED_FROM)),
                 user_strings=user_strings,
+                **topo_fields,
             )
         )
     return records
@@ -286,6 +322,26 @@ def save_local_snapshot(
             item["area"] = rec.shape.area
             item["volume"] = rec.shape.volume
             item["edgeLength"] = rec.shape.edge_length
+        if rec.block_name:
+            item["blockName"] = rec.block_name
+        obb_ext = _parse_obb_extents(rec.obb_extents)
+        if obb_ext is not None:
+            item["obbExtents"] = list(obb_ext)
+        for json_key, val in (
+            ("obbPitchDeg", rec.obb_pitch_deg),
+            ("obbNormalPitchDeg", rec.obb_normal_pitch_deg),
+            ("obbYawDeg", rec.obb_yaw_deg),
+            ("obbVolume", rec.obb_volume),
+            ("planarFaceRatio", rec.planar_face_ratio),
+            ("curvedFaceRatio", rec.curved_face_ratio),
+        ):
+            fval = _as_float(val)
+            if fval is not None:
+                item[json_key] = fval
+        if isinstance(rec.is_solid, bool):
+            item["isSolid"] = rec.is_solid
+        if isinstance(rec.is_closed, bool):
+            item["isClosed"] = rec.is_closed
         serialized.append(item)
 
     payload: dict[str, Any] = {
@@ -321,7 +377,9 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, Mapping):
         return [], {}
-    raw_recs = data.get("records") or []
+    raw_recs = data.get("records")
+    if isinstance(raw_recs, (str, bytes, Mapping)) or not isinstance(raw_recs, Sequence):
+        raw_recs = []
     records: list[CanonicalSnapshotRecord] = []
     for item in raw_recs:
         if not isinstance(item, Mapping):
@@ -329,19 +387,30 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
         shape: ShapeMetrics | None = None
         bmin = item.get("bboxMin")
         bmax = item.get("bboxMax")
-        if isinstance(bmin, Sequence) and isinstance(bmax, Sequence) and len(bmin) == 3 and len(bmax) == 3:
-            shape = ShapeMetrics(
-                bbox_min=(float(bmin[0]), float(bmin[1]), float(bmin[2])),
-                bbox_max=(float(bmax[0]), float(bmax[1]), float(bmax[2])),
-                area=_as_float(item.get("area")),
-                volume=_as_float(item.get("volume")),
-                edge_length=_as_float(item.get("edgeLength")),
-            )
+        if (
+            isinstance(bmin, Sequence)
+            and not isinstance(bmin, (str, bytes))
+            and isinstance(bmax, Sequence)
+            and not isinstance(bmax, (str, bytes))
+            and len(bmin) == 3
+            and len(bmax) == 3
+        ):
+            mins = [_as_float(x) for x in bmin]
+            maxs = [_as_float(x) for x in bmax]
+            if all(x is not None for x in mins) and all(x is not None for x in maxs):
+                shape = ShapeMetrics(
+                    bbox_min=(float(mins[0]), float(mins[1]), float(mins[2])),  # type: ignore[arg-type]
+                    bbox_max=(float(maxs[0]), float(maxs[1]), float(maxs[2])),  # type: ignore[arg-type]
+                    area=_as_float(item.get("area")),
+                    volume=_as_float(item.get("volume")),
+                    edge_length=_as_float(item.get("edgeLength")),
+                )
         canonical_id = normalize_uuid_str(str(item.get("canonicalId") or "")) or str(
             item.get("canonicalId") or ""
         ).lower()
         if not canonical_id:
             continue
+        topo_fields = _extract_obb_and_topology_fields(item)
         records.append(
             CanonicalSnapshotRecord(
                 canonical_id=canonical_id,
@@ -362,6 +431,7 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
                 geometry_hash=item.get("geometryHash"),
                 bake_object_guid=normalize_uuid_str(item.get("bakeObjectGuid")),
                 user_strings=dict(item.get("userStrings") or {}),
+                **topo_fields,
             )
         )
     meta: dict[str, Any] = {

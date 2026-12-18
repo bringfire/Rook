@@ -513,9 +513,16 @@ def test_reconcile_workflow_seven_mutations_confirmations_and_checkpoint_integri
 
     def bay2_decision(_st, qs, _idx):
         q = qs[0]
-        # System 1 votes NEW_ELEMENT on overlapping bay2 with field_note -> P0-2 forces human confirmation!
+        # Stage 1 votes NO on overlapping bay2 with field_note -> fail-closed safety forces human confirmation!
+        if q.id == "is_continuation":
+            return DecisionBatchResult(
+                answers={q.id: DecisionAnswer(q.id, "noul", False, 0.96, 0.92, distribution={"true": 0.04, "false": 0.96}, calibrated=True, provider_id="typesafe_jev")},
+                provider_id="typesafe_jev",
+                model_id="jev-latest",
+                calibrated=True,
+            )
         return DecisionBatchResult(
-            answers={q.id: DecisionAnswer(q.id, "choice", "NEW_ELEMENT", 0.96, 0.92, calibrated=True, provider_id="typesafe_jev")},
+            answers={q.id: DecisionAnswer(q.id, "choice", "ESCALATE", 0.96, 0.92, calibrated=True, provider_id="typesafe_jev")},
             provider_id="typesafe_jev",
             model_id="jev-latest",
             calibrated=True,
@@ -795,8 +802,12 @@ def test_astra_round1_p0_p2_fixes_regressions(tmp_path: Path) -> None:
     def capture_prov(st, qs, _idx):
         seen_traces.append(st.state.get("lineage_trace"))
         q = qs[0]
+        if q.id == "is_continuation":
+            ans = DecisionAnswer(q.id, "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="typesafe_jev")
+        else:
+            ans = DecisionAnswer(q.id, "choice", "C1", 0.70, 0.30, calibrated=True, provider_id="typesafe_jev")
         return DecisionBatchResult(
-            answers={q.id: DecisionAnswer(q.id, "choice", "C1", 0.70, 0.30, calibrated=True, provider_id="typesafe_jev")},
+            answers={q.id: ans},
             provider_id="typesafe_jev",
             model_id="jev-latest",
             calibrated=True,

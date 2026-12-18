@@ -106,19 +106,76 @@ def min_weight_assignment(cost_matrix: Sequence[Sequence[float]]) -> list[tuple[
     return pairs
 
 
-def _shape_log_ratio(a: ShapeMetrics | None, b: ShapeMetrics | None) -> float:
-    if a is None or b is None or not a.is_valid or not b.is_valid:
+def valid_obb_extents(ext: Any) -> tuple[float, float, float] | None:
+    """Return finite non-negative OBB extents when at least one axis exceeds tolerance."""
+    if isinstance(ext, (str, bytes, Mapping)) or not isinstance(ext, Sequence) or len(ext) != 3:
+        return None
+    vals: list[float] = []
+    for raw in ext:
+        if isinstance(raw, bool):
+            return None
+        try:
+            f = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(f) or f < 0.0:
+            return None
+        vals.append(f)
+    if max(vals) <= 1e-6:
+        return None
+    return (vals[0], vals[1], vals[2])
+
+
+def _shape_log_ratio(
+    a: ShapeMetrics | None,
+    b: ShapeMetrics | None,
+    *,
+    a_obb_extents: Any = None,
+    b_obb_extents: Any = None,
+    a_obb_volume: float | None = None,
+    b_obb_volume: float | None = None,
+) -> float:
+    va_obb = valid_obb_extents(a_obb_extents)
+    vb_obb = valid_obb_extents(b_obb_extents)
+    has_obb_ext = va_obb is not None and vb_obb is not None
+    has_valid_shapes = a is not None and b is not None and a.is_valid and b.is_valid
+    if not has_obb_ext and not has_valid_shapes:
         return 0.0
+
     ratios: list[float] = []
-    if a.volume and b.volume and a.volume > 1e-12 and b.volume > 1e-12:
+    vol_a = a_obb_volume if (a_obb_volume is not None and not isinstance(a_obb_volume, bool) and math.isfinite(a_obb_volume) and a_obb_volume > 1e-12) else None
+    vol_b = b_obb_volume if (b_obb_volume is not None and not isinstance(b_obb_volume, bool) and math.isfinite(b_obb_volume) and b_obb_volume > 1e-12) else None
+    if vol_a is not None and vol_b is not None:
+        ratios.append(abs(math.log(vol_a / vol_b)))
+    elif has_valid_shapes and a.volume and b.volume and a.volume > 1e-12 and b.volume > 1e-12:
         ratios.append(abs(math.log(a.volume / b.volume)))
-    if a.area and b.area and a.area > 1e-12 and b.area > 1e-12:
+
+    if has_valid_shapes and a.area and b.area and a.area > 1e-12 and b.area > 1e-12:
         ratios.append(abs(math.log(a.area / b.area)))
-    ext_a = sorted(max(x, 1e-6) for x in a.extents)
-    ext_b = sorted(max(x, 1e-6) for x in b.extents)
+
+    if has_obb_ext:
+        assert va_obb is not None and vb_obb is not None
+        ext_a = sorted(max(x, 1e-6) for x in va_obb)
+        ext_b = sorted(max(x, 1e-6) for x in vb_obb)
+    else:
+        assert a is not None and b is not None
+        ext_a = sorted(max(x, 1e-6) for x in a.extents)
+        ext_b = sorted(max(x, 1e-6) for x in b.extents)
+
     for ea, eb in zip(ext_a, ext_b):
         ratios.append(abs(math.log(ea / eb)))
     return sum(ratios) / len(ratios) if ratios else 0.0
+
+
+def _record_shape_log_ratio(a_rec: CanonicalSnapshotRecord, b_rec: CanonicalSnapshotRecord) -> float:
+    return _shape_log_ratio(
+        a_rec.shape,
+        b_rec.shape,
+        a_obb_extents=a_rec.obb_extents,
+        b_obb_extents=b_rec.obb_extents,
+        a_obb_volume=a_rec.obb_volume,
+        b_obb_volume=b_rec.obb_volume,
+    )
 
 
 def _assembly_diagonal(records: Sequence[CanonicalSnapshotRecord]) -> float:
@@ -174,11 +231,11 @@ def _pair_features(
         dist = math.sqrt((ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2)
         centroid_norm = min(1.5, dist / asm_diag)
         iou = before.shape.bbox_iou(after.shape)
-        s_ratio = _shape_log_ratio(before.shape, after.shape)
+        s_ratio = _record_shape_log_ratio(before, after)
     else:
         centroid_norm = 0.5
         iou = 0.0
-        s_ratio = 0.0
+        s_ratio = _record_shape_log_ratio(before, after)
 
     ord_diff = abs(after_rank - before_rank)
     cost = (

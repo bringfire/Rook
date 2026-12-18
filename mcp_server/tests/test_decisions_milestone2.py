@@ -683,23 +683,32 @@ def test_adjudicator_seam_guards_bay2_collision_and_immutability() -> None:
         calibration_profile = get_calibration_profile("gemini_decision")
 
         def evaluate(self, state, questions):
-            provider_calls.append(state.state_id)
+            uid = str(state.state.get("after_uuid") or state.state_id.split("::")[0])
+            provider_calls.append(uid)
             q = questions[0]
-            assert "C1" in q.options and "NEW_ELEMENT" in q.options
-            assert len(state.images) == 1
-            if state.state_id in (a1_id, a_dup1, a_dup2):
+            if q.id == "is_continuation":
+                assert len(state.images) == 0
+                if uid in (a1_id, a_dup1, a_dup2):
+                    sel = True
+                    p = 0.97
+                    dist = {"true": 0.97, "false": 0.03}
+                else:
+                    sel = False
+                    p = 0.96
+                    dist = {"true": 0.04, "false": 0.96}
+                q_type = "noul"
+            else:
+                assert "C1" in q.options and "ESCALATE" in q.options and "NEW_ELEMENT" not in q.options
+                assert len(state.images) == 1
                 sel = "C1"
                 p = 0.98
-                dist = {"C1": 0.98, "NEW_ELEMENT": 0.02}
-            else:  # a_bay2 picks NEW_ELEMENT cleanly
-                sel = "NEW_ELEMENT"
-                p = 0.96
-                dist = {"NEW_ELEMENT": 0.96, "C1": 0.02, "C2": 0.02}
+                dist = {"C1": 0.98, "ESCALATE": 0.02}
+                q_type = "choice"
             return DecisionBatchResult(
                 answers={
                     q.id: DecisionAnswer(
                         question_id=q.id,
-                        question_type="choice",
+                        question_type=q_type,
                         selected=sel,
                         probability=p,
                         runner_up_margin=0.94,
@@ -859,17 +868,30 @@ def test_pairwise_delta_features_and_gemini_total_token_parsing() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         import json as _j
         body = _j.loads(req.content.decode("utf-8"))
+        q_id = next(iter(body["questions"].keys()))
         for part in body["input"]:
             if part["type"] == "text":
                 seen_states.append(_j.loads(part["text"]))
+        if q_id == "is_continuation":
+            return httpx.Response(
+                200,
+                json={
+                    "usage": {"total_tokens": 200, "total_input_tokens": 200, "total_output_tokens": 0},
+                    "answers": {
+                        "is_continuation": {
+                            "noul": 0.97,
+                        }
+                    },
+                },
+            )
         return httpx.Response(
             200,
             json={
-                "usage": {"total_tokens": 555, "total_input_tokens": 555, "total_output_tokens": 0},
+                "usage": {"total_tokens": 355, "total_input_tokens": 355, "total_output_tokens": 0},
                 "answers": {
                     "correspondence": {
                         "choice": "C1",
-                        "probabilities": {"C1": 0.99, "NEW_ELEMENT": 0.01},
+                        "probabilities": {"C1": 0.99, "ESCALATE": 0.01},
                     }
                 },
             },
@@ -1087,7 +1109,9 @@ def test_adjudicator_order_independent_consumed_ids_and_balanced_topo() -> None:
             out = []
             for idx, (_st, qs) in enumerate(items):
                 q = qs[0]
-                if idx == 0:
+                if q.id == "is_continuation":
+                    ans = DecisionAnswer(q.id, "noul", True, 0.97, 0.94, distribution={"true": 0.97, "false": 0.03}, calibrated=True, provider_id=self.provider_id)
+                elif idx == 0:
                     ans = DecisionAnswer(q.id, "choice", "C1", 0.70, 0.20, calibrated=True, provider_id=self.provider_id)
                 else:
                     ans = DecisionAnswer(q.id, "choice", "C1", 0.99, 0.96, calibrated=True, provider_id=self.provider_id)
