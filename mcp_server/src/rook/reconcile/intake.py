@@ -165,13 +165,17 @@ def _is_slender_dims(dims: tuple[float, float, float] | None) -> bool:
 _TOUCH_AREA_MIN_M2 = 1e-4
 
 
+_EXACT_AUTHORITATIVE_CAPS = ("", "exact_brep", "partial_exact_brep")
+
+
 def _member_contact_signature(
     rec: CanonicalSnapshotRecord,
     live: LiveSceneSnapshot,
     exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None,
 ) -> tuple[str, bool]:
     adj = exact_adjacency_by_id.get(rec.rhino_object_guid) if exact_adjacency_by_id is not None else None
-    if adj is not None:
+    source_cap = str(adj.get("source_capability") or "") if adj is not None else ""
+    if adj is not None and source_cap in _EXACT_AUTHORITATIVE_CAPS:
         touch_edges = [
             e for e in (adj.get("edges") or ())
             if isinstance(e, Mapping) and float(e.get("shared_area_m2") or 0.0) >= _TOUCH_AREA_MIN_M2
@@ -257,7 +261,7 @@ def _select_connection_candidates(
     *,
     max_probe: int = 64,
 ) -> list[str]:
-    skip_types = {"InstanceReference", "Point", "PointSet", "Curve"}
+    skip_types = {"InstanceReference", "Point", "PointSet", "Curve", "Mesh", "SubD"}
     contact_rels = {"adjacent", "supports", "intersects", "contains"}
     scored: list[tuple[int, int, str]] = []
     for rec in candidates:
@@ -577,7 +581,11 @@ def _merge_rhythmic_arrays(
                         representative=rep,
                         member_records=tuple(all_members),
                         neighbor_roles=neigh,
-                        z_band_datum=next(iter(sorted(z_bands))) if len(z_bands) == 1 else "multi_datum",
+                        z_band_datum=(
+                            next(iter(sorted(z_bands)))
+                            if len(z_bands) == 1
+                            else ("multi_datum" if len(z_bands) > 1 else None)
+                        ),
                         exact_contact=_summarize_cluster_exact_contact(
                             all_members, live, exact_adjacency_by_id, rec_by_guid
                         ),

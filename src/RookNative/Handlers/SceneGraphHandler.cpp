@@ -820,10 +820,11 @@ void HandleSceneGraphGeometryFeatures(const httplib::Request& req, httplib::Resp
 {
     std::vector<std::string> objectIds;
     int maxObjects = GeometryFeaturesService::kMaxBatchObjects;
+    json body;
 
     try
     {
-        auto body = json::parse(req.body.empty() ? "{}" : req.body);
+        body = json::parse(req.body.empty() ? "{}" : req.body);
         if (!body.is_object() || !body.contains("objectIds") || !body["objectIds"].is_array())
         {
             CRookServer::SendError(res, "Missing or invalid 'objectIds' (array of UUID strings)");
@@ -854,7 +855,7 @@ void HandleSceneGraphGeometryFeatures(const httplib::Request& req, httplib::Resp
         return;
     }
 
-    StrictDocRequest strictReq = ParseStrictDocRequest(req);
+    StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     try

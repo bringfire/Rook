@@ -416,7 +416,7 @@ private:
                 item.aabbFillRatio = ClampFillRatio(item.trueVolume / item.aabbVolume);
             }
         }
-        if (item.isSolid)
+        if (item.isSolid || item.isClosed)
             item.status = (item.hasVolume || item.hasArea) ? "ok" : "non_volumetric";
         else
             item.status = item.hasArea ? "open_surface" : "non_volumetric";

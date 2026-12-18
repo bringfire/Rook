@@ -1614,6 +1614,7 @@ def test_wave2_orthogonal_clustering_contact_split_and_rhythmic_array_merge(tmp_
     louver_guids = {l.rhino_object_guid for l in louvers}
     louver_cls = next(c for ms, c in member_sets if ms == louver_guids)
     assert louver_cls.array_pattern is not None and louver_cls.array_pattern["member_count"] == 6
+    assert louver_cls.z_band_datum == "z0"
     assert any({far_louver.rhino_object_guid} == ms for ms, _ in member_sets)
 
     # Open box DecisionState never fakes fill_ratio=1.0 from AABB; beam state exposes obb_yaw_deg
@@ -1625,6 +1626,59 @@ def test_wave2_orthogonal_clustering_contact_split_and_rhythmic_array_merge(tmp_
     beam_cls = by_rep[beam_35.rhino_object_guid]
     d_beam, _ = _build_intake_state_and_questions(beam_cls, live, tax, render_images=False)
     assert d_beam.state["obb_yaw_deg"] == pytest.approx(35.0)
+
+    # Mesh/SubD touching a locked object with unsupported_geometry falls back to coarse_touch (never "decoy")
+    subd_touch = CanonicalSnapshotRecord(
+        canonical_id="b2000000-0000-4000-8000-000000000001",
+        rhino_object_guid="b2000000-0000-4000-8000-000000000001",
+        geometry_type="SubD",
+        layer_path="Default",
+        shape=ShapeMetrics(bbox_min=(0.5, 0.5, 0.0), bbox_max=(1.0, 1.0, 0.4)),
+        obb_extents=(0.4, 0.5, 0.5),
+        obb_pitch_deg=90.0,
+        obb_normal_pitch_deg=0.0,
+        obb_volume=0.1,
+        is_solid=True,
+        is_closed=True,
+    )
+    live_subd = LiveSceneSnapshot(
+        document_serial_number=1,
+        host_generation_id="g1",
+        document_name="S.3dm",
+        document_path="",
+        units="Meters",
+        unit_scale=1.0,
+        records=[locked_slab, subd_touch],
+        locked_object_ids={u_locked},
+        scene_neighbors={
+            subd_touch.rhino_object_guid: [{"neighbor_id": u_locked, "relationship": "adjacent", "neighbor_is_locked": True, "neighbor_layer": "_REVIT_REF_LOCKED", "neighbor_role": "", "dist_m": 0.0}]
+        },
+    )
+    assert _select_connection_candidates([subd_touch], live_subd, max_probe=64) == []
+    subd_clusters, _, _ = cluster_intake_objects(
+        live_subd,
+        exact_adjacency_by_id={subd_touch.rhino_object_guid: {"source_capability": "unsupported_geometry", "edges": []}},
+    )
+    assert len(subd_clusters) == 1
+    assert subd_clusters[0].exact_contact is not None
+    assert subd_clusters[0].exact_contact["status"] == "coarse_touch"
+    assert subd_clusters[0].exact_contact["touches_locked_revit"] is True
+
+    # _merge_rhythmic_arrays preserves z_band_datum=None when all merged clusters have None
+    from rook.reconcile.intake import IntakeCluster, _merge_rhythmic_arrays
+    none_clusters = [
+        IntakeCluster(
+            cluster_id=f"cls_none_{k}",
+            representative=louvers[k],
+            member_records=(louvers[k],),
+            neighbor_roles=(),
+            z_band_datum=None,
+        )
+        for k in range(3)
+    ]
+    merged_none = _merge_rhythmic_arrays(none_clusters, live, exact_adj, {r.rhino_object_guid: r for r in live.records})
+    assert len(merged_none) == 1
+    assert merged_none[0].z_band_datum is None
 
     # Connection candidate priority places compact plates ahead of large objects even if > 64 objects have neighbors
     extra_cols = [_rec(100 + k, bmin=(80 + k, 0, 0), bmax=(80.4 + k, 0.4, 3.6), obb_extents=(0.4, 0.4, 3.6)) for k in range(70)]
