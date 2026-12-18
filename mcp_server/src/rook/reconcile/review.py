@@ -1170,6 +1170,12 @@ async def run_reconcile_review(
             item_id=str(arguments.get("item_id") or "") or None,
             after_uuid=str(arguments.get("after_uuid") or "") or None,
         )
+        if isinstance(item.get("resolution"), Mapping) and item["resolution"].get("committed") is True:
+            raise LiveBridgeError(
+                "invalid_input",
+                f"{item['item_id']} is already committed and cannot be re-resolved.",
+                details={"item_id": item["item_id"]},
+            )
         focused = await _focus_item(
             call_rhino,
             session,
@@ -1194,6 +1200,12 @@ async def run_reconcile_review(
             item_id=str(arguments.get("item_id") or "") or None,
             after_uuid=str(arguments.get("after_uuid") or "") or None,
         )
+        if isinstance(item.get("resolution"), Mapping) and item["resolution"].get("committed") is True:
+            raise LiveBridgeError(
+                "invalid_input",
+                f"{item['item_id']} is already committed and cannot be re-resolved.",
+                details={"item_id": item["item_id"]},
+            )
         decision = str(arguments.get("decision") or "").strip().lower()
         auto_advance = bool(arguments.get("auto_advance", True))
         allow_arb = bool(arguments.get("allow_arbitrary_before", False))
@@ -1401,6 +1413,7 @@ async def run_reconcile_review(
         human_new_uids: list[str] = []
         confirmed_uids: set[str] = set()
         counts_by_source: dict[str, int] = dict(frozen.get("counts_by_source") or {})
+        base_counts_by_source: dict[str, int] = dict(counts_by_source)
         newly_committed_items: list[dict[str, Any]] = []
 
         for item in session["items"]:
@@ -1430,10 +1443,12 @@ async def run_reconcile_review(
                         details={"item_id": item["item_id"], "before_canonical_id": bcid},
                     )
                 carry_fn = res.get("carry_field_note")
-                if item.get("has_field_note_conflict") and not isinstance(carry_fn, bool):
+                shortlist_cids = {str(c["canonical_id"]) for c in (item.get("candidates") or ())}
+                arb_has_note = bcid not in shortlist_cids and bool(before_field_notes.get(bcid))
+                if (item.get("has_field_note_conflict") or arb_has_note) and not isinstance(carry_fn, bool):
                     raise LiveBridgeError(
                         "field_note_choice_required",
-                        f"{item['item_id']} has a field_note conflict; explicit boolean 'carry_field_note' is required.",
+                        f"{item['item_id']} targets a prior element with a field_note; explicit boolean 'carry_field_note' is required.",
                     )
                 a_rec = live_by_uid[uid]
                 b_fn = before_field_notes.get(bcid)
@@ -1575,9 +1590,12 @@ async def run_reconcile_review(
         else:
             # Update frozen_plan atomically so subsequent status/resolve/commit calls succeed!
             committed_set = set(committed_ids)
+            newly_generated_oids = {str(it["after_uuid"]) for it in newly_committed_items}
             updated_by_uid = {r.rhino_object_guid: r for r in updated_records}
             frozen["auto_mutations"] = [
-                _serialize_mutation(m) for m in mutations if m.object_id not in committed_set
+                _serialize_mutation(m)
+                for m in mutations
+                if m.object_id not in committed_set and m.object_id not in newly_generated_oids
             ]
             frozen["clean_escape_uids"] = [
                 uid for uid in (frozen.get("clean_escape_uids") or ()) if uid not in committed_set
@@ -1590,16 +1608,22 @@ async def run_reconcile_review(
                 and it["resolution"].get("decision") == "match"
                 and it["resolution"].get("before_canonical_id")
             })
+            persisted_counts = dict(base_counts_by_source)
             for it in newly_committed_items:
                 if it["after_uuid"] in committed_set and isinstance(it.get("resolution"), dict):
                     it["resolution"]["committed"] = True
+                    dec = str(it["resolution"].get("decision") or "").lower()
+                    if dec == "match":
+                        persisted_counts["human_confirmed"] = persisted_counts.get("human_confirmed", 0) + 1
+                    elif dec == "new_element":
+                        persisted_counts["new_mint"] = persisted_counts.get("new_mint", 0) + 1
             target_fps = dict(frozen.get("target_fingerprints") or {})
             for uid in committed_set:
                 u_rec = updated_by_uid.get(uid)
                 if u_rec is not None:
                     target_fps[uid] = compute_record_fingerprint(u_rec)
             frozen["target_fingerprints"] = target_fps
-            frozen["counts_by_source"] = dict(counts_by_source)
+            frozen["counts_by_source"] = persisted_counts
             # Refresh latest_lineage_seq after our own UndoScope batch write.
             _, post_seq = await fetch_lineage_frames(
                 call_rhino,

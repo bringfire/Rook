@@ -123,6 +123,7 @@ def _make_fake_rhino(
                     "id": rec.rhino_object_guid,
                     "type": rec.geometry_type,
                     "layer": rec.layer_path,
+                    "mode": "locked" if rec.rhino_object_guid in state["locked_ids"] else "normal",
                     "locked": rec.rhino_object_guid in state["locked_ids"],
                     "userStrings": dict(rec.user_strings),
                 }
@@ -915,3 +916,78 @@ def test_allow_arbitrary_before_preserves_field_note_and_derived_from(tmp_path: 
     written_us = state["writes"][0]["items"][0]["userStrings"]
     assert written_us["field_note"] == "Arbitrary target note"
     assert _uuid(888) in written_us["rook:derived_from"]
+
+
+# 14. Astra Round 2 regression: locked match + new_element unlock-and-retry commit + block re-resolve
+def test_locked_human_items_unlock_retry_commit_no_duplicates(tmp_path: Path):
+    b1 = _make_record(_uuid(101), cid=_uuid(101))
+    b2 = _make_record(_uuid(102), cid=_uuid(102))
+    a1 = _make_record(_uuid(201))  # locked match
+    a2 = _make_record(_uuid(202))  # locked new_element
+    a3 = _make_record(_uuid(203))  # unlocked match (commits first)
+    b3 = _make_record(_uuid(103), cid=_uuid(103))
+
+    proposals = [
+        ConfirmationProposal(
+            after_uuid=a1.rhino_object_guid,
+            candidate_canonical_ids=(b1.canonical_id,),
+            proposed_canonical_id=b1.canonical_id,
+            selected_option="C1",
+            probability=0.88,
+            runner_up_margin=0.4,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="locked match",
+        ),
+        ConfirmationProposal(
+            after_uuid=a2.rhino_object_guid,
+            candidate_canonical_ids=(b2.canonical_id,),
+            proposed_canonical_id=b2.canonical_id,
+            selected_option="C1",
+            probability=0.85,
+            runner_up_margin=0.4,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="locked new_element",
+        ),
+        ConfirmationProposal(
+            after_uuid=a3.rhino_object_guid,
+            candidate_canonical_ids=(b3.canonical_id,),
+            proposed_canonical_id=b3.canonical_id,
+            selected_option="C1",
+            probability=0.87,
+            runner_up_margin=0.4,
+            has_field_note_conflict=False,
+            is_topology_change=False,
+            reason="unlocked match",
+        ),
+    ]
+    rev_path, _ = _seed_session(tmp_path, proposals=proposals, before_recs=[b1, b2, b3], after_recs=[a1, a2, a3])
+    call_rhino, state, _ = _make_fake_rhino([a1, a2, a3], locked_ids={a1.rhino_object_guid, a2.rhino_object_guid})
+
+    asyncio.run(run_reconcile_review(call_rhino, {"action": "resolve", "item_id": "ITEM-1", "decision": "match", "candidate_label": "C1", "project_root": str(tmp_path)}))
+    asyncio.run(run_reconcile_review(call_rhino, {"action": "resolve", "item_id": "ITEM-2", "decision": "new_element", "project_root": str(tmp_path)}))
+    asyncio.run(run_reconcile_review(call_rhino, {"action": "resolve", "item_id": "ITEM-3", "decision": "match", "candidate_label": "C1", "project_root": str(tmp_path)}))
+
+    # First commit: a3 commits, a1 & a2 skipped as locked
+    c1 = asyncio.run(run_reconcile_review(call_rhino, {"action": "commit", "project_root": str(tmp_path)}))["data"]
+    assert c1["status"] == "needs_confirmation"
+    assert c1["summary"]["committed_count"] == 1
+    assert c1["summary"]["skipped_locked_count"] == 2
+    assert rev_path.is_file()
+
+    # Re-resolving already-committed ITEM-3 must fail closed
+    with pytest.raises(LiveBridgeError) as exc:
+        asyncio.run(run_reconcile_review(call_rhino, {"action": "resolve", "item_id": "ITEM-3", "decision": "skip", "project_root": str(tmp_path)}))
+    assert exc.value.code == "invalid_input"
+
+    # Unlock a1 & a2, retry commit -> MUST succeed with NO duplicate IDs, exact counts, and reason=="human_new_element"
+    state["locked_ids"].clear()
+    c2 = asyncio.run(run_reconcile_review(call_rhino, {"action": "commit", "project_root": str(tmp_path)}))["data"]
+    assert c2["status"] == "reconciled"
+    assert c2["summary"]["committed_count"] == 2
+    assert c2["auto_reconciled"]["counts_by_source"]["human_confirmed"] == 2
+    assert c2["auto_reconciled"]["counts_by_source"]["new_mint"] == 1
+    assert c2["added_removed"]["new_elements"][0]["reason"] == "human_new_element"
+    assert c2["speckle_handoff"]["ready_for_publish"] is True
+    assert not rev_path.is_file()
