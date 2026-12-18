@@ -1112,6 +1112,24 @@ def test_adjudicator_order_independent_consumed_ids_and_balanced_topo() -> None:
     assert png is not None and len(png.data) > 500
 
 
+def test_diff_renderer_skips_context_inside_panel_border_margin() -> None:
+    from rook.decisions import render_three_view_diff_png
+    from rook.reconcile import ShapeMetrics
 
-
+    # Reproduce Wave 1 dense-scene regression: context shapes sitting inside the 2px
+    # panel margin used to pass `cx1 < px0` and invert `x1 < x0` when clamped inward.
+    focus = ShapeMetrics((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    context = [
+        ShapeMetrics((x * 0.05, y * 0.05, z * 0.05), (x * 0.05 + 0.01, y * 0.05 + 0.01, z * 0.05 + 0.01))
+        for x in (-40, -20, -10, -5, -4, -3, -2, 20, 21, 22, 23, 24, 25, 30, 60)
+        for y in (-20, -4, -3, -2, 20, 23, 24, 25, 40)
+        for z in (-10, 0, 24, 40)
+    ]
+    png = render_three_view_diff_png(
+        title="Border Margin Contexts",
+        target_shape=focus,
+        candidate_shapes=[],
+        context_shapes=context,
+    )
+    assert png is not None and len(png.data) > 500
 
