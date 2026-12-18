@@ -5,9 +5,13 @@
 // GET  /session/list    — List all saved sessions
 // POST /session/export  — Export session as JSON or Markdown
 
+// ─── Includes & Helpers ─────────────────────────────────────────────
+
 #include "stdafx.h"
 #include "Handlers/SessionHandler.h"
 #include "Interactive/SessionRecorder.h"
+#include "Models/DocumentHelpers.h"
+#include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
 namespace Rook {
@@ -237,6 +241,207 @@ void HandleSessionExport(const httplib::Request& req, httplib::Response& res)
     {
         CRookServer::SendError(res, "Unknown format: " + format);
     }
+}
+
+// ─── GET /session/lineage ───────────────────────────────────────────
+
+namespace {
+
+nlohmann::json SerializeLineageObjectSummary(const LineageObjectSummary& obj)
+{
+    nlohmann::json j = {
+        {"uuid", obj.uuid},
+        {"geometryType", obj.geometryType},
+        {"bboxValid", obj.bboxValid},
+        {"layerPath", obj.layerPath},
+        {"userStrings", obj.userStrings}
+    };
+    if (obj.bboxValid)
+    {
+        j["bboxMin"] = { obj.bbox[0], obj.bbox[1], obj.bbox[2] };
+        j["bboxMax"] = { obj.bbox[3], obj.bbox[4], obj.bbox[5] };
+    }
+    else
+    {
+        j["bboxMin"] = nlohmann::json::array();
+        j["bboxMax"] = nlohmann::json::array();
+    }
+    return j;
+}
+
+std::string LineageSourceToString(CommandSource src)
+{
+    switch (src)
+    {
+    case CommandSource::Mcp:    return "mcp";
+    case CommandSource::Script: return "script";
+    default:                    return "user";
+    }
+}
+
+} // anonymous namespace
+
+void HandleSessionLineage(const httplib::Request& req, httplib::Response& res)
+{
+    unsigned int requestedDocSn = 0;
+    bool hasDocSnParam = false;
+    if (req.has_param("docSn"))
+    {
+        hasDocSnParam = true;
+        const std::string raw = req.get_param_value("docSn");
+        try
+        {
+            size_t idx = 0;
+            unsigned long parsed = std::stoul(raw, &idx, 10);
+            if (idx != raw.size() || parsed == 0)
+                throw std::invalid_argument("invalid");
+            requestedDocSn = static_cast<unsigned int>(parsed);
+        }
+        catch (...)
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "Query parameter 'docSn' must be a positive integer"}
+            });
+            return;
+        }
+    }
+
+    uint64_t sinceSeq = 0;
+    if (req.has_param("sinceSeq"))
+    {
+        const std::string raw = req.get_param_value("sinceSeq");
+        try
+        {
+            size_t idx = 0;
+            sinceSeq = std::stoull(raw, &idx, 10);
+            if (idx != raw.size())
+                throw std::invalid_argument("invalid");
+        }
+        catch (...)
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "Query parameter 'sinceSeq' must be a non-negative integer"}
+            });
+            return;
+        }
+    }
+
+    bool includeReverted = true;
+    if (req.has_param("includeReverted"))
+    {
+        const std::string raw = req.get_param_value("includeReverted");
+        if (raw == "false" || raw == "0")
+            includeReverted = false;
+        else if (raw != "true" && raw != "1")
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "Query parameter 'includeReverted' must be true/false or 1/0"}
+            });
+            return;
+        }
+    }
+
+    // Resolve and validate live document custody on the main thread.
+    unsigned int resolvedDocSn = 0;
+    try
+    {
+        auto future = CMainThreadDispatcher::Instance().Dispatch(
+            [hasDocSnParam, requestedDocSn]() -> unsigned int
+        {
+            if (hasDocSnParam)
+            {
+                CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(requestedDocSn);
+                if (!pDoc)
+                {
+                    throw StrictDocError(
+                        "stale_document_serial",
+                        "Requested docSn is not open: " + std::to_string(requestedDocSn));
+                }
+                return pDoc->RuntimeSerialNumber();
+            }
+            CRhinoDoc* pDoc = GetDocument();
+            if (!pDoc)
+                throw StrictDocError("no_active_document", "No active Rhino document");
+            return pDoc->RuntimeSerialNumber();
+        });
+        resolvedDocSn = future.get();
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()}
+        });
+        return;
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", "operation_failed"},
+            {"errorMessage", ex.what()}
+        });
+        return;
+    }
+
+    const LineageQueryResult lineage = CLineageObserver::Instance().QueryLineage(
+        resolvedDocSn, sinceSeq, includeReverted);
+
+    nlohmann::json framesJson = nlohmann::json::array();
+    for (const auto& f : lineage.frames)
+    {
+        nlohmann::json deletedArr = nlohmann::json::array();
+        for (const auto& o : f.deleted)
+            deletedArr.push_back(SerializeLineageObjectSummary(o));
+
+        nlohmann::json addedArr = nlohmann::json::array();
+        for (const auto& o : f.added)
+            addedArr.push_back(SerializeLineageObjectSummary(o));
+
+        nlohmann::json undeletedArr = nlohmann::json::array();
+        for (const auto& o : f.undeleted)
+            undeletedArr.push_back(SerializeLineageObjectSummary(o));
+
+        nlohmann::json replacedArr = nlohmann::json::array();
+        for (const auto& r : f.replaced)
+        {
+            replacedArr.push_back({
+                {"oldObject", SerializeLineageObjectSummary(r.oldObject)},
+                {"newObject", SerializeLineageObjectSummary(r.newObject)}
+            });
+        }
+
+        framesJson.push_back({
+            {"seq", f.seq},
+            {"documentSerialNumber", f.docSn},
+            {"timestamp", f.timestamp},
+            {"source", LineageSourceToString(f.source)},
+            {"commandName", f.commandName},
+            {"undoRecordSerials", f.undoRecordSerials},
+            {"revertedByUndo", f.revertedByUndo},
+            {"truncated", f.truncated},
+            {"totalDeletedCount", f.totalDeletedCount},
+            {"totalAddedCount", f.totalAddedCount},
+            {"totalUndeletedCount", f.totalUndeletedCount},
+            {"totalReplacedCount", f.totalReplacedCount},
+            {"deleted", std::move(deletedArr)},
+            {"added", std::move(addedArr)},
+            {"undeleted", std::move(undeletedArr)},
+            {"replaced", std::move(replacedArr)}
+        });
+    }
+
+    nlohmann::json result = {
+        {"documentSerialNumber", lineage.documentSerialNumber},
+        {"latestSeq", lineage.latestSeq},
+        {"oldestSeq", lineage.oldestSeq},
+        {"evictedFrameCount", lineage.evictedFrameCount},
+        {"truncatedCursor", lineage.truncatedCursor},
+        {"frames", std::move(framesJson)}
+    };
+    CRookServer::SendSuccess(res, result);
 }
 
 } // namespace Handlers

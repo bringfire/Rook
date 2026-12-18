@@ -139,9 +139,7 @@ function Seed-FakeRhino9Install {
             Copy-Item -LiteralPath (Join-Path $RepoRoot "src\Rook\bin\Release\net8.0\$f") -Destination (Join-Path $net8Dir $f) -Force
         }
         foreach ($dll in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0') -Filter '*.dll' -File -Force)) {
-            if ($dll.Name -ine 'RookBim.dll') {
-                Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $net8Dir $dll.Name) -Force
-            }
+            Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $net8Dir $dll.Name) -Force
         }
         $gh2Src = Join-Path $RepoRoot 'src\Rook.Gh2\bin\Release\net8.0-windows'
         foreach ($f in @('Rook.Gh2.dll', 'Rook.Gh2.deps.json', 'Rook.Gh2.Reader.dll', 'Rook.Gh2.Support.dll', 'Rook.Gh2.GraphRoots.dll')) {

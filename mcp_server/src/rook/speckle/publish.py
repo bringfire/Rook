@@ -505,14 +505,16 @@ def _harvest_provenance_from_prepare(
     seen_target_aids: set[str] = set()
     owned_exec_records: dict[str, dict[str, Any]] = {}
     copied_refs: list[dict[str, Any]] = []
-    stamped_entries: list[tuple[bool, str, dict[str, Any]]] = []
+    stamped_entries: list[tuple[bool, str, str, dict[str, Any]]] = []
     candidate_aids: list[str] = []
 
     for entry, is_member in combined:
         obj_id = str(entry.get("id") or "")
+        speckle_app_id = str(entry.get("speckleApplicationId") or obj_id)
         elements.append(
             {
                 "rhinoObjectGuid": obj_id,
+                "speckleApplicationId": speckle_app_id,
                 "objectType": entry.get("objectType"),
                 "layerPath": entry.get("layerPath"),
                 "inDefinition": is_member,
@@ -547,7 +549,7 @@ def _harvest_provenance_from_prepare(
         stamp = parse_provenance_stamp(entry.get("provenanceV1Raw"))
         if stamp is None:
             continue
-        stamped_entries.append((is_member, obj_id, stamp))
+        stamped_entries.append((is_member, obj_id, speckle_app_id, stamp))
         stamp_aid = _norm_guid(stamp.get("aid"))
         if stamp_aid:
             candidate_aids.append(stamp_aid)
@@ -576,7 +578,7 @@ def _harvest_provenance_from_prepare(
         except Exception as exc:
             ownership_error = str(exc)
 
-    for is_member, obj_id, stamp in stamped_entries:
+    for is_member, obj_id, speckle_app_id, stamp in stamped_entries:
         if deadline is not None and _remaining_seconds(deadline) <= 0.0:
             raise SpeckleClientError(
                 "operation_timeout",
@@ -616,6 +618,7 @@ def _harvest_provenance_from_prepare(
                 target_entry = {
                     "artifactId": aid_norm,
                     "rhinoObjectGuid": obj_id,
+                    "speckleApplicationId": speckle_app_id,
                     "executionId": _norm_guid(art_row.get("executionId")) or stamp_exec,
                     "gh2DocIdentity": _norm_guid(art_row.get("gh2DocIdentity")) or stamp_doc,
                     "versionId": art_row.get("versionId") or stamp.get("ver"),
@@ -728,7 +731,7 @@ def _build_external_refs_by_aid(
                 "projectId": project_id,
                 "modelId": model_id,
                 "versionId": version_id,
-                "applicationId": str(target.get("rhinoObjectGuid") or ""),
+                "applicationId": str(target.get("speckleApplicationId") or target.get("rhinoObjectGuid") or ""),
                 "operationId": operation_id,
             }
         )

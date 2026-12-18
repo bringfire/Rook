@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rook.Tests" />
+    <InternalsVisibleTo Include="RookBim.Tests" />
     <InternalsVisibleTo Include="RookCad.Tests" />
     <InternalsVisibleTo Include="Rook.Framing.Qualification" />
     <InternalsVisibleTo Include="Rook.Vision.Qualification" />
@@ -36,13 +37,23 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.dll"
-          Condition="Exists('../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.dll')">
+    <None Include="../RookBim/bin/$(Configuration)/net48/RookBim.dll"
+          Condition="'$(TargetFramework)' == 'net48' And Exists('../RookBim/bin/$(Configuration)/net48/RookBim.dll')">
       <Link>RookBim.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Include="../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.pdb"
-          Condition="Exists('../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.pdb')">
+    <None Include="../RookBim/bin/$(Configuration)/net48/RookBim.pdb"
+          Condition="'$(TargetFramework)' == 'net48' And Exists('../RookBim/bin/$(Configuration)/net48/RookBim.pdb')">
+      <Link>RookBim.pdb</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.dll"
+          Condition="'$(TargetFramework)' == 'net8.0' And Exists('../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.dll')">
+      <Link>RookBim.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.pdb"
+          Condition="'$(TargetFramework)' == 'net8.0' And Exists('../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.pdb')">
       <Link>RookBim.pdb</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

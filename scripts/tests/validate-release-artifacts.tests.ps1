@@ -444,6 +444,8 @@ function Test-ValidatorWritesExactArtifactManifest {
         Assert-True -Condition ($manifest.rook_cad.sha256 -eq (Get-FileHash -LiteralPath $manifest.rook_cad.path -Algorithm SHA256).Hash.ToUpperInvariant()) -Message 'Release manifest rook_cad sha256 mismatch.'
         Assert-True -Condition ($manifest.rook_bim.runtime -eq 'net48') -Message 'Release manifest must identify RookBIM as a net48 artifact.'
         Assert-True -Condition ($manifest.rook_bim.sha256 -eq (Get-FileHash -LiteralPath $manifest.rook_bim.path -Algorithm SHA256).Hash.ToUpperInvariant()) -Message 'Release manifest rook_bim sha256 mismatch.'
+        Assert-True -Condition ($manifest.rook_bim_net8.runtime -eq 'net8.0') -Message 'Release manifest must identify RookBIM net8.0 artifact.'
+        Assert-True -Condition ($manifest.rook_bim_net8.sha256 -eq (Get-FileHash -LiteralPath $manifest.rook_bim_net8.path -Algorithm SHA256).Hash.ToUpperInvariant()) -Message 'Release manifest rook_bim_net8 sha256 mismatch.'
         Assert-True -Condition (@($manifest.rook_gh2.assemblies).Count -eq 4) -Message 'Release manifest must record all 4 Rook.Gh2 assemblies.'
         foreach ($asm in @($manifest.rook_gh2.assemblies)) {
             Assert-True -Condition ($asm.sha256 -eq (Get-FileHash -LiteralPath $asm.path -Algorithm SHA256).Hash.ToUpperInvariant()) -Message "Release manifest rook_gh2 sha256 mismatch for $($asm.name)."
@@ -1113,6 +1115,7 @@ function Test-ValidatorAcceptsOlderPreserveNewestContractsAndRejectsAlteredContr
         'src\Rook\bin\Release\net7.0\Rook.rhp',
         'src\Rook\bin\Release\net48\Rook.rhp',
         'src\Rook\bin\Release\net8.0\RookCad.dll',
+        'src\Rook\bin\Release\net8.0\RookBim.dll',
         'src\Rook\bin\Release\net48\RookBim.dll',
         'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.dll',
         'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.deps.json',
@@ -1743,6 +1746,66 @@ Test-ValidatorRejectsStalePythonRuntimeRookGitSha
 Test-ValidatorRejectsPythonRuntimeReleaseVersionMismatch
 Test-ValidatorRejectsChangedOcctSourceBundle
 Test-ValidatorRejectsOcctSourceBundleForAnotherCommit
+
+function Test-ValidatorAcceptsOptionalRhinoInsideRevitNet8ForNet8AndNet10 {
+    foreach ($tfm in @('.NETCoreApp,Version=v8.0', '.NETCoreApp,Version=v10.0')) {
+        $fixture = New-ValidatorFixture
+        try {
+            $expectedFileVersion = "$($fixture.Version).0"
+            $smoke = Get-Content -LiteralPath $fixture.SmokeManifestPath -Raw | ConvertFrom-Json
+            $smoke.hosts | Add-Member -NotePropertyName rhino_inside_revit_net8 -NotePropertyValue ([ordered]@{
+                rhino_version = '9.1.26315.10001'
+                revit_version = '2026.5'
+                rhino_inside_version = '1.36.9838'
+                host_runtime = 'net8.0'
+                native_port = 9879
+                ping_result = 'pong'
+                plugin_manager_listed = $true
+                chat_service_manifest_path = "C:/Users/test/AppData/Roaming/McNeel/Rhinoceros/packages/9.0/Rook/$($fixture.Version)/net8.0/RookChatService.json"
+                chat_service_health = 'ok'
+                loaded_native_path = "C:/Users/test/AppData/Roaming/McNeel/Rhinoceros/packages/9.0/Rook/$($fixture.Version)/RookNative.rhp"
+                loaded_companion_path = "C:/Users/test/AppData/Roaming/McNeel/Rhinoceros/packages/9.0/Rook/$($fixture.Version)/net8.0/Rook.rhp"
+                rookbim_loaded = $true
+                rookbim_assembly = [ordered]@{
+                    processId = 3333
+                    assemblyLocation = "C:/Users/test/AppData/Roaming/McNeel/Rhinoceros/packages/9.0/Rook/$($fixture.Version)/net8.0/RookBim.dll"
+                    assemblyVersion = $expectedFileVersion
+                    capturedUtc = '2026-05-26T18:00:06.0000000Z'
+                }
+                companion_self_report = [ordered]@{
+                    processId = 3333
+                    processName = 'Revit'
+                    rhinoInside = $true
+                    assemblyLocation = "C:/Users/test/AppData/Roaming/McNeel/Rhinoceros/packages/9.0/Rook/$($fixture.Version)/net8.0/Rook.rhp"
+                    runtimeChild = 'net8.0'
+                    targetFramework = $tfm
+                    startupGateAttached = $false
+                    deferredLocalStartupComplete = $true
+                    startupComplete = $true
+                    bridgeRegistered = $true
+                    onLoadUtc = '2026-05-26T18:00:00.0000000Z'
+                    startupCompleteUtc = '2026-05-26T18:00:05.0000000Z'
+                    statusUpdatedUtc = '2026-05-26T18:00:06.0000000Z'
+                }
+            })
+            $smoke | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fixture.SmokeManifestPath -Encoding UTF8
+
+            $result = Invoke-Validator -Arguments @(
+                '-File', $Validator, '-Version', $fixture.Version, '-RepoRoot', $RepoRoot,
+                '-GitSha', $fixture.GitSha, '-InstallerPath', $fixture.InstallerPath,
+                '-FfmpegSourceBundleManifestPath', $fixture.SourceBundleManifestPath,
+                '-OcctSourceBundleManifestPath', $fixture.OcctSourceBundleManifestPath,
+                '-SmokeManifestPath', $fixture.SmokeManifestPath, '-OutputManifestPath', $fixture.OutputManifestPath,
+                '-MinInstallerBytes', '1'
+            )
+            Assert-True -Condition ($result.ExitCode -eq 0) -Message "Validator must accept rhino_inside_revit_net8 for $tfm. Output: $($result.Output)"
+        } finally {
+            Remove-Item -LiteralPath $fixture.TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Test-ValidatorAcceptsOptionalRhinoInsideRevitNet8ForNet8AndNet10
 
 function Test-ValidatorChecksAntigravityPluginConfigIdentityWhenPresent {
     $fixture = New-ValidatorFixture

@@ -208,7 +208,7 @@ function Assert-SmokeHostSuccess {
     param(
         [object]$HostManifest,
         [string]$Label,
-        [ValidateSet('rhino8_standalone', 'rhino9_standalone', 'rhino_inside_revit')]
+        [ValidateSet('rhino8_standalone', 'rhino9_standalone', 'rhino_inside_revit', 'rhino_inside_revit_net8')]
         [string]$HostKind,
         [string]$ExpectedVersion,
         [string]$ExpectedFileVersion,
@@ -259,6 +259,26 @@ function Assert-SmokeHostSuccess {
         }
         $expectedNativePattern = "(?i)\\packages\\9\.0\\Rook\\$escapedVersion\\RookNative\.rhp$"
         $expectedCompanionPattern = "(?i)\\packages\\9\.0\\Rook\\$escapedVersion\\net8\.0\\Rook\.rhp$"
+    } elseif ($HostKind -eq 'rhino_inside_revit_net8') {
+        $null = Require-JsonField -Json $HostManifest -Field 'revit_version' -Label $Label
+        $null = Require-JsonField -Json $HostManifest -Field 'rhino_inside_version' -Label $Label
+        if ($rhinoVersion -notmatch '^(8|9)\.') {
+            Fail "$Label field 'rhino_version' must start with '8.' or '9.'; actual value: $rhinoVersion"
+        }
+        if ($hostRuntime -ne 'net8.0') {
+            Fail "$Label field 'host_runtime' must be net8.0; actual value: $hostRuntime"
+        }
+        $expectedHostRuntime = 'net8.0'
+        $expectedRhinoInside = $true
+        $expectedProcessName = 'Revit'
+        $expectedTargetFrameworkPattern = '^\.NETCoreApp,Version=v(?:8|10)\.0'
+        if ($rhinoVersion -match '^9\.') {
+            $expectedNativePattern = "(?i)\\packages\\9\.0\\Rook\\$escapedVersion\\RookNative\.rhp$"
+            $expectedCompanionPattern = "(?i)\\packages\\9\.0\\Rook\\$escapedVersion\\net8\.0\\Rook\.rhp$"
+        } else {
+            $expectedNativePattern = '(?i)\\8\.0\\Plug-ins\\RookNative\\RookNative\.rhp$'
+            $expectedCompanionPattern = '(?i)\\8\.0\\Plug-ins\\RookNative\\net8\.0\\Rook\.rhp$'
+        }
     } else {
         $null = Require-JsonField -Json $HostManifest -Field 'revit_version' -Label $Label
         $null = Require-JsonField -Json $HostManifest -Field 'rhino_inside_version' -Label $Label
@@ -382,7 +402,7 @@ function Assert-SmokeHostSuccess {
         }
     }
 
-    if ($HostKind -eq 'rhino_inside_revit') {
+    if ($HostKind -in @('rhino_inside_revit', 'rhino_inside_revit_net8')) {
         Assert-BooleanField -Json $HostManifest -Field 'rookbim_loaded' -Label $Label -Expected $true
         $rookBimAsm = Require-JsonField -Json $HostManifest -Field 'rookbim_assembly' -Label $Label
         $bimPid = Assert-PositiveIntField -Json $rookBimAsm -Field 'processId' -Label "$Label.rookbim_assembly"
@@ -888,6 +908,11 @@ Assert-ManagedAssemblyVersion -Path $rookBimPath -Expected $expectedFileVersion
 Assert-ManagedFileVersion -Path $rookBimPath -Expected $expectedFileVersion
 Assert-FileNewerThanBuildStart -Path $rookBimPath -StartedAt $buildStartedAtValue
 
+$rookBimNet8Path = Require-File -Path (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\RookBim.dll') -Label 'RookBIM net8.0 module'
+Assert-ManagedAssemblyVersion -Path $rookBimNet8Path -Expected $expectedFileVersion
+Assert-ManagedFileVersion -Path $rookBimNet8Path -Expected $expectedFileVersion
+Assert-FileNewerThanBuildStart -Path $rookBimNet8Path -StartedAt $buildStartedAtValue
+
 $gh2OutputDir = Join-Path $RepoRoot 'src\Rook.Gh2\bin\Release\net8.0-windows'
 $gh2AssemblySpecs = @(
     @{ Name = 'Rook.Gh2'; Path = Join-Path $gh2OutputDir 'Rook.Gh2.dll'; Label = 'Rook.Gh2 assembly' },
@@ -1065,6 +1090,10 @@ if ([string]$smokeManifest.rook_version -ne $Version) {
 Assert-SmokeHostSuccess -HostManifest $smokeHosts.rhino8_standalone -Label 'release smoke manifest hosts.rhino8_standalone' -HostKind 'rhino8_standalone' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
 Assert-SmokeHostSuccess -HostManifest $smokeHosts.rhino9_standalone -Label 'release smoke manifest hosts.rhino9_standalone' -HostKind 'rhino9_standalone' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
 Assert-SmokeHostSuccess -HostManifest $smokeHosts.rhino_inside_revit -Label 'release smoke manifest hosts.rhino_inside_revit' -HostKind 'rhino_inside_revit' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
+$r9RevitProp = $smokeHosts.PSObject.Properties['rhino_inside_revit_net8']
+if ($null -ne $r9RevitProp -and $null -ne $r9RevitProp.Value) {
+    Assert-SmokeHostSuccess -HostManifest $r9RevitProp.Value -Label 'release smoke manifest hosts.rhino_inside_revit_net8' -HostKind 'rhino_inside_revit_net8' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
+}
 $pythonRuntimeEvidence = Assert-PythonRuntimeEvidence -SmokeManifest $smokeManifest
 
 # Use the frozen verification host and production compiler, never another schema.
@@ -1127,6 +1156,13 @@ $releaseManifest = [ordered]@{
         assembly_version = $expectedFileVersion
         file_version = $expectedFileVersion
         sha256 = Get-Sha256 -Path $rookBimPath
+    }
+    rook_bim_net8 = [ordered]@{
+        runtime = 'net8.0'
+        path = $rookBimNet8Path
+        assembly_version = $expectedFileVersion
+        file_version = $expectedFileVersion
+        sha256 = Get-Sha256 -Path $rookBimNet8Path
     }
     rook_gh2 = [ordered]@{
         runtime = 'net8.0-windows'

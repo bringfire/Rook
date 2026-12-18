@@ -28,13 +28,16 @@ namespace Rook.Gh2
     internal sealed record PriorSlotCandidate(
         Guid RhinoObjectGuid,
         BakeSlotKey? SlotKey,
-        string? ResolutionSource);
+        string? ResolutionSource,
+        Guid? BakeObjectGuid = null,
+        bool IsLedgerOwned = false);
 
     internal sealed record PriorSlotIndexResult(
         IReadOnlyDictionary<BakeSlotKey, Guid> SlotToGuid,
         IReadOnlyList<Guid> OrphanGuids,
         IReadOnlySet<BakeSlotKey> CollidedSlots,
-        IReadOnlyList<string> Warnings);
+        IReadOnlyList<string> Warnings,
+        IReadOnlySet<Guid> DetachedCloneGuids);
 
     internal sealed record PriorSlotState(
         Guid RhinoObjectGuid,
@@ -113,12 +116,22 @@ namespace Rook.Gh2
         {
             var slotToCandidates = new Dictionary<BakeSlotKey, List<Guid>>();
             var orphans = new List<Guid>();
+            var detachedClones = new HashSet<Guid>();
             var seenGuids = new HashSet<Guid>();
 
             foreach (var cand in candidates)
             {
                 if (cand.RhinoObjectGuid == Guid.Empty || !seenGuids.Add(cand.RhinoObjectGuid))
                     continue;
+
+                if (!cand.IsLedgerOwned &&
+                    cand.BakeObjectGuid is { } bog &&
+                    bog != Guid.Empty &&
+                    bog != cand.RhinoObjectGuid)
+                {
+                    detachedClones.Add(cand.RhinoObjectGuid);
+                    continue;
+                }
 
                 if (cand.SlotKey is not { } slot || string.IsNullOrEmpty(slot.TwigPath) || slot.ItemIndex < 0)
                 {
@@ -154,7 +167,72 @@ namespace Rook.Gh2
                 }
             }
 
-            return new PriorSlotIndexResult(resolved, orphans, collided, warnings);
+            return new PriorSlotIndexResult(resolved, orphans, collided, warnings, detachedClones);
+        }
+
+        private static readonly HashSet<string> CanonicalIdentityUserStringKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "rook:canonical_id",
+            "rook:derived_from",
+            "rook:identity_source",
+            "rook:identity_epoch",
+        };
+
+        public static IReadOnlyDictionary<string, string> BuildFallbackCarryOverMetadata(
+            Guid priorRhinoObjectGuid,
+            IEnumerable<(string Key, string? Value)> priorUserStrings,
+            IEnumerable<string> priorManagedKeys,
+            IReadOnlyDictionary<string, string> desiredMetaStrings)
+        {
+            var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ProvenanceUserStringKey,
+                "rook:bake_time",
+            };
+            foreach (var mk in priorManagedKeys)
+            {
+                if (!string.IsNullOrWhiteSpace(mk))
+                    excluded.Add(mk);
+            }
+            foreach (var dk in desiredMetaStrings.Keys)
+            {
+                if (!string.IsNullOrWhiteSpace(dk))
+                    excluded.Add(dk);
+            }
+
+            var carried = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (rawKey, rawVal) in priorUserStrings)
+            {
+                if (string.IsNullOrWhiteSpace(rawKey) || string.IsNullOrEmpty(rawVal))
+                    continue;
+                var key = rawKey.Trim();
+                if (CanonicalIdentityUserStringKeys.Contains(key))
+                {
+                    carried[key] = rawVal;
+                    continue;
+                }
+                if (excluded.Contains(key) ||
+                    key.StartsWith("rook.", StringComparison.OrdinalIgnoreCase) ||
+                    key.StartsWith("speckle.", StringComparison.OrdinalIgnoreCase) ||
+                    key.StartsWith("speckle:", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                carried[key] = rawVal;
+            }
+
+            if (!carried.TryGetValue("rook:canonical_id", out var existingCanonical) ||
+                string.IsNullOrWhiteSpace(existingCanonical))
+            {
+                if (priorRhinoObjectGuid != Guid.Empty)
+                {
+                    carried["rook:canonical_id"] = priorRhinoObjectGuid.ToString("D").ToLowerInvariant();
+                    if (!carried.ContainsKey("rook:identity_source"))
+                        carried["rook:identity_source"] = "gh2_bake_slot";
+                }
+            }
+
+            return carried;
         }
 
         public static BakeSlotAction DecideSlotAction(

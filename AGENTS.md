@@ -22,7 +22,7 @@
 - Do not claim build verification unless you actually have the Rhino/MFC toolchain
 - If a change crosses the native/managed boundary, keep both sides consistent and state that dependency explicitly
 - Revit API references must remain isolated to `src/RookBim`; do not add Autodesk/Revit references to `src/Rook`
-- `src/RookBim/RookBim.csproj` is a net48 module that copies `RookBim.dll` into `src/Rook/bin/<Configuration>/net48`; release/local deploy workflows must build it after `src/Rook/Rook.csproj`
+- `src/RookBim/RookBim.csproj` is a multi-targeted (`net48;net8.0-windows`) module that copies `RookBim.dll` into `src/Rook/bin/<Configuration>/net48` and `src/Rook/bin/<Configuration>/net8.0`; release/local deploy workflows must build it after `src/Rook/Rook.csproj`
 
 ## Codex App Notes
 - When emitting Codex app directives in final responses, use forward-slash absolute Windows paths, for example `<repo>`. Do not use backslash paths like `C:\Users\...` inside directive attributes; they can be parsed as invalid escapes by the app after task completion.

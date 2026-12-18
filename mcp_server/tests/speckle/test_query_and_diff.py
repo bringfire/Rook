@@ -1068,4 +1068,44 @@ def test_diff_bounds_cap_duplicate_shards_and_submicron_consistency(
     assert "minX" not in out[0]
 
 
+def test_diff_ignores_volatile_rook_identity_keys_but_keeps_derived_from() -> None:
+    base = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "elem-1",
+            "properties.rook:identity_source": "exact_uuid",
+            "properties.User Strings.rook:identity_epoch": "1",
+            "properties.rook:derived_from": '["00000000-0000-4000-8000-000000000001"]',
+            "properties.role": "VaultRib",
+        }
+    ]
+    target_volatile_only = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "elem-1",
+            "properties.rook:identity_source": "command_lineage",
+            "properties.User Strings.rook:identity_epoch": "2",
+            "properties.rook:derived_from": '["00000000-0000-4000-8000-000000000001"]',
+            "properties.role": "VaultRib",
+        }
+    ]
+    unchanged_diff = diff_element_sets(base, target_volatile_only)
+    assert unchanged_diff["summary"] == {"addedCount": 0, "removedCount": 0, "modifiedCount": 0, "unchangedCount": 1}
+
+    target_lineage_changed = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "elem-1",
+            "properties.rook:identity_source": "command_lineage",
+            "properties.User Strings.rook:identity_epoch": "2",
+            "properties.rook:derived_from": '["00000000-0000-4000-8000-000000000099"]',
+            "properties.role": "VaultRib",
+        }
+    ]
+    modified_diff = diff_element_sets(base, target_lineage_changed)
+    assert modified_diff["summary"] == {"addedCount": 0, "removedCount": 0, "modifiedCount": 1, "unchangedCount": 0}
+    assert set(modified_diff["modified"][0]["propertyDeltas"]) == {"properties.rook:derived_from"}
+
+
+
 

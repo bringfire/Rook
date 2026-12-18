@@ -9,6 +9,7 @@
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -493,10 +494,759 @@ void CSessionRecorder::CSessionWatcher::OnCloseDocument(CRhinoDoc& /*doc*/)
 }
 
 void CSessionRecorder::CSessionWatcher::OnEndOpenDocument(
-    CRhinoDoc& doc, const wchar_t* /*filename*/, BOOL /*bMerge*/, BOOL /*bReference*/)
+    CRhinoDoc& doc, const wchar_t* /*filename*/, BOOL bMerge, BOOL bReference)
 {
+    if (bMerge || bReference) return;
     if (!m_owner.m_running.load()) return;
     m_owner.StartSession(doc);
+}
+
+// ════════════════════════════════════════════════════════════════════
+// CLineageObserver — Lightweight Object Lineage Ring Buffer
+// ════════════════════════════════════════════════════════════════════
+
+namespace {
+
+bool IsUndoOrRedoCmdName(const wchar_t* name)
+{
+    if (!name || !*name) return false;
+    return (_wcsicmp(name, L"Undo") == 0
+         || _wcsicmp(name, L"Redo") == 0
+         || _wcsicmp(name, L"UndoMultiple") == 0);
+}
+
+std::string ToLowerAscii(std::string s)
+{
+    for (char& ch : s)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return s;
+}
+
+bool IsAllowlistedLineageKey(const std::string& key)
+{
+    static const char* const kAllowlist[] = {
+        "rook:canonical_id",
+        "rook:derived_from",
+        "rook:identity_source",
+        "rook:identity_epoch",
+        "field_note",
+        "subsystem",
+        "role",
+        "category",
+        "material_intent",
+        "clearance_rule",
+        "design_option"
+    };
+    for (const char* k : kAllowlist)
+    {
+        if (key == k)
+            return true;
+    }
+    return false;
+}
+
+std::string CurrentUtcIso8601()
+{
+    auto now = std::chrono::system_clock::now();
+    auto tt = std::chrono::system_clock::to_time_t(now);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now.time_since_epoch()) % 1000;
+    struct tm utc{};
+    gmtime_s(&utc, &tt);
+
+    std::ostringstream oss;
+    oss << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S")
+        << '.' << std::setfill('0') << std::setw(3) << ms.count() << 'Z';
+    return oss.str();
+}
+
+size_t FrameEntryCount(const LineageFrame& f)
+{
+    return f.deleted.size() + f.added.size() + f.undeleted.size() + f.replaced.size();
+}
+
+bool FrameHasAnyMutation(const LineageFrame& f)
+{
+    return f.totalDeletedCount > 0
+        || f.totalAddedCount > 0
+        || f.totalUndeletedCount > 0
+        || f.totalReplacedCount > 0;
+}
+
+} // anonymous namespace
+
+CLineageObserver::~CLineageObserver()
+{
+    Stop();
+}
+
+CLineageObserver& CLineageObserver::Instance()
+{
+    static CLineageObserver instance;
+    return instance;
+}
+
+void CLineageObserver::Start(ON_UUID /*pluginId*/)
+{
+    if (m_running.load(std::memory_order_acquire))
+        return;
+
+    m_watcher = std::make_unique<CLineageWatcher>(*this);
+    m_watcher->Register();
+    m_watcher->Enable(TRUE);
+    m_running.store(true, std::memory_order_release);
+
+    if (CRhinoDoc* pDoc = GetDocument())
+        m_lastActiveDocSn = pDoc->RuntimeSerialNumber();
+}
+
+void CLineageObserver::Stop()
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+
+    m_running.store(false, std::memory_order_release);
+
+    if (m_watcher)
+    {
+        m_watcher->Enable(FALSE);
+        m_watcher->UnRegister();
+        m_watcher.reset();
+    }
+
+    m_pendingByDoc.clear();
+    m_replaceToken = TransientReplaceToken{};
+    m_lastActiveDocSn = 0;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_docBuffers.clear();
+    m_undoSnToDocSn.clear();
+}
+
+LineageQueryResult CLineageObserver::QueryLineage(
+    unsigned int docSn, uint64_t sinceSeq, bool includeReverted) const
+{
+    LineageQueryResult res;
+    res.documentSerialNumber = docSn;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_docBuffers.find(docSn);
+    if (it == m_docBuffers.end())
+        return res;
+
+    const DocLineageBuffer& buf = it->second;
+    res.latestSeq = buf.latestSeq;
+    res.oldestSeq = buf.oldestSeq;
+    res.evictedFrameCount = buf.evictedFrameCount;
+    res.truncatedCursor = (sinceSeq > 0 && buf.oldestSeq > 0 && (sinceSeq + 1) < buf.oldestSeq);
+
+    for (const auto& frame : buf.frames)
+    {
+        if (frame.seq <= sinceSeq)
+            continue;
+        if (!includeReverted && frame.revertedByUndo)
+            continue;
+        res.frames.push_back(frame);
+    }
+    return res;
+}
+
+CLineageObserver::PendingLineageState& CLineageObserver::EnsurePendingFrameForObjectEvent(
+    unsigned int docSn)
+{
+    auto& pending = m_pendingByDoc[docSn];
+    if (!pending.active)
+    {
+        pending = PendingLineageState{};
+        pending.active = true;
+        pending.openedByUndoOnly = false;
+        pending.commandDepth = 0;
+        pending.docSn = docSn;
+        pending.frame.docSn = docSn;
+        pending.frame.timestamp = CurrentUtcIso8601();
+        pending.frame.source = CSessionRecorder::Instance().IsMcpRequest()
+            ? CommandSource::Mcp
+            : CommandSource::User;
+        pending.frame.commandName = pending.frame.source == CommandSource::Mcp
+            ? "mcp_implicit"
+            : "implicit";
+    }
+    return pending;
+}
+
+void CLineageObserver::CommitPendingFrameLocked(PendingLineageState& pending)
+{
+    if (!pending.active)
+        return;
+
+    if (FrameHasAnyMutation(pending.frame))
+        AppendFrameToDocBuffer(std::move(pending.frame));
+
+    pending = PendingLineageState{};
+}
+
+void CLineageObserver::AppendFrameToDocBuffer(LineageFrame&& frame)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    DocLineageBuffer& buf = m_docBuffers[frame.docSn];
+    const uint64_t seq = buf.nextSeq++;
+    frame.seq = seq;
+
+    for (unsigned int undoSn : frame.undoRecordSerials)
+    {
+        if (undoSn == 0)
+            continue;
+        buf.undoSnToSeqs[undoSn].push_back(seq);
+        m_undoSnToDocSn[undoSn] = frame.docSn;
+    }
+
+    buf.frames.push_back(std::move(frame));
+    buf.latestSeq = seq;
+    if (buf.oldestSeq == 0)
+        buf.oldestSeq = seq;
+
+    while (buf.frames.size() > kMaxFramesPerDoc)
+    {
+        LineageFrame evicted = std::move(buf.frames.front());
+        buf.frames.erase(buf.frames.begin());
+        buf.evictedFrameCount++;
+
+        for (unsigned int undoSn : evicted.undoRecordSerials)
+        {
+            auto mapIt = buf.undoSnToSeqs.find(undoSn);
+            if (mapIt == buf.undoSnToSeqs.end())
+                continue;
+            auto& seqs = mapIt->second;
+            seqs.erase(std::remove(seqs.begin(), seqs.end(), evicted.seq), seqs.end());
+            if (seqs.empty())
+            {
+                buf.undoSnToSeqs.erase(mapIt);
+                auto docIt = m_undoSnToDocSn.find(undoSn);
+                if (docIt != m_undoSnToDocSn.end() && docIt->second == evicted.docSn)
+                    m_undoSnToDocSn.erase(docIt);
+            }
+        }
+    }
+
+    buf.oldestSeq = buf.frames.empty() ? 0 : buf.frames.front().seq;
+}
+
+LineageObjectSummary CLineageObserver::CaptureSummary(CRhinoDoc& doc, const CRhinoObject& obj)
+{
+    LineageObjectSummary s;
+    s.uuid = ToLowerAscii(UuidToString(obj.Attributes().m_uuid));
+    s.geometryType = ObjectTypeToString(obj.ObjectType());
+
+    const int layerIdx = obj.Attributes().m_layer_index;
+    if (layerIdx >= 0 && layerIdx < doc.m_layer_table.LayerCount())
+    {
+        ON_wString wPath;
+        doc.m_layer_table.GetLayerPathName(layerIdx, wPath);
+        if (!wPath.IsEmpty())
+            s.layerPath = WideToUtf8(wPath);
+    }
+
+    const ON_BoundingBox bb = obj.BoundingBox();
+    if (bb.IsValid())
+    {
+        s.bbox = {
+            bb.m_min.x, bb.m_min.y, bb.m_min.z,
+            bb.m_max.x, bb.m_max.y, bb.m_max.z
+        };
+        s.bboxValid = true;
+    }
+
+    ON_ClassArray<ON_wString> keys;
+    obj.Attributes().GetUserStringKeys(keys);
+    for (int i = 0; i < keys.Count() && s.userStrings.size() < kMaxAllowlistedUserStrings; ++i)
+    {
+        const std::string keyUtf8 = WideToUtf8(keys[i]);
+        if (!IsAllowlistedLineageKey(keyUtf8))
+            continue;
+        ON_wString val;
+        if (obj.Attributes().GetUserString(keys[i], val))
+        {
+            std::string valUtf8 = WideToUtf8(val);
+            if (valUtf8.size() <= kMaxUserStringValueBytes)
+                s.userStrings.emplace(keyUtf8, std::move(valUtf8));
+        }
+    }
+
+    return s;
+}
+
+void CLineageObserver::HandleBeginCommand(
+    const CRhinoCommand& command, const CRhinoCommandContext& context)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+
+    const wchar_t* wName = command.EnglishCommandName();
+    if (IsUndoOrRedoCmdName(wName))
+        return;
+
+    CRhinoDoc* pDoc = context.Document();
+    const unsigned int docSn = pDoc ? pDoc->RuntimeSerialNumber() : 0;
+    if (docSn == 0)
+        return;
+
+    m_lastActiveDocSn = docSn;
+    auto& pending = m_pendingByDoc[docSn];
+    if (pending.commandDepth == 0)
+    {
+        if (pending.active && pending.openedByUndoOnly)
+            CommitPendingFrameLocked(pending);
+
+        pending = PendingLineageState{};
+        pending.active = true;
+        pending.openedByUndoOnly = false;
+        pending.commandDepth = 1;
+        pending.docSn = docSn;
+        pending.frame.docSn = docSn;
+        pending.frame.timestamp = CurrentUtcIso8601();
+        pending.frame.source = CSessionRecorder::Instance().IsMcpRequest()
+            ? CommandSource::Mcp
+            : CommandSource::User;
+        pending.frame.commandName = WideToUtf8(wName);
+    }
+    else
+    {
+        pending.commandDepth++;
+    }
+}
+
+void CLineageObserver::HandleEndCommand(
+    const CRhinoCommand& command, const CRhinoCommandContext& context, CRhinoCommand::result rc)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+
+    const wchar_t* wName = command.EnglishCommandName();
+    if (IsUndoOrRedoCmdName(wName))
+        return;
+
+    CRhinoDoc* pDoc = context.Document();
+    const unsigned int docSn = pDoc ? pDoc->RuntimeSerialNumber() : m_lastActiveDocSn;
+    if (docSn == 0)
+        return;
+
+    auto it = m_pendingByDoc.find(docSn);
+    if (it == m_pendingByDoc.end())
+        return;
+
+    PendingLineageState& pending = it->second;
+    if (!pending.active || pending.openedByUndoOnly || pending.commandDepth <= 0)
+        return;
+
+    pending.commandDepth--;
+    if (pending.commandDepth == 0)
+    {
+        if (m_replaceToken.active && m_replaceToken.docSn == docSn)
+            m_replaceToken = TransientReplaceToken{};
+        if (rc == CRhinoCommand::cancel)
+            pending.frame.revertedByUndo = true;
+        CommitPendingFrameLocked(pending);
+    }
+}
+
+void CLineageObserver::HandleUndoEvent(
+    CRhinoEventWatcher::undo_event event, unsigned int undoSn, const CRhinoCommand* cmd)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+
+    auto resolveRecordingDocSn = [&]() -> unsigned int {
+        for (const auto& kv : m_pendingByDoc)
+        {
+            if (kv.second.active && kv.second.commandDepth > 0)
+                return kv.first;
+        }
+        if (CRhinoDoc* pReqDoc = GetDocument())
+            return pReqDoc->RuntimeSerialNumber();
+        if (CRhinoDoc* pActive = RhinoApp().ActiveDoc())
+            return pActive->RuntimeSerialNumber();
+        return m_lastActiveDocSn;
+    };
+
+    switch (event)
+    {
+    case CRhinoEventWatcher::begin_recording:
+    {
+        const unsigned int docSn = resolveRecordingDocSn();
+        if (docSn == 0)
+            return;
+
+        m_lastActiveDocSn = docSn;
+        auto& pending = m_pendingByDoc[docSn];
+        if (!pending.active)
+        {
+            pending = PendingLineageState{};
+            pending.active = true;
+            pending.openedByUndoOnly = true;
+            pending.undoNestDepth = 1;
+            pending.docSn = docSn;
+            pending.frame.docSn = docSn;
+            pending.frame.timestamp = CurrentUtcIso8601();
+            pending.frame.source = CSessionRecorder::Instance().IsMcpRequest()
+                ? CommandSource::Mcp
+                : CommandSource::User;
+            if (cmd && cmd->EnglishCommandName() && *cmd->EnglishCommandName())
+                pending.frame.commandName = WideToUtf8(cmd->EnglishCommandName());
+            else
+                pending.frame.commandName = (pending.frame.source == CommandSource::Mcp)
+                    ? "mcp_undo_record"
+                    : "undo_record";
+        }
+        else if (pending.openedByUndoOnly)
+        {
+            pending.undoNestDepth++;
+        }
+
+        if (undoSn != 0 &&
+            std::find(pending.frame.undoRecordSerials.begin(),
+                      pending.frame.undoRecordSerials.end(),
+                      undoSn) == pending.frame.undoRecordSerials.end())
+        {
+            pending.frame.undoRecordSerials.push_back(undoSn);
+        }
+        break;
+    }
+
+    case CRhinoEventWatcher::end_recording:
+    {
+        unsigned int targetDocSn = 0;
+        for (const auto& kv : m_pendingByDoc)
+        {
+            if (kv.second.active && kv.second.openedByUndoOnly)
+            {
+                const auto& sns = kv.second.frame.undoRecordSerials;
+                if (undoSn != 0 && std::find(sns.begin(), sns.end(), undoSn) != sns.end())
+                {
+                    targetDocSn = kv.first;
+                    break;
+                }
+                if (targetDocSn == 0)
+                    targetDocSn = kv.first;
+            }
+        }
+        if (targetDocSn == 0)
+            targetDocSn = resolveRecordingDocSn();
+        if (targetDocSn == 0)
+            return;
+
+        auto it = m_pendingByDoc.find(targetDocSn);
+        if (it == m_pendingByDoc.end())
+            return;
+
+        PendingLineageState& pending = it->second;
+        if (!pending.active || !pending.openedByUndoOnly)
+            return;
+
+        if (pending.undoNestDepth > 0)
+            pending.undoNestDepth--;
+
+        if (pending.undoNestDepth == 0)
+        {
+            if (m_replaceToken.active && m_replaceToken.docSn == targetDocSn)
+                m_replaceToken = TransientReplaceToken{};
+            CommitPendingFrameLocked(pending);
+        }
+        break;
+    }
+
+    case CRhinoEventWatcher::begin_undo:
+    case CRhinoEventWatcher::end_undo:
+    case CRhinoEventWatcher::begin_redo:
+    case CRhinoEventWatcher::end_redo:
+    {
+        if (undoSn == 0)
+            return;
+        const bool reverted = (event == CRhinoEventWatcher::begin_undo ||
+                               event == CRhinoEventWatcher::end_undo);
+        for (auto& kv : m_pendingByDoc)
+        {
+            if (!kv.second.active)
+                continue;
+            const auto& sns = kv.second.frame.undoRecordSerials;
+            if (std::find(sns.begin(), sns.end(), undoSn) != sns.end())
+                kv.second.frame.revertedByUndo = reverted;
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto docIt = m_undoSnToDocSn.find(undoSn);
+        if (docIt == m_undoSnToDocSn.end())
+            return;
+        auto bufIt = m_docBuffers.find(docIt->second);
+        if (bufIt == m_docBuffers.end())
+            return;
+        auto seqIt = bufIt->second.undoSnToSeqs.find(undoSn);
+        if (seqIt == bufIt->second.undoSnToSeqs.end())
+            return;
+        for (uint64_t seq : seqIt->second)
+        {
+            for (auto& frame : bufIt->second.frames)
+            {
+                if (frame.seq == seq)
+                    frame.revertedByUndo = reverted;
+            }
+        }
+        break;
+    }
+
+    case CRhinoEventWatcher::purge_record:
+    {
+        if (undoSn == 0)
+            return;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto docIt = m_undoSnToDocSn.find(undoSn);
+        if (docIt != m_undoSnToDocSn.end())
+        {
+            auto bufIt = m_docBuffers.find(docIt->second);
+            if (bufIt != m_docBuffers.end())
+                bufIt->second.undoSnToSeqs.erase(undoSn);
+            m_undoSnToDocSn.erase(docIt);
+        }
+        break;
+    }
+
+    default:
+        break;
+    }
+}
+
+void CLineageObserver::HandleAddObject(
+    CRhinoDoc& doc, CRhinoObject& object, bool isUndelete)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+    if (doc.UndoActive() || doc.RedoActive())
+        return;
+
+    const unsigned int docSn = doc.RuntimeSerialNumber();
+    m_lastActiveDocSn = docSn;
+
+    const bool hadActiveFrame = (m_pendingByDoc.count(docSn) && m_pendingByDoc[docSn].active);
+    PendingLineageState& pending = EnsurePendingFrameForObjectEvent(docSn);
+
+    if (m_replaceToken.active &&
+        m_replaceToken.expectAddOrUndelete &&
+        m_replaceToken.docSn == docSn &&
+        ON_UuidCompare(object.Attributes().m_uuid, m_replaceToken.newUuid) == 0)
+    {
+        if (m_replaceToken.replaceRecordIndex < pending.frame.replaced.size())
+            pending.frame.replaced[m_replaceToken.replaceRecordIndex].newObject = CaptureSummary(doc, object);
+        m_replaceToken.expectAddOrUndelete = false;
+        if (!m_replaceToken.expectDelete)
+            m_replaceToken.active = false;
+        if (!hadActiveFrame && !pending.openedByUndoOnly && pending.commandDepth == 0 && !m_replaceToken.active)
+            CommitPendingFrameLocked(pending);
+        return;
+    }
+
+    if (isUndelete)
+        pending.frame.totalUndeletedCount++;
+    else
+        pending.frame.totalAddedCount++;
+
+    if (FrameEntryCount(pending.frame) < kMaxEntriesPerFrame)
+    {
+        auto summary = CaptureSummary(doc, object);
+        if (isUndelete)
+            pending.frame.undeleted.push_back(std::move(summary));
+        else
+            pending.frame.added.push_back(std::move(summary));
+    }
+    else
+    {
+        pending.frame.truncated = true;
+    }
+
+    if (!hadActiveFrame && !pending.openedByUndoOnly && pending.commandDepth == 0)
+        CommitPendingFrameLocked(pending);
+}
+
+void CLineageObserver::HandleDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+    if (doc.UndoActive() || doc.RedoActive())
+        return;
+
+    const unsigned int docSn = doc.RuntimeSerialNumber();
+    m_lastActiveDocSn = docSn;
+
+    const bool hadActiveFrame = (m_pendingByDoc.count(docSn) && m_pendingByDoc[docSn].active);
+    PendingLineageState& pending = EnsurePendingFrameForObjectEvent(docSn);
+
+    if (m_replaceToken.active &&
+        m_replaceToken.expectDelete &&
+        m_replaceToken.docSn == docSn &&
+        ON_UuidCompare(object.Attributes().m_uuid, m_replaceToken.oldUuid) == 0)
+    {
+        m_replaceToken.expectDelete = false;
+        if (!m_replaceToken.expectAddOrUndelete)
+            m_replaceToken.active = false;
+        return;
+    }
+
+    pending.frame.totalDeletedCount++;
+    if (FrameEntryCount(pending.frame) < kMaxEntriesPerFrame)
+        pending.frame.deleted.push_back(CaptureSummary(doc, object));
+    else
+        pending.frame.truncated = true;
+
+    if (!hadActiveFrame && !pending.openedByUndoOnly && pending.commandDepth == 0)
+        CommitPendingFrameLocked(pending);
+}
+
+void CLineageObserver::HandleReplaceObject(
+    CRhinoDoc& doc, CRhinoObject& oldObject, CRhinoObject& newObject)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+    if (doc.UndoActive() || doc.RedoActive())
+        return;
+
+    const unsigned int docSn = doc.RuntimeSerialNumber();
+    m_lastActiveDocSn = docSn;
+
+    PendingLineageState& pending = EnsurePendingFrameForObjectEvent(docSn);
+    pending.frame.totalReplacedCount++;
+
+    size_t recordIndex = pending.frame.replaced.size();
+    if (FrameEntryCount(pending.frame) < kMaxEntriesPerFrame)
+    {
+        LineageReplaceSummary rec;
+        rec.oldObject = CaptureSummary(doc, oldObject);
+        rec.newObject = CaptureSummary(doc, newObject);
+        pending.frame.replaced.push_back(std::move(rec));
+    }
+    else
+    {
+        pending.frame.truncated = true;
+    }
+
+    m_replaceToken = TransientReplaceToken{};
+    m_replaceToken.active = true;
+    m_replaceToken.docSn = docSn;
+    m_replaceToken.oldUuid = oldObject.Attributes().m_uuid;
+    m_replaceToken.newUuid = newObject.Attributes().m_uuid;
+    m_replaceToken.expectDelete = true;
+    m_replaceToken.expectAddOrUndelete = true;
+    m_replaceToken.replaceRecordIndex = recordIndex;
+}
+
+void CLineageObserver::HandleObjectReplaced(
+    unsigned int docSn, unsigned int /*deletedSn*/, unsigned int /*addedSn*/)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+
+    if (m_replaceToken.active && m_replaceToken.docSn == docSn)
+        m_replaceToken = TransientReplaceToken{};
+
+    auto it = m_pendingByDoc.find(docSn);
+    if (it != m_pendingByDoc.end() &&
+        it->second.active &&
+        !it->second.openedByUndoOnly &&
+        it->second.commandDepth == 0 &&
+        (it->second.frame.commandName == "implicit" || it->second.frame.commandName == "mcp_implicit"))
+    {
+        CommitPendingFrameLocked(it->second);
+    }
+}
+
+void CLineageObserver::HandleCloseDocument(unsigned int docSn)
+{
+    m_pendingByDoc.erase(docSn);
+    if (m_replaceToken.active && m_replaceToken.docSn == docSn)
+        m_replaceToken = TransientReplaceToken{};
+    if (m_lastActiveDocSn == docSn)
+        m_lastActiveDocSn = 0;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_docBuffers.erase(docSn);
+    for (auto it = m_undoSnToDocSn.begin(); it != m_undoSnToDocSn.end(); )
+    {
+        if (it->second == docSn)
+            it = m_undoSnToDocSn.erase(it);
+        else
+            ++it;
+    }
+}
+
+// ─── CLineageWatcher overrides ──────────────────────────────────────
+
+CLineageObserver::CLineageWatcher::CLineageWatcher(CLineageObserver& owner)
+    : m_owner(owner)
+{
+}
+
+void CLineageObserver::CLineageWatcher::OnBeginCommand(
+    const CRhinoCommand& command, const CRhinoCommandContext& context)
+{
+    m_owner.HandleBeginCommand(command, context);
+}
+
+void CLineageObserver::CLineageWatcher::OnEndCommand(
+    const CRhinoCommand& command, const CRhinoCommandContext& context, CRhinoCommand::result rc)
+{
+    m_owner.HandleEndCommand(command, context, rc);
+}
+
+void CLineageObserver::CLineageWatcher::UndoEvent(
+#ifdef ON_RUNTIME_APPLE
+    const CRhinoDoc& /*doc*/,
+#endif
+    CRhinoEventWatcher::undo_event event,
+    unsigned int undo_record_serialnumber,
+    const CRhinoCommand* cmd)
+{
+    m_owner.HandleUndoEvent(event, undo_record_serialnumber, cmd);
+}
+
+void CLineageObserver::CLineageWatcher::OnAddObject(CRhinoDoc& doc, CRhinoObject& object)
+{
+    m_owner.HandleAddObject(doc, object, false);
+}
+
+void CLineageObserver::CLineageWatcher::OnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
+{
+    m_owner.HandleDeleteObject(doc, object);
+}
+
+void CLineageObserver::CLineageWatcher::OnUnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
+{
+    m_owner.HandleAddObject(doc, object, true);
+}
+
+void CLineageObserver::CLineageWatcher::OnReplaceObject(
+    CRhinoDoc& doc, CRhinoObject& old_object, CRhinoObject& new_object)
+{
+    m_owner.HandleReplaceObject(doc, old_object, new_object);
+}
+
+void CLineageObserver::CLineageWatcher::OnObjectReplaced(
+    unsigned int rhino_doc_serial_number,
+    unsigned int deleted_object_sn,
+    unsigned int added_object_sn)
+{
+    m_owner.HandleObjectReplaced(rhino_doc_serial_number, deleted_object_sn, added_object_sn);
+}
+
+void CLineageObserver::CLineageWatcher::OnEndOpenDocument(
+    CRhinoDoc& doc, const wchar_t* /*filename*/, BOOL bMerge, BOOL bReference)
+{
+    if (bMerge || bReference)
+        return;
+    m_owner.m_lastActiveDocSn = doc.RuntimeSerialNumber();
+}
+
+void CLineageObserver::CLineageWatcher::OnCloseDocument(CRhinoDoc& doc)
+{
+    m_owner.HandleCloseDocument(doc.RuntimeSerialNumber());
 }
 
 } // namespace Rook

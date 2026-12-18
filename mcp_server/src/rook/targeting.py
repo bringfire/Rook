@@ -680,6 +680,8 @@ _ALL_KNOWN_TOOLS = {
     "rhino_views",
     "rhino_views_restore",
     "rhino_views_save",
+    "rook_classify_and_tag",
+    "rook_reconcile_changes",
     "rookbim_active_document",
     "rookbim_clear_selection",
     "rookbim_document_catalog",

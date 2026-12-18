@@ -485,24 +485,34 @@ Assert.Contains(""required"", member);";
         }
 
         [Fact]
-        public void RookBimProject_TargetsNet48AndReferencesRevitApisPrivately()
+        public void RookBimProject_TargetsNet48AndNet8AndReferencesRevitApisWithoutCopyingRuntimeDlls()
         {
             var project = LoadProject("src/RookBim/RookBim.csproj");
             var rookProject = LoadProject("src/Rook/Rook.csproj");
             var text = Read("src/RookBim/RookBim.csproj");
 
-            Assert.Equal("net48", ValueOf(project, "TargetFramework"));
+            Assert.Equal("net48;net8.0-windows", ValueOf(project, "TargetFrameworks"));
+            Assert.Equal("x64", ValueOf(project, "PlatformTarget"));
             Assert.Equal("enable", ValueOf(project, "Nullable"));
             Assert.Equal("latest", ValueOf(project, "LangVersion"));
             Assert.Equal(ValueOf(rookProject, "Version"), ValueOf(project, "Version"));
             Assert.Equal("RookBIM", ValueOf(project, "Title"));
+            Assert.DoesNotContain("EnableDynamicLoading", text, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("RhinoInside.Revit", text, StringComparison.OrdinalIgnoreCase);
 
             var projectReference = project.Descendants("ProjectReference").Single();
             Assert.Equal("../Rook/Rook.csproj", NormalizeProjectPath(AttributeValue(projectReference, "Include")));
+            Assert.Equal("false", ValueOf(projectReference, "Private"));
+            Assert.Contains(
+                rookProject.Descendants("InternalsVisibleTo"),
+                element => string.Equals(AttributeValue(element, "Include"), "RookBim.Tests", StringComparison.Ordinal));
 
-            AssertRevitReference(project, "RevitAPI");
-            AssertRevitReference(project, "RevitAPIUI");
+            AssertRevitReference(project, "RevitAPI", "$(RevitInstallDir)");
+            AssertRevitReference(project, "RevitAPIUI", "$(RevitInstallDir)");
+            AssertRevitReference(project, "RevitAPI", "$(RevitNet8InstallDir)");
+            AssertRevitReference(project, "RevitAPIUI", "$(RevitNet8InstallDir)");
+            AssertCompileTimeNuGetReference(project, "Nice3point.Revit.Api.RevitAPI", "2025.4.60");
+            AssertCompileTimeNuGetReference(project, "Nice3point.Revit.Api.RevitAPIUI", "2025.4.60");
         }
 
         [Fact]
@@ -554,15 +564,28 @@ Assert.Contains(""required"", member);";
                 module,
                 ModuleType,
                 "public static void Activate()");
+            var installRevit = ExtractExecutableMember(
+                module,
+                ModuleType,
+                "private static void InstallRevitRuntime()");
+            var installRevitSource = ExtractSourceMember(
+                module,
+                ModuleType,
+                "private static void InstallRevitRuntime()");
 
             Assert.Equal(2, CountOccurrences(activate, "IsLoaded("));
             Assert.Contains("IsLoaded(\"RevitAPIUI\")", activateSource);
             Assert.Contains("IsLoaded(\"RhinoInside.Revit\")", activateSource);
             Assert.Contains("new RookBimUnavailableRuntime", activate);
             Assert.Contains("\"not_rhino_inside\"", activateSource);
-            Assert.Contains("RookBimRuntimeRegistry.Install", activate);
-            Assert.Contains("new RevitRookBimRuntime()", activate);
+            Assert.Contains("InstallRevitRuntime();", activate);
+            Assert.Matches(
+                @"\[MethodImpl\(MethodImplOptions\.NoInlining\)\]\s*private static void InstallRevitRuntime\(\)",
+                module);
+            Assert.Contains("RookBimRuntimeRegistry.Install", installRevit);
+            Assert.Contains("new RevitRookBimRuntime()", installRevit);
             Assert.Contains("\"RookBim.dll\"", activateSource);
+            Assert.Contains("\"RookBim.dll\"", installRevitSource);
         }
 
         [Fact]
@@ -1442,7 +1465,9 @@ Assert.Contains(""required"", member);";
 
             Assert.Contains("CopyRookBimToRookRuntime", text);
             Assert.Contains("AfterTargets=\"Build\"", text);
-            Assert.Contains("../Rook/bin/$(Configuration)/$(TargetFramework)", NormalizeProjectPath(text));
+            Assert.Contains("'$(TargetFramework)' != ''", text);
+            Assert.Contains("../Rook/bin/$(Configuration)/net48", NormalizeProjectPath(text));
+            Assert.Contains("../Rook/bin/$(Configuration)/net8.0", NormalizeProjectPath(text));
             Assert.Contains("Exists('$(RookRuntimeDir)')", text);
             Assert.Contains("$(TargetPath)", text);
             Assert.Contains("$(TargetDir)$(TargetName).pdb", text);
@@ -1453,10 +1478,13 @@ Assert.Contains(""required"", member);";
         {
             var text = Read("src/Rook/Rook.csproj");
 
-            Assert.Contains("../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.dll", NormalizeProjectPath(text));
-            Assert.Contains("../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.pdb", NormalizeProjectPath(text));
-            Assert.Contains("Exists('../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.dll')", NormalizeProjectPath(text));
-            Assert.Contains("Exists('../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.pdb')", NormalizeProjectPath(text));
+            Assert.Contains("../RookBim/bin/$(Configuration)/net48/RookBim.dll", NormalizeProjectPath(text));
+            Assert.Contains("../RookBim/bin/$(Configuration)/net48/RookBim.pdb", NormalizeProjectPath(text));
+            Assert.Contains("../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.dll", NormalizeProjectPath(text));
+            Assert.Contains("../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.pdb", NormalizeProjectPath(text));
+            Assert.Contains("'$(TargetFramework)' == 'net48' And Exists('../RookBim/bin/$(Configuration)/net48/RookBim.dll')", NormalizeProjectPath(text));
+            Assert.Contains("'$(TargetFramework)' == 'net8.0' And Exists('../RookBim/bin/$(Configuration)/net8.0-windows/RookBim.dll')", NormalizeProjectPath(text));
+            Assert.DoesNotContain("$(TargetFramework)/RookBim", NormalizeProjectPath(text));
             Assert.Contains("<Link>RookBim.dll</Link>", text);
             Assert.Contains("<Link>RookBim.pdb</Link>", text);
             Assert.Contains("<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>", text);
@@ -1903,14 +1931,26 @@ Assert.Contains(""required"", member);";
             AssertNoRevitTypeReferences(source);
         }
 
-        private static void AssertRevitReference(XDocument project, string include)
+        private static void AssertRevitReference(XDocument project, string include, string expectedDirToken)
         {
             var reference = project
                 .Descendants("Reference")
-                .Single(element => string.Equals(AttributeValue(element, "Include"), include, StringComparison.OrdinalIgnoreCase));
+                .Single(element =>
+                    string.Equals(AttributeValue(element, "Include"), include, StringComparison.OrdinalIgnoreCase) &&
+                    ValueOf(element, "HintPath").IndexOf(expectedDirToken, StringComparison.Ordinal) >= 0);
 
-            Assert.Contains("$(RevitInstallDir)", ValueOf(reference, "HintPath"));
             Assert.Equal("false", ValueOf(reference, "Private"));
+        }
+
+        private static void AssertCompileTimeNuGetReference(XDocument project, string packageId, string expectedVersion)
+        {
+            var reference = project
+                .Descendants("PackageReference")
+                .Single(element => string.Equals(AttributeValue(element, "Include"), packageId, StringComparison.Ordinal));
+
+            Assert.Equal(expectedVersion, AttributeValue(reference, "Version"));
+            Assert.Equal("runtime", AttributeValue(reference, "ExcludeAssets"));
+            Assert.Equal("all", AttributeValue(reference, "PrivateAssets"));
         }
 
         private static XDocument LoadProject(string relativePath)

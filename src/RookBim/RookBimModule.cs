@@ -2,6 +2,7 @@ using Rook.Bim;
 using RookBim.Revit;
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace RookBim
 {
@@ -22,6 +23,12 @@ namespace RookBim
                 return;
             }
 
+            InstallRevitRuntime();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void InstallRevitRuntime()
+        {
             RookBimRuntimeRegistry.Install(new RevitRookBimRuntime(), "RookBim.dll");
         }
 

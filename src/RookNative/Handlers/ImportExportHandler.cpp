@@ -3832,9 +3832,132 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
                 if (kv.second->Geometry())
                     HashObjectComponentToSha(digestHasher, *kv.second->Geometry());
             }
+            // Resolve staged Speckle application_id per top-level export root before
+            // digest computation (order-independent 2-pass reservedUuids check).
+            // Never remap uniqueMembersById (ON::idef_object) so SetInstanceGeometryIdList stays aligned.
+            auto tryParseLowercaseRfc4122Uuid = [](const std::string& raw, ON_UUID& outUuid) -> bool {
+                if (raw.size() != 36)
+                    return false;
+                for (size_t i = 0; i < 36; ++i)
+                {
+                    const unsigned char c = static_cast<unsigned char>(raw[i]);
+                    if (i == 8 || i == 13 || i == 18 || i == 23)
+                    {
+                        if (c != '-')
+                            return false;
+                    }
+                    else
+                    {
+                        const bool isDigit = (c >= '0' && c <= '9');
+                        const bool isLowerHex = (c >= 'a' && c <= 'f');
+                        if (!isDigit && !isLowerHex)
+                            return false;
+                    }
+                }
+                const ON_UUID parsed = ON_UuidFromString(raw.c_str());
+                if (ON_UuidIsNil(parsed))
+                    return false;
+                outUuid = parsed;
+                return true;
+            };
+            auto uuidToLower = [](const ON_UUID& uuid) -> std::string {
+                std::string s = UuidToString(uuid);
+                for (char& ch : s)
+                {
+                    if (ch >= 'A' && ch <= 'Z')
+                        ch = static_cast<char>(ch - 'A' + 'a');
+                }
+                return s;
+            };
+
+            struct RootStagedResolution
+            {
+                ON_UUID stagedUuid = ON_nil_uuid;
+                bool remapped = false;
+            };
+            std::map<ON_UUID, RootStagedResolution, Rook::UuidLess> rootStagedByObjId;
+            std::vector<nlohmann::json> canonicalIdCollisions;
+            int canonicalIdRemapCount = 0;
+
+            std::set<ON_UUID, Rook::UuidLess> reservedUuids;
+            for (const auto& kv : uniqueMembersById)
+                reservedUuids.insert(kv.first);
+
+            std::set<ON_UUID, Rook::UuidLess> allLiveRootIds;
+            for (const CRhinoObject* obj : exportRoots)
+                allLiveRootIds.insert(obj->Attributes().m_uuid);
+
+            struct CrossRemapCandidate
+            {
+                ON_UUID liveId = ON_nil_uuid;
+                ON_UUID claimedCanonicalId = ON_nil_uuid;
+            };
+            std::vector<CrossRemapCandidate> crossCandidates;
+
+            // Pass 1: reserve all live UUIDs that are unstamped or self-matched (live == canonical_id)
+            for (const CRhinoObject* obj : exportRoots)
+            {
+                const ON_UUID liveId = obj->Attributes().m_uuid;
+                ON_wString rawCanonicalW;
+                ON_UUID parsedCanonical = ON_nil_uuid;
+                bool hasValidCanonical = false;
+                if (obj->Attributes().GetUserString(L"rook:canonical_id", rawCanonicalW))
+                    hasValidCanonical = tryParseLowercaseRfc4122Uuid(Rook::WideToUtf8(rawCanonicalW), parsedCanonical);
+
+                if (!hasValidCanonical || ON_UuidCompare(parsedCanonical, liveId) == 0)
+                {
+                    reservedUuids.insert(liveId);
+                    rootStagedByObjId[liveId] = RootStagedResolution{liveId, false};
+                }
+                else
+                {
+                    crossCandidates.push_back(CrossRemapCandidate{liveId, parsedCanonical});
+                }
+            }
+
+            // Pass 2: assign cross-UUID remaps deterministically by sorted liveId; never steal
+            // reserved UUIDs or another live root's m_uuid.
+            std::sort(crossCandidates.begin(), crossCandidates.end(),
+                [](const CrossRemapCandidate& a, const CrossRemapCandidate& b) {
+                    return ON_UuidCompare(a.liveId, b.liveId) < 0;
+                });
+            for (const auto& cand : crossCandidates)
+            {
+                const bool blocked =
+                    (reservedUuids.find(cand.claimedCanonicalId) != reservedUuids.end()) ||
+                    (allLiveRootIds.find(cand.claimedCanonicalId) != allLiveRootIds.end());
+                if (!blocked)
+                {
+                    reservedUuids.insert(cand.claimedCanonicalId);
+                    rootStagedByObjId[cand.liveId] = RootStagedResolution{cand.claimedCanonicalId, true};
+                    canonicalIdRemapCount++;
+                }
+                else
+                {
+                    if (reservedUuids.find(cand.liveId) != reservedUuids.end())
+                    {
+                        throw SpecklePrepareError(
+                            409,
+                            "staged_uuid_collision",
+                            "Staged UUID collision could not fall back safely for object " + uuidToLower(cand.liveId));
+                    }
+                    reservedUuids.insert(cand.liveId);
+                    rootStagedByObjId[cand.liveId] = RootStagedResolution{cand.liveId, false};
+                    canonicalIdCollisions.push_back({
+                        {"rhinoObjectGuid", uuidToLower(cand.liveId)},
+                        {"claimedCanonicalId", uuidToLower(cand.claimedCanonicalId)},
+                        {"resolvedApplicationId", uuidToLower(cand.liveId)},
+                        {"reason", "claimed_canonical_id_conflict"}
+                    });
+                }
+            }
+
             for (const CRhinoObject* obj : exportRoots)
             {
                 HashObjectComponentToSha(digestHasher, obj->Attributes());
+                const auto stIt = rootStagedByObjId.find(obj->Attributes().m_uuid);
+                if (stIt != rootStagedByObjId.end())
+                    digestHasher.Update(&stIt->second.stagedUuid, sizeof(ON_UUID));
                 if (obj->Geometry())
                     HashObjectComponentToSha(digestHasher, *obj->Geometry());
             }
@@ -3848,6 +3971,8 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
             resultData["objectCount"] = static_cast<int>(exportRoots.size());
             resultData["definitionMemberCount"] = static_cast<int>(uniqueMembersById.size());
             resultData["excludedObjects"] = excludedObjects;
+            resultData["canonicalIdRemapCount"] = canonicalIdRemapCount;
+            resultData["canonicalIdCollisions"] = canonicalIdCollisions;
 
             if (dryRunDigestOnly)
             {
@@ -3859,7 +3984,15 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
             nlohmann::json rootEntries = nlohmann::json::array();
             for (const CRhinoObject* obj : exportRoots)
             {
-                nlohmann::json entry = {{"id", UuidToString(obj->Attributes().m_uuid)}};
+                const ON_UUID liveId = obj->Attributes().m_uuid;
+                const auto stIt = rootStagedByObjId.find(liveId);
+                const ON_UUID stagedUuid = (stIt != rootStagedByObjId.end()) ? stIt->second.stagedUuid : liveId;
+                const bool remapped = (stIt != rootStagedByObjId.end()) ? stIt->second.remapped : false;
+                nlohmann::json entry = {
+                    {"id", UuidToString(liveId)},
+                    {"speckleApplicationId", uuidToLower(stagedUuid)},
+                    {"canonicalIdRemapped", remapped}
+                };
                 AppendProvenanceSummary(pDoc, obj, entry, layerLookup);
                 rootEntries.push_back(std::move(entry));
             }
@@ -4046,7 +4179,7 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
                     : ref.ModelComponentIndex();
             }
 
-            auto addCheckedObject = [&](const CRhinoObject* srcObj, ON::object_mode targetMode) -> ON_UUID {
+            auto addCheckedObject = [&](const CRhinoObject* srcObj, ON::object_mode targetMode, const ON_UUID* stagedUuidOverride = nullptr) -> ON_UUID {
                 const ON_Object* srcGeom = srcObj->Geometry();
                 if (!srcGeom)
                     throw SpecklePrepareError(500, "export_failed", "Object geometry pointer is null");
@@ -4055,6 +4188,8 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
                     throw SpecklePrepareError(500, "export_failed", "Failed to duplicate object geometry");
 
                 auto attrsCopy = std::make_unique<ON_3dmObjectAttributes>(srcObj->Attributes());
+                if (stagedUuidOverride && !ON_UuidIsNil(*stagedUuidOverride))
+                    attrsCopy->m_uuid = *stagedUuidOverride;
                 if (ON_UuidIsNil(attrsCopy->m_uuid))
                     throw SpecklePrepareError(500, "export_failed", "Exported Rhino object has nil UUID");
                 const ON_UUID expectedObjId = attrsCopy->m_uuid;
@@ -4256,7 +4391,12 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
             }
 
             for (const CRhinoObject* rootObj : exportRoots)
-                addCheckedObject(rootObj, rootObj->Attributes().Mode());
+            {
+                const auto stIt = rootStagedByObjId.find(rootObj->Attributes().m_uuid);
+                const ON_UUID* stagedOverride =
+                    (stIt != rootStagedByObjId.end() && stIt->second.remapped) ? &stIt->second.stagedUuid : nullptr;
+                addCheckedObject(rootObj, rootObj->Attributes().Mode(), stagedOverride);
+            }
 
             // Create temporary file relative to pinned hDir via NtCreateFile (directory-handle-bound!)
             static LONG s_tempCounter = 0;

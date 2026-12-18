@@ -131,7 +131,10 @@ function Test-InstallerPackagesMultiRuntimeCompanionPayloads {
     $actualExcludes = @($excludesMatch.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() })
     Assert-True -Condition (@($actualExcludes | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -eq 0) -Message "Rhino 9 net8.0 Excludes list contains empty entry: $($excludesMatch.Groups[1].Value)"
     $expectedExcludes = @(
-        'RookBim.dll', 'accoremgd.dll', 'acdbmgd.dll', 'acdbmgdbrep.dll', 'acmgd.dll',
+        'RevitAPI.dll', 'RevitAPIUI.dll', 'RevitAPIIFC.dll', 'RevitAPISteel.dll', 'RevitAPIMacros.dll',
+        'RevitAddInUtility.dll', 'RhinoInside.Revit.dll', 'RhinoInside.Revit.AddIn.dll',
+        'RhinoInside.Revit.External.dll', 'RhinoInside.Revit.Native.dll', 'UIFramework.dll',
+        'accoremgd.dll', 'acdbmgd.dll', 'acdbmgdbrep.dll', 'acmgd.dll',
         'accui.dll', 'acdx.dll', 'acmr.dll', 'acseamless.dll', 'actcmgd.dll',
         'acwindows.dll', 'aduimgd.dll', 'aduipalettes.dll', 'adwindows.dll'
     )
@@ -204,6 +207,7 @@ function Test-BuiltCompanionPayloadsExist {
     param([string]$Root = $RepoRoot)
     $net8Rhp = Join-Path $Root 'src\Rook\bin\Release\net8.0\Rook.rhp'
     $net8RookCad = Join-Path $Root 'src\Rook\bin\Release\net8.0\RookCad.dll'
+    $net8RookBim = Join-Path $Root 'src\Rook\bin\Release\net8.0\RookBim.dll'
     $net7Rhp = Join-Path $Root 'src\Rook\bin\Release\net7.0\Rook.rhp'
     $net48Rhp = Join-Path $Root 'src\Rook\bin\Release\net48\Rook.rhp'
     $net48RookBim = Join-Path $Root 'src\Rook\bin\Release\net48\RookBim.dll'
@@ -217,6 +221,7 @@ function Test-BuiltCompanionPayloadsExist {
 
     Assert-True -Condition (Test-Path $net8Rhp) -Message "Built net8.0 companion payload is missing: $net8Rhp"
     Assert-True -Condition (Test-Path $net8RookCad) -Message "Built RookCAD net8.0 module is missing: $net8RookCad"
+    Assert-True -Condition (Test-Path $net8RookBim) -Message "Built RookBIM net8.0 module is missing: $net8RookBim"
     Assert-True -Condition (Test-Path $net7Rhp) -Message "Built net7.0 fallback companion payload is missing: $net7Rhp"
     Assert-True -Condition (Test-Path $net48Rhp) -Message "Built net48 companion payload is missing: $net48Rhp"
     Assert-True -Condition (Test-Path $net48RookBim) -Message "Built RookBIM net48 module is missing: $net48RookBim"
@@ -908,11 +913,13 @@ function Test-ReleaseArtifactValidatorExists {
     Assert-Contains -Text $content -Expected 'VersionInfo' -Message 'Release artifact validator must inspect native file version metadata.'
     Assert-Contains -Text $content -Expected 'src\Rook\bin\Release\net8.0\RookCad.dll' -Message 'Release artifact validator must require the built RookCAD net8.0 module.'
     Assert-Contains -Text $content -Expected 'src\Rook\bin\Release\net48\RookBim.dll' -Message 'Release artifact validator must require the built RookBIM net48 module.'
+    Assert-Contains -Text $content -Expected 'src\Rook\bin\Release\net8.0\RookBim.dll' -Message 'Release artifact validator must require the built RookBIM net8.0 module.'
     Assert-Contains -Text $content -Expected 'Rook.Gh2.dll' -Message 'Release artifact validator must require Rook.Gh2.dll.'
     Assert-Contains -Text $content -Expected 'Rook.GhMedia.gha' -Message 'Release artifact validator must require Rook.GhMedia.gha.'
     Assert-Contains -Text $content -Expected 'knowledge\gh2' -Message 'Release artifact validator must verify GH2 knowledge manifest.'
     Assert-Contains -Text $content -Expected 'RookSetupCode.inc' -Message 'Release artifact validator must check RookSetupCode.inc freshness under -RequireInstallerNewerThanScript.'
     Assert-Contains -Text $content -Expected 'rook_bim' -Message 'Release artifact validator must record RookBIM module identity in the release manifest.'
+    Assert-Contains -Text $content -Expected 'rook_bim_net8' -Message 'Release artifact validator must record RookBIM net8.0 module identity in the release manifest.'
     Assert-Contains -Text $content -Expected 'rook_gh2' -Message 'Release artifact validator must record Rook.Gh2 identity in the release manifest.'
     Assert-Contains -Text $content -Expected 'rook_ghmedia' -Message 'Release artifact validator must record Rook.GhMedia identity in the release manifest.'
     Assert-Contains -Text $content -Expected 'gh2_knowledge' -Message 'Release artifact validator must record GH2 knowledge identity in the release manifest.'
@@ -1184,6 +1191,7 @@ function Test-PrimeSchemaBranchBehavior {
         foreach ($rel in @(
             'src\Rook\bin\Release\net8.0\Rook.rhp',
             'src\Rook\bin\Release\net8.0\RookCad.dll',
+            'src\Rook\bin\Release\net8.0\RookBim.dll',
             'src\Rook\bin\Release\net7.0\Rook.rhp',
             'src\Rook\bin\Release\net48\Rook.rhp',
             'src\Rook\bin\Release\net48\RookBim.dll',

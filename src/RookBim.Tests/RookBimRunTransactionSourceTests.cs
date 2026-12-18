@@ -487,7 +487,8 @@ namespace RookBim.Tests
 
             Assert.Contains("new Guid(\"c9cba87a-23ce-4f15-a918-97645c05cde7\")", runner);
             Assert.Contains("PlugIn.LoadPlugIn(RhinoCodePluginId", tryLoad);
-            Assert.Contains("WaitLoadComplete(LanguageSpec.Python3", tryLoad);
+            Assert.Contains("InvokeWaitLoadComplete(RhinoCode.Languages, LanguageSpec.Python3)", tryLoad);
+            Assert.Contains("WaitLoadComplete", runner);
             Assert.Contains("WaitStatusComplete(LanguageSpec.Python3)", tryLoad);
             Assert.Contains("RhinoCode.Languages.QueryLatest(LanguageSpec.Python3)", tryLoad);
         }

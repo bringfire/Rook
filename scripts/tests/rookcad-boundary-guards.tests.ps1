@@ -61,7 +61,18 @@ $forbiddenHostDlls = @(
     "acwindows.dll",
     "aduimgd.dll",
     "aduipalettes.dll",
-    "adwindows.dll"
+    "adwindows.dll",
+    "revitapi.dll",
+    "revitapiui.dll",
+    "revitapiifc.dll",
+    "revitapisteel.dll",
+    "revitapimacros.dll",
+    "revitaddinutility.dll",
+    "rhinoinside.revit.dll",
+    "rhinoinside.revit.addin.dll",
+    "rhinoinside.revit.external.dll",
+    "rhinoinside.revit.native.dll",
+    "uiframework.dll"
 )
 
 $configs = if ($Configuration -eq "All") { @("Debug", "Release") } else { @($Configuration) }
@@ -73,6 +84,10 @@ foreach ($config in $configs) {
                 $stagedRookCad = Join-Path $runtimeDir "RookCad.dll"
                 if (-not (Test-Path -LiteralPath $stagedRookCad -PathType Leaf)) {
                     Fail "$runtimeDir contains Rook.rhp without required RookCad.dll ($stagedRookCad)."
+                }
+                $stagedRookBim = Join-Path $runtimeDir "RookBim.dll"
+                if (-not (Test-Path -LiteralPath $stagedRookBim -PathType Leaf)) {
+                    Fail "$runtimeDir contains Rook.rhp without required RookBim.dll ($stagedRookBim)."
                 }
             }
 
@@ -114,8 +129,8 @@ foreach ($config in $configs) {
 }
 
 $deployContent = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\deploy-local-testing.ps1") -Raw
-if ($deployContent -notmatch "Assert-RookCadCleanPayloadTree[^\r\n]*-ExpectedRuntimes @\('net8\.0'\)[^\r\n]*-SkipBimCheck") {
-    Fail "scripts/deploy-local-testing.ps1 must guard Rhino 9 payloads with Assert-RookCadCleanPayloadTree -ExpectedRuntimes @('net8.0') -SkipBimCheck."
+if ($deployContent -notmatch "Assert-RookCadCleanPayloadTree[^\r\n]*-ExpectedRuntimes @\('net8\.0'\)[^\r\n]*-Rhino9SingleRuntime") {
+    Fail "scripts/deploy-local-testing.ps1 must guard Rhino 9 payloads with Assert-RookCadCleanPayloadTree -ExpectedRuntimes @('net8.0') -Rhino9SingleRuntime."
 }
 
 $r9PkgBase = Join-Path $env:APPDATA "McNeel\Rhinoceros\packages\9.0\Rook"
@@ -133,8 +148,12 @@ if (Test-Path -LiteralPath $r9Manifest -PathType Leaf) {
                     Fail "Installed Rhino 9 package $pkgDir must not contain $badDir."
                 }
             }
+            $expectedR9Bim = [System.IO.Path]::GetFullPath((Join-Path $pkgDir "net8.0\RookBim.dll"))
             $r9Leaked = @(Get-ChildItem -LiteralPath $pkgDir -Recurse -File -Force -Filter "*.dll" |
-                Where-Object { ($forbiddenHostDlls -contains $_.Name.ToLowerInvariant()) -or ($_.Name -ieq "RookBim.dll") } |
+                Where-Object {
+                    ($forbiddenHostDlls -contains $_.Name.ToLowerInvariant()) -or
+                    ($_.Name -ieq "RookBim.dll" -and [System.IO.Path]::GetFullPath($_.FullName) -ine $expectedR9Bim)
+                } |
                 ForEach-Object { $_.FullName.Substring($pkgDir.Length).TrimStart('\', '/') })
             if ($r9Leaked.Count -gt 0) {
                 Fail "Installed Rhino 9 package $pkgDir contains forbidden DLLs: $($r9Leaked -join ', ')"

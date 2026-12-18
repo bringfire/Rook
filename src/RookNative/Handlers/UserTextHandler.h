@@ -236,5 +236,9 @@ void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& 
 // redirect), operation_failed (unexpected SDK failure).
 void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response& res);
 
+// POST /usertext/object-set-batch — Atomic multi-object attribute
+// user-string update & key removal inside a single undo record.
+void HandleUserTextObjectSetBatch(const httplib::Request& req, httplib::Response& res);
+
 } // namespace Handlers
 } // namespace Rook

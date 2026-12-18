@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net48</TargetFramework>
+    <TargetFrameworks>net48;net8.0-windows</TargetFrameworks>
+    <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
@@ -17,13 +18,23 @@
   <PropertyGroup>
     <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">$(ProgramFiles)\Autodesk\Revit 2024</RevitInstallDir>
     <RhinoSystemDir Condition="'$(RhinoSystemDir)' == ''">$(ProgramFiles)\Rhino 8\System</RhinoSystemDir>
+    <RhinoCommonPath Condition="'$(TargetFramework)' == 'net8.0-windows'">$(RhinoSystemDir)\netcore\RhinoCommon.dll</RhinoCommonPath>
+    <RhinoCommonPath Condition="'$(TargetFramework)' != 'net8.0-windows'">$(RhinoSystemDir)\RhinoCommon.dll</RhinoCommonPath>
+    <RhinoRuntimeCodePath Condition="'$(TargetFramework)' == 'net8.0-windows' And Exists('$(RhinoSystemDir)\netcore\Rhino.Runtime.Code.dll')">$(RhinoSystemDir)\netcore\Rhino.Runtime.Code.dll</RhinoRuntimeCodePath>
+    <RhinoRuntimeCodePath Condition="'$(RhinoRuntimeCodePath)' == ''">$(RhinoSystemDir)\Rhino.Runtime.Code.dll</RhinoRuntimeCodePath>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../Rook/Rook.csproj" />
+    <InternalsVisibleTo Include="RookBim.Tests" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Rook/Rook.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <Reference Include="RevitAPI">
       <HintPath>$(RevitInstallDir)\RevitAPI.dll</HintPath>
       <Private>false</Private>
@@ -32,14 +43,33 @@
       <HintPath>$(RevitInstallDir)\RevitAPIUI.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="RhinoCommon">
-      <HintPath>$(RhinoSystemDir)\RhinoCommon.dll</HintPath>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows' And '$(RevitNet8InstallDir)' == ''">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2025.4.60" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.4.60" ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows' And '$(RevitNet8InstallDir)' != ''">
+    <Reference Include="RevitAPI">
+      <HintPath>$(RevitNet8InstallDir)\RevitAPI.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <!-- Rhino 8's own script engine API (part of Rhino, like RhinoCommon).
+    <Reference Include="RevitAPIUI">
+      <HintPath>$(RevitNet8InstallDir)\RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="RhinoCommon">
+      <HintPath>$(RhinoCommonPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Rhino's own script engine API (part of Rhino, like RhinoCommon).
          RevitPythonScriptRunner calls it directly so the host observes the script's end. -->
     <Reference Include="Rhino.Runtime.Code">
-      <HintPath>$(RhinoSystemDir)\Rhino.Runtime.Code.dll</HintPath>
+      <HintPath>$(RhinoRuntimeCodePath)</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
@@ -51,10 +81,12 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <RookRuntimeDir>../Rook/bin/$(Configuration)/$(TargetFramework)</RookRuntimeDir>
+    <RookRuntimeDir Condition="'$(TargetFramework)' == 'net48'">../Rook/bin/$(Configuration)/net48</RookRuntimeDir>
+    <RookRuntimeDir Condition="'$(TargetFramework)' == 'net8.0-windows'">../Rook/bin/$(Configuration)/net8.0</RookRuntimeDir>
   </PropertyGroup>
 
-  <Target Name="CopyRookBimToRookRuntime" AfterTargets="Build" Condition="Exists('$(RookRuntimeDir)')">
+  <Target Name="CopyRookBimToRookRuntime" AfterTargets="Build"
+          Condition="'$(TargetFramework)' != '' And '$(RookRuntimeDir)' != '' And Exists('$(RookRuntimeDir)')">
     <Copy SourceFiles="$(TargetPath)"
           DestinationFolder="$(RookRuntimeDir)"
           SkipUnchangedFiles="true" />

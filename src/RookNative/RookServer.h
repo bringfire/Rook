@@ -365,6 +365,7 @@ private:
     void HandleSessionHistory(const httplib::Request& req, httplib::Response& res);
     void HandleSessionList(const httplib::Request& req, httplib::Response& res);
     void HandleSessionExport(const httplib::Request& req, httplib::Response& res);
+    void HandleSessionLineage(const httplib::Request& req, httplib::Response& res);
 
     // unique_ptr because httplib::Server is non-movable/non-copyable.
     std::unique_ptr<httplib::Server> m_server;

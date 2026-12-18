@@ -39,6 +39,7 @@ zip, unzip, and build scripts do not become customer prerequisites.
 | `src/Rook/bin/Release/net8.0/Rook.deps.json` | C# .NET 8 dependency manifest |
 | `src/Rook/bin/Release/net8.0/Rook.runtimeconfig.json` | C# runtime metadata; must declare net8.0 |
 | `src/Rook/bin/Release/net8.0/RookCad.dll` | RookCAD Rhino.Inside.AutoCAD module; produced by `src/RookCad/RookCad.csproj` post-build copy |
+| `src/Rook/bin/Release/net8.0/RookBim.dll` | RookBIM Rhino.Inside.Revit 2025/2026+ (.NET 8) module; produced by `src/RookBim/RookBim.csproj` post-build copy |
 | `src/Rook/bin/Release/net8.0/*.dll` | C# .NET 8 dependency DLLs |
 | `src/Rook/bin/Release/net8.0/runtimes/` | C# .NET 8 runtime assets |
 | `src/Rook/bin/Release/net7.0/Rook.rhp` | C# .NET Core build output |
@@ -263,6 +264,7 @@ $files = @(
   "src\Rook\bin\Release\net8.0\Rook.deps.json",
   "src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json",
   "src\Rook\bin\Release\net8.0\RookCad.dll",
+  "src\Rook\bin\Release\net8.0\RookBim.dll",
   "src\Rook\bin\Release\net7.0\Rook.rhp",
   "src\Rook\bin\Release\net7.0\Rook.deps.json",
   "src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json",

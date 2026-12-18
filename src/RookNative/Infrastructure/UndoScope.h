@@ -31,4 +31,35 @@ private:
     unsigned int m_sn = 0;
 };
 
+// Calling CRhinoDoc::Undo() or Redo() outside a running Rhino command leaves
+// an internal undo/redo record open (UndoActive()/RedoActive() and
+// UndoRecordingIsActive() remain true indefinitely, breaking subsequent
+// BeginUndoRecordEx calls and causing CLineageObserver to skip events).
+// Close any newly opened record immediately when the caller was not already
+// inside an active undo recording bracket.
+inline bool SafeDocUndoOrRedo(CRhinoDoc* pDoc, bool isRedo)
+{
+    if (!pDoc)
+        return false;
+    const bool wasRecording = pDoc->UndoRecordingIsActive();
+    const bool ok = isRedo ? pDoc->Redo() : pDoc->Undo();
+    if (ok && !wasRecording && pDoc->UndoRecordingIsActive())
+    {
+        const unsigned int curSn = pDoc->CurrentUndoRecordSerialNumber();
+        if (curSn > 0)
+            pDoc->EndUndoRecord(curSn);
+    }
+    return ok;
+}
+
+inline bool SafeDocUndo(CRhinoDoc* pDoc)
+{
+    return SafeDocUndoOrRedo(pDoc, false);
+}
+
+inline bool SafeDocRedo(CRhinoDoc* pDoc)
+{
+    return SafeDocUndoOrRedo(pDoc, true);
+}
+
 } // namespace Rook

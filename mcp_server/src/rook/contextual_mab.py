@@ -306,6 +306,17 @@ class ContextualMAB:
             # In case it returns a list/array
             return prediction[0] if prediction else None
 
+        except ValueError as e:
+            if "number of columns" in str(e).lower() or "feature dimension" in str(e).lower():
+                self._is_fitted = False
+                logger.warning(
+                    "ContextualMAB feature dimension mismatch against persisted model (%s); "
+                    "disabling stale MAB predictions for this session.",
+                    e,
+                )
+            else:
+                logger.error(f"Failed to predict: {e}")
+            return None
         except Exception as e:
             logger.error(f"Failed to predict: {e}")
             return None
@@ -335,6 +346,17 @@ class ContextualMAB:
                 for arm, exp in expectations.items()
             }
 
+        except ValueError as e:
+            if "number of columns" in str(e).lower() or "feature dimension" in str(e).lower():
+                self._is_fitted = False
+                logger.warning(
+                    "ContextualMAB feature dimension mismatch against persisted model (%s); "
+                    "disabling stale MAB predictions for this session.",
+                    e,
+                )
+            else:
+                logger.error(f"Failed to predict_expectations: {e}")
+            return {}
         except Exception as e:
             logger.error(f"Failed to predict_expectations: {e}")
             return {}

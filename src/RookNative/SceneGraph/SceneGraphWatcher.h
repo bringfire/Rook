@@ -20,6 +20,7 @@ public:
     // CRhinoEventWatcher overrides — per-object events
     void OnAddObject(CRhinoDoc& doc, CRhinoObject& object) override;
     void OnDeleteObject(CRhinoDoc& doc, CRhinoObject& object) override;
+    void OnUnDeleteObject(CRhinoDoc& doc, CRhinoObject& object) override;
     void OnReplaceObject(CRhinoDoc& doc, CRhinoObject& oldObject, CRhinoObject& newObject) override;
     void OnModifyObjectAttributes(CRhinoDoc& doc, CRhinoObject& object, const CRhinoObjectAttributes& oldAtts) override;
 

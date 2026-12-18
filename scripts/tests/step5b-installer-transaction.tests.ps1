@@ -133,7 +133,7 @@ function New-Step5BFixtureTree {
         New-FileWithContent (Join-Path $r8 "$rt\Rook.deps.json") '{}'
         New-FileWithContent (Join-Path $r8 "$rt\Rook.runtimeconfig.json") '{"runtimeOptions":{"tfm":"net8.0"}}'
     }
-    foreach ($f in @('RookCad.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','Microsoft.Web.WebView2.Wpf.dll',
+    foreach ($f in @('RookCad.dll','RookBim.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','Microsoft.Web.WebView2.Wpf.dll',
         'System.Drawing.Common.dll','System.Security.Cryptography.ProtectedData.dll','runtimes\win-x64\native\WebView2Loader.dll','vision-models\fal\catalog.json')) {
         New-FileWithContent (Join-Path $r8 "net8.0\$f") 'net8'
     }
@@ -155,7 +155,7 @@ function New-Step5BFixtureTree {
         'notices\fonts\OFL-Archivo.txt','notices\fonts\OFL-CormorantGaramond.txt','notices\fonts\OFL-EBGaramond.txt','notices\fonts\OFL-JetBrainsMono.txt','notices\fonts\SOURCES.md')) {
         New-FileWithContent (Join-Path $r9 $nt) 'notice'
     }
-    foreach ($f in @('Rook.rhp','Rook.deps.json','Rook.runtimeconfig.json','RookCad.dll',
+    foreach ($f in @('Rook.rhp','Rook.deps.json','Rook.runtimeconfig.json','RookCad.dll','RookBim.dll',
         'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','Microsoft.Web.WebView2.Wpf.dll',
         'System.Drawing.Common.dll','System.Security.Cryptography.ProtectedData.dll',
         'runtimes\win-x64\native\WebView2Loader.dll','vision-models\fal\catalog.json',

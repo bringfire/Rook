@@ -807,6 +807,7 @@ _RHINO9_NET8_REQUIRED_FILES = (
     "net8.0/System.Security.Cryptography.ProtectedData.dll",
     "net8.0/runtimes/win-x64/native/WebView2Loader.dll",
     "net8.0/RookCad.dll",
+    "net8.0/RookBim.dll",
     "net8.0/Rook.Gh2.dll",
     "net8.0/Rook.Gh2.deps.json",
     "net8.0/Rook.Gh2.Reader.dll",
@@ -830,6 +831,20 @@ _FORBIDDEN_AUTOCAD_DLLS = {
     "acwindows.dll",
     "aduimgd.dll",
     "aduipalettes.dll",
+    "adwindows.dll",
+}
+_FORBIDDEN_REVIT_DLLS = {
+    "revitapi.dll",
+    "revitapiui.dll",
+    "revitapiifc.dll",
+    "revitapisteel.dll",
+    "revitapimacros.dll",
+    "revitaddinutility.dll",
+    "rhinoinside.revit.dll",
+    "rhinoinside.revit.addin.dll",
+    "rhinoinside.revit.external.dll",
+    "rhinoinside.revit.native.dll",
+    "uiframework.dll",
     "adwindows.dll",
 }
 
@@ -996,17 +1011,18 @@ def _check_rhino9_payload_dir(
 
     purity_violations: list[str] = []
     net8_cad = _normalize_win_path(pkg_dir / "net8.0" / "RookCad.dll")
+    net8_bim = _normalize_win_path(pkg_dir / "net8.0" / "RookBim.dll")
     for item in pkg_dir.rglob("*"):
         low_name = item.name.lower()
         if item.is_dir() and low_name in ("net7.0", "net48"):
             purity_violations.append(f"forbidden runtime dir {item.relative_to(pkg_dir)}")
         elif item.is_file():
-            if low_name == "rookbim.dll":
-                purity_violations.append(f"forbidden RookBim.dll at {item.relative_to(pkg_dir)}")
-            elif low_name in _FORBIDDEN_AUTOCAD_DLLS:
-                purity_violations.append(f"leaked Autodesk DLL {item.relative_to(pkg_dir)}")
+            if low_name in _FORBIDDEN_AUTOCAD_DLLS or low_name in _FORBIDDEN_REVIT_DLLS:
+                purity_violations.append(f"leaked host DLL {item.relative_to(pkg_dir)}")
             elif low_name == "rookcad.dll" and _normalize_win_path(item) != net8_cad:
                 purity_violations.append(f"misplaced RookCad.dll at {item.relative_to(pkg_dir)}")
+            elif low_name == "rookbim.dll" and _normalize_win_path(item) != net8_bim:
+                purity_violations.append(f"misplaced RookBim.dll at {item.relative_to(pkg_dir)}")
     checks.append(
         DoctorCheck(
             name="Rhino 9 payload purity",
