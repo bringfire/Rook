@@ -44,6 +44,7 @@
 #include "Handlers/TextureMappingHandler.h"
 #include "Handlers/GameExportHandler.h"
 #include "Handlers/SceneGraphHandler.h"
+#include "Handlers/ReconcileOverlayHandler.h"
 #include "Handlers/CommandInteractiveHandler.h"
 #include "Handlers/PromptHandler.h"
 #include "Handlers/GumballHandler.h"
@@ -2104,6 +2105,15 @@ void CRookServer::RegisterRoutes()
     });
     m_server->Post("/scene/graph/overlay", [this](const httplib::Request& req, httplib::Response& res) {
         HandleSceneGraphOverlay(req, res);
+    });
+    m_server->Post("/reconcile/overlay/show", [this](const httplib::Request& req, httplib::Response& res) {
+        Rook::Handlers::HandleReconcileOverlayShow(req, res);
+    });
+    m_server->Post("/reconcile/overlay/clear", [this](const httplib::Request& req, httplib::Response& res) {
+        Rook::Handlers::HandleReconcileOverlayClear(req, res);
+    });
+    m_server->Get("/reconcile/overlay/status", [this](const httplib::Request& req, httplib::Response& res) {
+        Rook::Handlers::HandleReconcileOverlayStatus(req, res);
     });
     m_server->Post("/scene/graph/adjacency/exact", [this](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleSceneGraphExactAdjacency(req, res);

@@ -8,6 +8,7 @@
 
 #include "stdafx.h"
 #include "SceneGraph/SceneGraphWatcher.h"
+#include "SceneGraph/ReconcileOverlayConduit.h"
 #include "SceneGraph/SceneGraph.h"
 #include "SceneGraph/SceneGraphModels.h"
 #include "SceneGraph/SceneGeometryCapture.h"
@@ -137,6 +138,7 @@ void CSceneGraphWatcher::OnEndOpenDocument(
 
 void CSceneGraphWatcher::OnCloseDocument(CRhinoDoc& doc)
 {
+    Rook::CReconcileOverlayConduit::Instance().ClearForDocument(doc.RuntimeSerialNumber());
     Rook::InvalidateIdefPcaCache(doc.RuntimeSerialNumber(), -1);
     m_owner.ClearAsync();
 }

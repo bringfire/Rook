@@ -57,6 +57,10 @@ def __getattr__(name: str):
         from . import workflow
 
         return getattr(workflow, name)
+    if name == "run_reconcile_review":
+        from . import review
+
+        return getattr(review, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
@@ -104,5 +108,6 @@ __all__ = [
     "resolve_unit_scale_to_meters",
     "run_classify_and_tag",
     "run_reconcile_changes",
+    "run_reconcile_review",
     "save_local_snapshot",
 ]

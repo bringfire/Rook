@@ -31,6 +31,9 @@
     <Filter Include="Interactive">
       <UniqueIdentifier>{F6A7B8C9-D0E1-2345-F123-456789012345}</UniqueIdentifier>
     </Filter>
+    <Filter Include="SceneGraph">
+      <UniqueIdentifier>{07B8C9D0-E1F2-3456-A234-567890123456}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="stdafx.cpp">
@@ -98,6 +101,12 @@
     </ClCompile>
     <ClCompile Include="Interactive\GumballContextBuilder.cpp">
       <Filter>Interactive</Filter>
+    </ClCompile>
+    <ClCompile Include="SceneGraph\ReconcileOverlayConduit.cpp">
+      <Filter>SceneGraph</Filter>
+    </ClCompile>
+    <ClCompile Include="Handlers\ReconcileOverlayHandler.cpp">
+      <Filter>Handlers</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
@@ -190,6 +199,12 @@
     </ClInclude>
     <ClInclude Include="Interactive\GumballContext.h">
       <Filter>Interactive</Filter>
+    </ClInclude>
+    <ClInclude Include="SceneGraph\ReconcileOverlayConduit.h">
+      <Filter>SceneGraph</Filter>
+    </ClInclude>
+    <ClInclude Include="Handlers\ReconcileOverlayHandler.h">
+      <Filter>Handlers</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

@@ -195,4 +195,92 @@ RECONCILE_TOOLS: tuple[Tool, ...] = (
             "additionalProperties": False,
         },
     ),
+    Tool(
+        name="rook_reconcile_review",
+        description=(
+            "Interactive zero-LLM review companion for .rook/reconcile_review.json sessions emitted by "
+            "rook_reconcile_changes(dry_run=true). Supports risk-grouped status, native 3D ghost overlay "
+            "focus + camera framing in Rhino, per-item resolve with auto-advance, routine-only batch accept, "
+            "clear_overlay, and deterministic zero-LLM commit with full live custody verification."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "focus", "resolve", "accept_routine", "clear_overlay", "commit"],
+                    "default": "status",
+                    "description": "Review action to execute.",
+                },
+                "item_id": {
+                    "type": "string",
+                    "description": "Short review item handle (e.g. 'ITEM-1') for focus or resolve.",
+                },
+                "after_uuid": {
+                    "type": "string",
+                    "description": "Optional Rhino object GUID alias for item_id.",
+                },
+                "decision": {
+                    "type": "string",
+                    "enum": ["match", "new_element", "skip"],
+                    "description": "Human decision when action='resolve'.",
+                },
+                "candidate_label": {
+                    "type": "string",
+                    "description": "Short candidate label (e.g. 'C1') when decision='match'.",
+                },
+                "before_canonical_id": {
+                    "type": "string",
+                    "description": "Explicit baseline canonical UUID when decision='match'.",
+                },
+                "carry_field_note": {
+                    "type": "boolean",
+                    "description": "Explicit boolean required when resolving a critical_field_note item as 'match'.",
+                },
+                "allow_arbitrary_before": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Allow matching outside the candidate shortlist when decision='match'.",
+                },
+                "auto_advance": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Automatically focus the next pending item after resolve/accept_routine.",
+                },
+                "frame_camera": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Frame Rhino's active viewport around the target and ghost candidates.",
+                },
+                "capture_viewport": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When action='focus', also capture a live viewport PNG.",
+                },
+                "apply_auto_only": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When action='commit', apply resolved/auto mutations even if items remain pending.",
+                },
+                "project_root": {
+                    "type": "string",
+                    "description": "Workspace root directory anchoring .rook/reconcile_review.json.",
+                },
+                "snapshot_path": {
+                    "type": "string",
+                    "description": "Optional path to last_reconcile_snapshot.json used to anchor the review directory.",
+                },
+                "review_path": {
+                    "type": "string",
+                    "description": "Optional explicit path to reconcile_review.json inside project_root or saved doc dir.",
+                },
+                "document_serial_number": {
+                    "type": "integer",
+                    "description": "Optional Rhino documentSerialNumber for clear_overlay.",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    ),
 )

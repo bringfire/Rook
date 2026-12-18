@@ -162,6 +162,7 @@
     <ClCompile Include="SceneGraph\SceneGraph.cpp" />
     <ClCompile Include="SceneGraph\SceneGraphWatcher.cpp" />
     <ClCompile Include="SceneGraph\SceneGraphConduit.cpp" />
+    <ClCompile Include="SceneGraph\ReconcileOverlayConduit.cpp" />
     <ClCompile Include="SceneGraph\ExactAdjacencyService.cpp" />
     <!-- OCCT process init (OcctProbeInit = OSD::SetSignal SE-translation installer; used
          by OcctExecutor's worker thread). OCCT-only unit: no stdafx (NotUsing PCH);
@@ -236,6 +237,7 @@
          OcctExecutor thread, and SceneGraphHandler.cpp includes only the OCCT-header-free
          contract). Plain PCH TU, project-default exception model. -->
     <ClCompile Include="Handlers\SceneGraphHandler.cpp" />
+    <ClCompile Include="Handlers\ReconcileOverlayHandler.cpp" />
     <ClCompile Include="Handlers\CommandInteractiveHandler.cpp" />
     <ClCompile Include="Handlers\PromptHandler.cpp" />
     <ClCompile Include="Handlers\GumballHandler.cpp" />
@@ -319,7 +321,9 @@
     <ClInclude Include="SceneGraph\SceneGraph.h" />
     <ClInclude Include="SceneGraph\SceneGraphWatcher.h" />
     <ClInclude Include="SceneGraph\SceneGraphConduit.h" />
+    <ClInclude Include="SceneGraph\ReconcileOverlayConduit.h" />
     <ClInclude Include="Handlers\SceneGraphHandler.h" />
+    <ClInclude Include="Handlers\ReconcileOverlayHandler.h" />
     <ClInclude Include="Handlers\CommandInteractiveHandler.h" />
     <ClInclude Include="Handlers\PromptHandler.h" />
     <ClInclude Include="Handlers\GumballHandler.h" />
