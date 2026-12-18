@@ -1228,83 +1228,58 @@ static CreateResult CreateExtrude(const nlohmann::json& body, CRhinoDoc* pDoc,
     }
 
     bool cap = body.value("cap", true);
+    const double dirLen = direction.Length();
+    if (dirLen <= 1e-12)
+        throw std::invalid_argument("EXTRUDE requires non-zero direction/height");
 
-    // Use Rhino's _ExtrudeCrv command for reliable results.
-    // Note: RunScript creates its own undo record, which nests inside the caller's
-    // UndoScope("Create Object"). A single Undo will revert both the extrusion
-    // and the selection, which is the desired behavior.
-    // Select the curve by UUID, then run the command.
-    unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
-    std::string curveIdStr = UuidToString(curveId);
-    ON_wString wCurveId = Utf8ToWide(curveIdStr);
+    const double tol = pDoc->AbsoluteTolerance();
+    const ON_3dVector unitDir = direction / dirLen;
 
-    // Track objects before command
-    ObjectDiffTracker tracker(pDoc);
-
-    // Build the command: select by ID, then extrude with direction
-    std::wstring script = L"_-SelId " + std::wstring(static_cast<const wchar_t*>(wCurveId)) +
-        L" _-ExtrudeCrv _Solid=" + std::wstring(cap ? L"_Yes" : L"_No") +
-        L" " + std::to_wstring(direction.x) + L"," +
-        std::to_wstring(direction.y) + L"," +
-        std::to_wstring(direction.z) + L"\n";
-
-    RhinoApp().RunScript(docRuntimeSn, script.c_str(), 0);
-
-    auto newObjects = tracker.GetNewObjects();
-    if (newObjects.empty())
-        throw std::runtime_error("Extrusion command did not create an object");
-
-    // Return the first newly created object
-    const CRhinoObject* newObj = pDoc->LookupObject(newObjects[0]);
-    if (!newObj)
-        throw std::runtime_error("Could not find extruded object");
-    outCreatedId = newObj->Attributes().m_uuid;
-
-    const bool hasExplicitLayer =
-        (body.contains("layerId") && body["layerId"].is_string() && !body["layerId"].get<std::string>().empty()) ||
-        (body.contains("layer") && body["layer"].is_string() && !body["layer"].get<std::string>().empty());
-    const bool hasExplicitName = body.contains("name") && body["name"].is_string();
-    const bool hasExplicitColor = attrs.ColorSource() == ON::color_from_object;
-    const bool hasUserStringsAttr = body.contains("userStrings") && body["userStrings"].is_object();
-
-    if (hasUserStringsAttr || hasExplicitLayer || hasExplicitName || hasExplicitColor)
+    // Fast path: lightweight ON_Extrusion when curve is planar and direction is normal to its plane.
+    ON_Plane curvePlane;
+    if (pCurve->IsPlanar(&curvePlane, (std::max)(tol, 1e-6)) &&
+        std::abs(curvePlane.zaxis * unitDir) > (1.0 - 1e-5))
     {
-        ON_3dmObjectAttributes updated = newObj->Attributes();
-        if (hasExplicitLayer)
-            updated.m_layer_index = attrs.m_layer_index;
-        if (hasExplicitName)
-            updated.m_name = attrs.m_name;
-        if (hasExplicitColor)
+        if (curvePlane.zaxis * unitDir < 0.0)
+            curvePlane.Flip();
+
+        std::unique_ptr<ON_Extrusion> ext(
+            ON_Extrusion::CreateFrom3dCurve(*pCurve, &curvePlane, dirLen, cap, nullptr));
+        const double pathTol = (std::max)(tol * 10.0, 1e-4);
+        if (ext && ((ext->PathEnd() - ext->PathStart()) + direction).Length() <= pathTol)
         {
-            updated.m_color = attrs.m_color;
-            updated.SetColorSource(ON::color_from_object);
+            ext.reset(ON_Extrusion::CreateFrom3dCurve(*pCurve, &curvePlane, -dirLen, cap, nullptr));
         }
-        if (hasUserStringsAttr)
+        if (ext && ((ext->PathEnd() - ext->PathStart()) - direction).Length() <= pathTol)
         {
-            for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
-            {
-                if (!updated.SetUserString(
-                        Utf8ToWide(it.key()),
-                        Utf8ToWide(it.value().get<std::string>())))
-                {
-                    if (pDoc->DeleteObject(CRhinoObjRef(newObj), true, true))
-                        outCreatedId = ON_nil_uuid;
-                    throw std::runtime_error("Failed to apply userString '" + it.key() + "' on extrusion");
-                }
-            }
+            const CRhinoExtrusionObject* obj = pDoc->AddExtrusionObject(*ext, &attrs);
+            if (!obj)
+                throw std::runtime_error("Failed to add extrusion object to document");
+            return FinalizeCreatedObject(obj, pDoc, outCreatedId);
         }
-        if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(newObj), updated, true))
-        {
-            if (pDoc->DeleteObject(CRhinoObjRef(newObj), true, true))
-                outCreatedId = ON_nil_uuid;
-            throw std::runtime_error("Failed to modify extruded object attributes");
-        }
-        newObj = pDoc->LookupObject(newObjects[0]);
-        if (!newObj)
-            throw std::runtime_error("Extruded object disappeared after attribute update");
     }
 
-    return FinalizeCreatedObject(newObj, pDoc, outCreatedId);
+    // General fallback: oblique direction or non-planar curve -> straight surface extrusion (+ optional planar cap).
+    std::unique_ptr<ON_Surface> srf(RhinoExtrudeCurveStraight(pCurve, direction, 1.0));
+    if (!srf)
+        throw std::runtime_error("Failed to extrude curve");
+
+    std::unique_ptr<ON_Brep> brep(srf->BrepForm());
+    if (!brep)
+        throw std::runtime_error("Failed to build extrusion Brep");
+
+    if (cap)
+    {
+        std::unique_ptr<ON_Brep> capped(RhinoBrepCapPlanarHoles(brep.get(), tol, false));
+        if (capped)
+            brep = std::move(capped);
+    }
+
+    const CRhinoBrepObject* obj = pDoc->AddBrepObject(*brep, &attrs);
+    if (!obj)
+        throw std::runtime_error("Failed to add extruded brep object to document");
+
+    return FinalizeCreatedObject(obj, pDoc, outCreatedId);
 }
 
 static CreateResult CreateInterpolatedCurve(const nlohmann::json& body, CRhinoDoc* pDoc,

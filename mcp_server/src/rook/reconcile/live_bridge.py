@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from .constants import (
@@ -393,13 +393,19 @@ async def capture_live_rhino_snapshot(
                             enriched.append(rec)
                             continue
                         m = nd.get("metrics") if isinstance(nd.get("metrics"), Mapping) else {}
+                        obb = nd.get("obb") if isinstance(nd.get("obb"), Mapping) else None
+                        topo = nd.get("topology") if isinstance(nd.get("topology"), Mapping) else None
+                        has_valid_obb = bool(obb and obb.get("valid"))
                         raw_vol = m.get("volume")
                         raw_area = m.get("floorArea")
-                        vol_m3 = (
-                            float(raw_vol) * (unit_scale ** 3)
-                            if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)) and float(raw_vol) > 0
-                            else rec.shape.volume
-                        )
+                        if has_valid_obb:
+                            vol_m3 = rec.shape.volume
+                        else:
+                            vol_m3 = (
+                                float(raw_vol) * (unit_scale ** 3)
+                                if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)) and float(raw_vol) > 0
+                                else rec.shape.volume
+                            )
                         area_m2 = (
                             float(raw_area) * (unit_scale ** 2)
                             if isinstance(raw_area, (int, float)) and math.isfinite(float(raw_area)) and float(raw_area) > 0
@@ -412,27 +418,64 @@ async def capture_live_rhino_snapshot(
                             volume=vol_m3,
                             edge_length=rec.shape.edge_length,
                         )
+                        obb_extents: tuple[float, float, float] | None = None
+                        obb_pitch_deg: float | None = None
+                        obb_normal_pitch_deg: float | None = None
+                        obb_yaw_deg: float | None = None
+                        obb_volume_m3: float | None = None
+                        if has_valid_obb and obb is not None:
+                            raw_ext = obb.get("extents")
+                            if (
+                                isinstance(raw_ext, Sequence)
+                                and not isinstance(raw_ext, (str, bytes))
+                                and len(raw_ext) == 3
+                                and all(isinstance(x, (int, float)) and math.isfinite(float(x)) for x in raw_ext)
+                            ):
+                                s_ext = sorted(max(0.0, float(x) * unit_scale) for x in raw_ext)
+                                obb_extents = (s_ext[0], s_ext[1], s_ext[2])
+                            for fld, attr in (
+                                ("pitchDeg", "pitch"),
+                                ("normalPitchDeg", "normal_pitch"),
+                                ("yawDeg", "yaw"),
+                            ):
+                                val = obb.get(fld)
+                                if isinstance(val, (int, float)) and math.isfinite(float(val)):
+                                    if attr == "pitch":
+                                        obb_pitch_deg = float(val)
+                                    elif attr == "normal_pitch":
+                                        obb_normal_pitch_deg = float(val)
+                                    else:
+                                        obb_yaw_deg = float(val)
+                            raw_obb_vol = obb.get("volume")
+                            if isinstance(raw_obb_vol, (int, float)) and math.isfinite(float(raw_obb_vol)) and float(raw_obb_vol) >= 0:
+                                obb_volume_m3 = float(raw_obb_vol) * (unit_scale ** 3)
+
+                        has_valid_topo = bool(topo and topo.get("valid"))
+                        is_solid: bool | None = bool(topo.get("isSolid")) if has_valid_topo and topo is not None else None
+                        is_closed: bool | None = bool(topo.get("isClosed")) if has_valid_topo and topo is not None else None
+                        planar_ratio: float | None = None
+                        curved_ratio: float | None = None
+                        if has_valid_topo and topo is not None and topo.get("facePlanarityKnown"):
+                            pr = topo.get("planarFaceRatio")
+                            cr = topo.get("curvedFaceRatio")
+                            if isinstance(pr, (int, float)) and math.isfinite(float(pr)):
+                                planar_ratio = float(pr)
+                            if isinstance(cr, (int, float)) and math.isfinite(float(cr)):
+                                curved_ratio = float(cr)
+
                         enriched.append(
-                            CanonicalSnapshotRecord(
-                                canonical_id=rec.canonical_id,
-                                rhino_object_guid=rec.rhino_object_guid,
-                                geometry_type=rec.geometry_type,
-                                layer_path=rec.layer_path,
+                            replace(
+                                rec,
                                 shape=updated_shape,
-                                subsystem=rec.subsystem,
-                                role=rec.role,
-                                category=rec.category,
-                                material_intent=rec.material_intent,
-                                clearance_rule=rec.clearance_rule,
-                                design_option=rec.design_option,
-                                field_note=rec.field_note,
-                                identity_source=rec.identity_source,
-                                identity_epoch=rec.identity_epoch,
-                                derived_from=rec.derived_from,
-                                geometry_hash=rec.geometry_hash,
-                                bake_object_guid=rec.bake_object_guid,
-                                user_strings=rec.user_strings,
-                                block_name=rec.block_name,
+                                obb_extents=obb_extents,
+                                obb_pitch_deg=obb_pitch_deg,
+                                obb_normal_pitch_deg=obb_normal_pitch_deg,
+                                obb_yaw_deg=obb_yaw_deg,
+                                obb_volume=obb_volume_m3,
+                                is_solid=is_solid,
+                                is_closed=is_closed,
+                                planar_face_ratio=planar_ratio,
+                                curved_face_ratio=curved_ratio,
                             )
                         )
                         scene_node_meta[rec.rhino_object_guid] = {
@@ -442,10 +485,12 @@ async def capture_live_rhino_snapshot(
                             "isHorizontal": m.get("isHorizontal"),
                             "elongation": m.get("elongation"),
                             "flatness": m.get("flatness"),
+                            "obb": dict(obb) if has_valid_obb and obb is not None else None,
+                            "topology": dict(topo) if has_valid_topo and topo is not None else None,
                         }
                     records = enriched
 
-                    rec_role_by_guid = {r.rhino_object_guid: (r.role or r.layer_path) for r in records}
+                    rec_by_guid = {r.rhino_object_guid: r for r in records}
                     for edge in sg_data.get("edges") or ():
                         if not isinstance(edge, Mapping):
                             continue
@@ -453,14 +498,36 @@ async def capture_live_rhino_snapshot(
                         dst = normalize_uuid_str(str(edge.get("targetId") or edge.get("target") or ""))
                         rel = str(edge.get("relationship") or edge.get("rel") or "")
                         dist = edge.get("distance")
-                        dist_m = float(dist) * unit_scale if isinstance(dist, (int, float)) else None
+                        dist_val = round(float(dist) * unit_scale, 4) if isinstance(dist, (int, float)) and math.isfinite(float(dist)) else None
                         if src in live_guids and dst in live_guids:
-                            scene_neighbors.setdefault(src, []).append(
-                                {"relationship": rel, "neighbor_role": rec_role_by_guid.get(dst, ""), "dist_m": round(dist_m, 4) if dist_m is not None else None}
-                            )
-                            scene_neighbors.setdefault(dst, []).append(
-                                {"relationship": rel, "neighbor_role": rec_role_by_guid.get(src, ""), "dist_m": round(dist_m, 4) if dist_m is not None else None}
-                            )
+                            dst_rec = rec_by_guid.get(dst)
+                            src_rec = rec_by_guid.get(src)
+                            dst_meta = scene_node_meta.get(dst, {})
+                            src_meta = scene_node_meta.get(src, {})
+                            if dst_rec is not None:
+                                scene_neighbors.setdefault(src, []).append(
+                                    {
+                                        "neighbor_id": dst,
+                                        "relationship": rel,
+                                        "neighbor_is_locked": dst in locked_ids,
+                                        "neighbor_layer": dst_rec.layer_path,
+                                        "neighbor_role": (dst_rec.role or dst_rec.layer_path),
+                                        "neighbor_shape_class": dst_meta.get("shapeClass"),
+                                        "dist_m": dist_val,
+                                    }
+                                )
+                            if src_rec is not None:
+                                scene_neighbors.setdefault(dst, []).append(
+                                    {
+                                        "neighbor_id": src,
+                                        "relationship": rel,
+                                        "neighbor_is_locked": src in locked_ids,
+                                        "neighbor_layer": src_rec.layer_path,
+                                        "neighbor_role": (src_rec.role or src_rec.layer_path),
+                                        "neighbor_shape_class": src_meta.get("shapeClass"),
+                                        "dist_m": dist_val,
+                                    }
+                                )
         except Exception as exc:
             logger.debug("Best-effort CSceneGraph enrichment failed cleanly: %s", exc)
             warnings.append(f"SceneGraph enrichment skipped: {type(exc).__name__}")
@@ -692,3 +759,124 @@ async def apply_tag_mutations_async(
         "skipped_locked_ids": sorted(skipped_locked_ids),
         "chunks": chunks,
     }
+
+
+async def fetch_geometry_features_async(
+    call_rhino: CallRhinoAsync,
+    object_ids: Sequence[str],
+    *,
+    unit_scale: float = 1.0,
+    document_serial_number: int | None = None,
+    host_generation_id: str | None = None,
+    max_objects: int = 64,
+) -> dict[str, dict[str, Any]]:
+    """Best-effort Tier-2 mass-property lookup via POST /scene/graph/geometry/features."""
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in object_ids:
+        nid = normalize_uuid_str(raw) or str(raw or "").strip().lower()
+        if nid and nid not in seen:
+            seen.add(nid)
+            deduped.append(nid)
+    if not deduped:
+        return {}
+
+    step = max(1, min(int(max_objects), 64))
+    out: dict[str, dict[str, Any]] = {}
+    for idx in range(0, len(deduped), step):
+        batch = deduped[idx : idx + step]
+        payload: dict[str, Any] = {
+            "objectIds": batch,
+            "maxObjects": len(batch),
+        }
+        if document_serial_number is not None and document_serial_number > 0:
+            payload["documentSerialNumber"] = int(document_serial_number)
+        if host_generation_id:
+            payload["expectedHostGenerationId"] = host_generation_id
+        try:
+            resp = await call_rhino("/scene/graph/geometry/features", method="POST", data=payload)
+            if not isinstance(resp, Mapping) or resp.get("success") is not True:
+                continue
+            data = resp.get("data")
+            if not isinstance(data, Mapping):
+                continue
+            for item in data.get("items") or ():
+                if not isinstance(item, Mapping):
+                    continue
+                oid = normalize_uuid_str(str(item.get("objectId") or ""))
+                if not oid:
+                    continue
+                has_vol = bool(item.get("hasVolume")) and item.get("trueVolume") is not None
+                has_area = bool(item.get("hasArea")) and item.get("trueArea") is not None
+                has_fill = bool(item.get("hasFillRatio")) and item.get("fillRatio") is not None
+                raw_obb_v = item.get("obbVolume")
+                out[oid] = {
+                    "object_id": oid,
+                    "geometry_type": str(item.get("geometryType") or ""),
+                    "is_solid": bool(item.get("isSolid")),
+                    "is_closed": bool(item.get("isClosed")),
+                    "status": str(item.get("status") or ""),
+                    "true_volume_m3": round(float(item["trueVolume"]) * (unit_scale ** 3), 6) if has_vol else None,
+                    "true_area_m2": round(float(item["trueArea"]) * (unit_scale ** 2), 6) if has_area else None,
+                    "obb_volume_m3": round(float(raw_obb_v) * (unit_scale ** 3), 6)
+                    if isinstance(raw_obb_v, (int, float)) and math.isfinite(float(raw_obb_v))
+                    else None,
+                    "fill_ratio": round(float(item["fillRatio"]), 4) if has_fill else None,
+                }
+        except Exception as exc:
+            logger.debug("Best-effort geometry/features batch failed cleanly: %s", exc)
+    return out
+
+
+async def fetch_exact_adjacency_async(
+    call_rhino: CallRhinoAsync,
+    object_id: str,
+    *,
+    unit_scale: float = 1.0,
+    max_candidates: int = 64,
+    include_coarse: bool = True,
+) -> dict[str, Any] | None:
+    """Best-effort Tier-2 OCCT/Brep exact adjacency check via POST /scene/graph/adjacency/exact."""
+    oid = normalize_uuid_str(object_id) or str(object_id or "").strip().lower()
+    if not oid:
+        return None
+    payload = {
+        "objectId": oid,
+        "maxCandidates": max(1, min(int(max_candidates), 128)),
+        "includeCoarse": bool(include_coarse),
+    }
+    try:
+        resp = await call_rhino("/scene/graph/adjacency/exact", method="POST", data=payload)
+        if not isinstance(resp, Mapping) or resp.get("success") is not True:
+            return None
+        data = resp.get("data")
+        if not isinstance(data, Mapping):
+            return None
+        scaled_edges: list[dict[str, Any]] = []
+        for edge in data.get("edges") or ():
+            if not isinstance(edge, Mapping):
+                continue
+            tid = normalize_uuid_str(str(edge.get("targetId") or ""))
+            raw_area = edge.get("sharedArea")
+            shared_m2 = (
+                float(raw_area) * (unit_scale ** 2)
+                if isinstance(raw_area, (int, float)) and math.isfinite(float(raw_area))
+                else 0.0
+            )
+            scaled_edges.append(
+                {
+                    "target_id": tid,
+                    "relationship": str(edge.get("relationship") or ""),
+                    "shared_area_m2": round(shared_m2, 6),
+                }
+            )
+        return {
+            "object_id": oid,
+            "source_capability": str(data.get("sourceCapability") or ""),
+            "edges": scaled_edges,
+            "capped": bool(data.get("capped", False)),
+            "candidate_count": int(data.get("candidateCount") or 0),
+        }
+    except Exception as exc:
+        logger.debug("Best-effort exact adjacency lookup failed cleanly: %s", exc)
+        return None

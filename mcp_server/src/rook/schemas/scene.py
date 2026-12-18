@@ -10,19 +10,37 @@ SCENE_TOOLS: tuple[Tool, ...] = (
             name="scene_graph",
             description="""Get the scene graph — a spatial map of all objects in the Rhino scene with their classifications, metrics, and relationships (contains, supports, adjacent, above/below, near).
 
-Use depth to control detail:
+Use action:
+- "graph" (default): returns GET /scene/graph with depth ("summary", "compact", or "full")
+- "geometry_features": computes bounded exact ON_MassProperties (true volume, area, fill ratio) for up to 64 object_ids
+
+Use depth to control detail for action="graph":
 - "summary": counts and classification breakdown only
 - "compact": node names/labels + edge list (default)
-- "full": complete metrics, provenance, and edge data
+- "full": complete metrics, OBB, topology, provenance, and edge data
 
 The graph updates automatically as objects are created/modified/deleted. Call scene_graph first to understand the spatial layout before modifying objects.""",
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["graph", "geometry_features"],
+                        "description": "Operation: 'graph' (default) or 'geometry_features'"
+                    },
                     "depth": {
                         "type": "string",
                         "enum": ["summary", "compact", "full"],
-                        "description": "Detail level (default: compact)"
+                        "description": "Detail level for action='graph' (default: compact)"
+                    },
+                    "object_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Object GUIDs for action='geometry_features' (up to 64 objects)"
+                    },
+                    "max_objects": {
+                        "type": "integer",
+                        "description": "Maximum object_ids to evaluate in one geometry_features batch (1-64, default 64)"
                     },
                     "port": {"type": "integer", "description": "Rhino instance port"}
                 },

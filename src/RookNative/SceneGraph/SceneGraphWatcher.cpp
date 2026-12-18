@@ -10,6 +10,7 @@
 #include "SceneGraph/SceneGraphWatcher.h"
 #include "SceneGraph/SceneGraph.h"
 #include "SceneGraph/SceneGraphModels.h"
+#include "SceneGraph/SceneGeometryCapture.h"
 #include "Models/DocumentHelpers.h"
 
 CSceneGraphWatcher::CSceneGraphWatcher(Rook::CSceneGraph& owner)
@@ -23,8 +24,7 @@ CSceneGraphWatcher::CSceneGraphWatcher(Rook::CSceneGraph& owner)
 
 bool CSceneGraphWatcher::IsTrackableType(ON::object_type type)
 {
-    // Track core geometry types that have meaningful bounding boxes.
-    // Exclude annotations, text, hatches, lights, instance refs, grips, etc.
+    // Track core geometry and instance reference types with meaningful bounding boxes.
     switch (type)
     {
     case ON::point_object:
@@ -35,6 +35,7 @@ bool CSceneGraphWatcher::IsTrackableType(ON::object_type type)
     case ON::mesh_object:
     case ON::subd_object:
     case ON::extrusion_object:
+    case ON::instance_reference:
         return true;
     default:
         return false;
@@ -72,22 +73,8 @@ Rook::ObjectEvent CSceneGraphWatcher::CaptureEvent(
     // Geometry type
     ev.geometryType = Rook::ObjectTypeToString(object.ObjectType());
 
-    // Bounding box
-    if (object.Geometry())
-    {
-        ON_BoundingBox bb = object.Geometry()->BoundingBox();
-        if (bb.IsValid())
-        {
-            ev.bboxMin = { bb.m_min.x, bb.m_min.y, bb.m_min.z };
-            ev.bboxMax = { bb.m_max.x, bb.m_max.y, bb.m_max.z };
-            ev.bboxValid = true;
-        }
-    }
-
-    // Unit scale (for proximity threshold conversion)
-    ev.unitScale = ON::UnitScale(
-        doc.Properties().ModelUnitsAndTolerances().m_unit_system,
-        ON::LengthUnitSystem::Meters);
+    // Bounded world tight bbox, OBB, topology, & unit scale
+    Rook::CaptureObjectSceneFeatures(doc, object, ev);
 
     return ev;
 }
@@ -148,7 +135,17 @@ void CSceneGraphWatcher::OnEndOpenDocument(
     m_owner.ReconcileAsync(doc);
 }
 
-void CSceneGraphWatcher::OnCloseDocument(CRhinoDoc& /*doc*/)
+void CSceneGraphWatcher::OnCloseDocument(CRhinoDoc& doc)
 {
+    Rook::InvalidateIdefPcaCache(doc.RuntimeSerialNumber(), -1);
     m_owner.ClearAsync();
+}
+
+void CSceneGraphWatcher::InstanceDefinitionTableEvent(
+    CRhinoEventWatcher::idef_event /*event*/,
+    const CRhinoInstanceDefinitionTable& idef_table,
+    int /*idef_index*/,
+    const ON_InstanceDefinition* /*old_settings*/)
+{
+    Rook::InvalidateIdefPcaCache(idef_table.Document().RuntimeSerialNumber(), -1);
 }

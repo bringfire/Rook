@@ -10172,8 +10172,17 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         # ─── Scene Graph / Spatial Intelligence ───────────────────
         case "scene_graph":
-            depth = arguments.get("depth", "compact")
-            result = await call_rhino("/scene/graph", "GET", {"depth": depth}, port=port)
+            action = str(arguments.get("action") or "graph").strip()
+            if action == "geometry_features":
+                payload: dict[str, Any] = {
+                    "objectIds": arguments.get("object_ids") or [],
+                }
+                if arguments.get("max_objects") is not None:
+                    payload["maxObjects"] = int(arguments["max_objects"])
+                result = await call_rhino("/scene/graph/geometry/features", "POST", payload, port=port)
+            else:
+                depth = arguments.get("depth", "compact")
+                result = await call_rhino("/scene/graph", "GET", {"depth": depth}, port=port)
 
         case "scene_context" | "scene_stats":
             object_ids = arguments.get("object_ids", [])

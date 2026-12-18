@@ -11,6 +11,7 @@
 #include "SceneGraph/SceneGraph.h"
 #include "SceneGraph/SceneGraphConduit.h"
 #include "SceneGraph/ExactAdjacencyService.h"
+#include "SceneGraph/GeometryFeaturesService.h"
 #include "SceneGraph/ExactAdjacencyTypes.h"   // broad-phase query types (CandidateQueryOptions)
 #include "SceneGraph/OcctAdjacencyTypes.h"    // Rook::occt exact-adjacency result contract
 #include "Threading/MainThreadDispatcher.h"
@@ -50,7 +51,7 @@ json SerializeNodeCompact(const SceneNode& n)
 
 json SerializeNodeFull(const SceneNode& n)
 {
-    return {
+    json j = {
         {"id", n.id},
         {"name", n.name},
         {"layer", n.layer},
@@ -82,6 +83,38 @@ json SerializeNodeFull(const SceneNode& n)
         {"creationCommand", n.creationCommand},
         {"sessionSequence", n.sessionSequence}
     };
+    if (n.obb.valid)
+    {
+        j["obb"] = {
+            {"valid", true},
+            {"extents", {n.obb.extents[0], n.obb.extents[1], n.obb.extents[2]}},
+            {"primaryAxis", {n.obb.primaryAxis[0], n.obb.primaryAxis[1], n.obb.primaryAxis[2]}},
+            {"normalAxis", {n.obb.normalAxis[0], n.obb.normalAxis[1], n.obb.normalAxis[2]}},
+            {"pitchDeg", n.obb.pitchDeg},
+            {"normalPitchDeg", n.obb.normalPitchDeg},
+            {"yawDeg", n.obb.yawDeg},
+            {"volume", n.obb.volume}
+        };
+    }
+    if (n.topology.valid)
+    {
+        j["topology"] = {
+            {"valid", true},
+            {"isSolid", n.topology.isSolid},
+            {"isClosed", n.topology.isClosed},
+            {"isExtrusion", n.topology.isExtrusion},
+            {"isSubD", n.topology.isSubD},
+            {"isLocked", n.topology.isLocked},
+            {"sampled", n.topology.sampled},
+            {"faceCount", n.topology.faceCount},
+            {"facePlanarityKnown", n.topology.facePlanarityKnown},
+            {"planarFaceCount", n.topology.planarFaceCount},
+            {"curvedFaceCount", n.topology.curvedFaceCount},
+            {"planarFaceRatio", n.topology.planarFaceRatio},
+            {"curvedFaceRatio", n.topology.curvedFaceRatio}
+        };
+    }
+    return j;
 }
 
 json SerializeEdge(const SceneEdge& e)
@@ -777,6 +810,102 @@ void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Respon
     out["diagnostics"]         = core.diagnostics;
 
     CRookServer::SendSuccess(res, out);
+}
+
+// ================================================================
+// POST /scene/graph/geometry/features — Bounded Tier-2 exact mass properties
+// ================================================================
+
+void HandleSceneGraphGeometryFeatures(const httplib::Request& req, httplib::Response& res)
+{
+    std::vector<std::string> objectIds;
+    int maxObjects = GeometryFeaturesService::kMaxBatchObjects;
+    json body;
+
+    try
+    {
+        body = json::parse(req.body.empty() ? "{}" : req.body);
+        if (!body.is_object() || !body.contains("objectIds") || !body["objectIds"].is_array())
+        {
+            CRookServer::SendError(res, "Missing or invalid 'objectIds' (array of UUID strings)");
+            return;
+        }
+        for (const auto& item : body["objectIds"])
+        {
+            if (!item.is_string())
+            {
+                CRookServer::SendError(res, "'objectIds' must contain only UUID strings");
+                return;
+            }
+            objectIds.push_back(item.get<std::string>());
+        }
+        if (body.contains("maxObjects"))
+        {
+            if (!body["maxObjects"].is_number_integer())
+            {
+                CRookServer::SendError(res, "'maxObjects' must be an integer");
+                return;
+            }
+            maxObjects = body["maxObjects"].get<int>();
+        }
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendError(res, std::string("Invalid JSON body: ") + ex.what());
+        return;
+    }
+
+    StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+
+    try
+    {
+        GeometryFeaturesBatchResult result = GeometryFeaturesService::Instance().ComputeBatch(
+            objectIds, maxObjects, strictReq, liveGenId);
+
+        json itemsJson = json::array();
+        for (const auto& item : result.items)
+        {
+            json ij = {
+                {"objectId", item.objectId},
+                {"geometryType", item.geometryType},
+                {"isSolid", item.isSolid},
+                {"isClosed", item.isClosed},
+                {"status", item.status},
+                {"hasVolume", item.hasVolume},
+                {"trueVolume", item.hasVolume ? json(item.trueVolume) : json(nullptr)},
+                {"hasArea", item.hasArea},
+                {"trueArea", item.hasArea ? json(item.trueArea) : json(nullptr)},
+                {"obbVolume", item.obbVolume},
+                {"aabbVolume", item.aabbVolume},
+                {"hasFillRatio", item.hasFillRatio},
+                {"fillRatio", item.hasFillRatio ? json(item.fillRatio) : json(nullptr)},
+                {"hasAabbFillRatio", item.hasAabbFillRatio},
+                {"aabbFillRatio", item.hasAabbFillRatio ? json(item.aabbFillRatio) : json(nullptr)}
+            };
+            itemsJson.push_back(std::move(ij));
+        }
+
+        json out = {
+            {"documentSerialNumber", result.documentSerialNumber},
+            {"graphSequence", result.graphSequence},
+            {"lengthUnit", result.lengthUnit},
+            {"count", static_cast<int>(result.items.size())},
+            {"items", std::move(itemsJson)}
+        };
+        CRookServer::SendSuccess(res, out);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendError(res, ex.what());
+    }
 }
 
 } // namespace Handlers

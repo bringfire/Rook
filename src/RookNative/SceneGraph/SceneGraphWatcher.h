@@ -28,9 +28,14 @@ public:
     void OnEndOpenDocument(CRhinoDoc& doc, const wchar_t* filename,
                            BOOL bMerge, BOOL bReference) override;
     void OnCloseDocument(CRhinoDoc& doc) override;
+    void InstanceDefinitionTableEvent(
+        CRhinoEventWatcher::idef_event event,
+        const CRhinoInstanceDefinitionTable& idef_table,
+        int idef_index,
+        const ON_InstanceDefinition* old_settings) override;
 
     // Returns true if this object type should be tracked by the scene graph.
-    // Filters out annotations, hatches, text dots, instance references, etc.
+    // Filters out annotations, hatches, text dots, grips, etc.
     // Public so CaptureReconcileData can share the same allow-list.
     static bool IsTrackableType(ON::object_type type);
 

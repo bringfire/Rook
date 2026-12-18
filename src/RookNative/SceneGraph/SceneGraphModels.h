@@ -21,6 +21,35 @@ namespace Rook {
 // ─── Scene Node ────────────────────────────────────────────────
 // Represents a single Rhino object in the scene graph.
 
+// ─── Bounded Tier-1 OBB & Topology Metrics ───────────────────────
+
+struct ObbMetrics {
+    bool valid = false;
+    std::array<double, 3> extents{ 0.0, 0.0, 0.0 };       // (dMin, dMid, dMax) in model units
+    std::array<double, 3> primaryAxis{ 0.0, 0.0, 1.0 };   // canonicalized (z >= 0, +x, +y)
+    std::array<double, 3> normalAxis{ 0.0, 0.0, 1.0 };    // canonicalized (z >= 0, +x, +y)
+    double pitchDeg = 0.0;        // [0, 90] angle between primaryAxis and WorldZ
+    double normalPitchDeg = 0.0;  // [0, 90] angle between normalAxis and WorldZ
+    double yawDeg = 0.0;          // [0, 180) plan azimuth of primaryAxis
+    double volume = 0.0;          // dMin * dMid * dMax in model units^3
+};
+
+struct TopologyMetrics {
+    bool valid = false;
+    bool isSolid = false;
+    bool isClosed = false;
+    bool isExtrusion = false;
+    bool isSubD = false;
+    bool isLocked = false;
+    bool sampled = false;
+    int faceCount = 0;
+    bool facePlanarityKnown = false;
+    int planarFaceCount = 0;
+    int curvedFaceCount = 0;
+    double planarFaceRatio = 0.0;
+    double curvedFaceRatio = 0.0;
+};
+
 struct SceneNode {
     // Identity
     std::string id;
@@ -34,6 +63,8 @@ struct SceneNode {
 
     // Universal metrics
     ShapeMetrics metrics;
+    ObbMetrics obb;
+    TopologyMetrics topology;
 
     // Classification
     std::string shapeClass;
@@ -119,6 +150,8 @@ struct ObjectEvent {
     std::array<double, 3> bboxMax{};
     bool bboxValid = false;
     double unitScale = 1.0;
+    ObbMetrics obb;
+    TopologyMetrics topology;
 };
 
 // ─── Reconcile data (full scene snapshot from main thread) ─────
