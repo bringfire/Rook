@@ -42,23 +42,53 @@ def _scoped_call_rhino(ctx: DispatchContext) -> CallRhinoAsync:
 
 
 def _readonly_error(tool_name: str) -> dict[str, Any]:
+    msg = "This write action is blocked while Rook is in read-only mode."
     return {
         "success": False,
         "data": {
             "errorCode": "tool_profile_blocked",
-            "error": f"{tool_name} is denied under ROOK_MCP_TOOL_PROFILE=readonly",
+            "error": msg,
+            "message": msg,
+            "nextAction": "Switch to a writable tool profile before running classification or reconciliation changes.",
         },
     }
 
 
-def _safe_error(code: str, message: str, *, details: dict[str, Any] | None = None) -> dict[str, Any]:
+def _safe_user_error_text(exc: BaseException) -> str:
+    if isinstance(exc, SpecklePathError):
+        raw = str(exc)
+        if "escapes storage root" in raw:
+            return "The requested file or bundle path points outside the allowed Speckle storage folder."
+        if "symlink or reparse point" in raw:
+            return "The selected Speckle folder uses an unsupported link or junction."
+        return "The requested file path is not allowed under the active project or Speckle storage root."
+    return redact_secrets(str(exc))
+
+
+def _safe_user_next_action(exc: BaseException) -> str | None:
+    if isinstance(exc, SpecklePathError):
+        return "Choose a Speckle bundle inside Rook's Speckle storage folder or re-download the model version, then retry."
+    return None
+
+
+def _safe_error(
+    code: str,
+    message: str,
+    *,
+    details: dict[str, Any] | None = None,
+    next_action: str | None = None,
+) -> dict[str, Any]:
+    clean_msg = redact_secrets(message)
     payload: dict[str, Any] = {
         "errorCode": code,
-        "error": redact_secrets(message),
+        "error": clean_msg,
+        "message": clean_msg,
     }
+    if next_action:
+        payload["nextAction"] = next_action
     if details:
         for k, v in details.items():
-            if k not in ("error", "errorCode"):
+            if k not in ("error", "errorCode", "message"):
                 payload[k] = v
     return {"success": False, "data": payload}
 
@@ -74,7 +104,11 @@ async def handle_rook_classify_and_tag(
     except LiveBridgeError as exc:
         return _safe_error(exc.code, str(exc), details=exc.details)
     except (SpecklePathError, ValueError) as exc:
-        return _safe_error("invalid_input", str(exc))
+        return _safe_error(
+            "invalid_input",
+            _safe_user_error_text(exc),
+            next_action=_safe_user_next_action(exc),
+        )
 
 
 async def handle_rook_reconcile_changes(
@@ -88,7 +122,11 @@ async def handle_rook_reconcile_changes(
     except LiveBridgeError as exc:
         return _safe_error(exc.code, str(exc), details=exc.details)
     except (SpeckleClientError, SpecklePathError, AccountResolutionError, ValueError) as exc:
-        return _safe_error(getattr(exc, "code", "invalid_input"), str(exc))
+        return _safe_error(
+            getattr(exc, "code", "invalid_input"),
+            _safe_user_error_text(exc),
+            next_action=_safe_user_next_action(exc),
+        )
 
 
 register_handlers(

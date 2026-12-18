@@ -86,8 +86,8 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         // Union takes a single set — pre-select all, one _Enter.
         // Difference, intersection, and split require TWO sets:
         //   Set 1 = target (ids[0]), Set 2 = cutters (ids[1..n]).
-        //   Pre-select only the target, _Enter to confirm set 1,
-        //   then use _SelId to select each cutter for set 2.
+        //   Keep everything deselected and pass explicit _SelId prompts
+        //   so Set 1 and Set 2 are delimited unambiguously.
         ON_wString command;
         if (IEquals(operation, "union"))
         {
@@ -102,20 +102,18 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         }
         else
         {
-            // Two-set operations: pre-select only the target (ids[0])
-            const CRhinoObject* target = pDoc->LookupObject(ids[0]);
-            if (target)
-                const_cast<CRhinoObject*>(target)->Select(true);
-
-            // Start command + _Enter confirms set 1 from pre-selection
+            // Two-set operations: keep document deselected and use explicit _SelId prompts.
             if (IEquals(operation, "difference"))
-                command = L"_-BooleanDifference _Enter";
+                command = L"_-BooleanDifference";
             else if (IEquals(operation, "intersection"))
-                command = L"_-BooleanIntersection _Enter";
+                command = L"_-BooleanIntersection";
             else if (IEquals(operation, "split"))
-                command = L"_-BooleanSplit _Enter";
+                command = L"_-BooleanSplit";
 
-            // During "select set 2" prompt, use _SelId for each cutter
+            command += L" _SelId ";
+            command += Utf8ToWide(UuidToString(ids[0]));
+            command += L" _Enter";
+
             for (size_t i = 1; i < ids.size(); ++i)
             {
                 command += L" _SelId ";

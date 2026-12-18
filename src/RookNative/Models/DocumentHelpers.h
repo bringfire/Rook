@@ -548,6 +548,11 @@ inline ObjectSnapshot CaptureObjectSnapshot(const CRhinoObject* obj, CRhinoDoc* 
 
     snap.name = WideToUtf8(obj->Attributes().m_name);
     snap.visible = obj->IsVisible();
+    if (const CRhinoInstanceObject* instObj = CRhinoInstanceObject::Cast(obj))
+    {
+        if (const CRhinoInstanceDefinition* instDef = instObj->InstanceDefinition())
+            snap.blockName = WideToUtf8(instDef->Name());
+    }
     CaptureObjectState(obj, pDoc, snap);
 
     ON_BoundingBox bbox = obj->BoundingBox();

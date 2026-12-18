@@ -369,13 +369,20 @@ def reconcile_changes(
 
     matched_before_cids.update(p2.consumed_before_cids)
     matched_after_uuids.update(p2.consumed_after_uuids)
+    report.unresolved.extend(p2.escalated_clusters)
+    p2_escalated_after = {uid for uc in p2.escalated_clusters for uid in uc.after_uuids}
+    p2_escalated_before = {cid for uc in p2.escalated_clusters for cid in uc.before_canonical_ids}
 
     # ── Pass 3: Class-Scoped Hungarian Bipartite Matcher ──────────────
     remaining_before = {
-        cid: rec for cid, rec in before_by_cid.items() if cid not in matched_before_cids
+        cid: rec
+        for cid, rec in before_by_cid.items()
+        if cid not in matched_before_cids and cid not in p2_escalated_before
     }
     remaining_after = {
-        uid: rec for uid, rec in after_by_uuid.items() if uid not in matched_after_uuids
+        uid: rec
+        for uid, rec in after_by_uuid.items()
+        if uid not in matched_after_uuids and uid not in p2_escalated_after
     }
 
     p3 = resolve_bipartite_pass(remaining_before, remaining_after)
@@ -392,7 +399,7 @@ def reconcile_changes(
     matched_before_cids.update(p3.consumed_before_cids)
     matched_after_uuids.update(p3.consumed_after_uuids)
 
-    escalated_after: set[str] = set()
+    escalated_after: set[str] = set(p2_escalated_after)
     for cluster in p3.unresolved:
         if any(uid in p2.truncated_uuids for uid in cluster.after_uuids):
             cluster = UnresolvedCluster(

@@ -821,6 +821,14 @@ namespace Rook.Gh2
                     ["stateKind"] = inspectData.StateKind,
                     ["componentFaulted"] = inspectData.ComponentFaulted,
                     ["componentPhase"] = inspectData.ComponentPhase,
+                    ["message"] = (string.Equals(inspectData.Phase, "Expired", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(inspectData.StateKind, "unavailable_unsolved", StringComparison.OrdinalIgnoreCase))
+                        ? "This Grasshopper 2 output parameter is expired or unsolved, so no output values are available yet."
+                        : null,
+                    ["nextAction"] = (string.Equals(inspectData.Phase, "Expired", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(inspectData.StateKind, "unavailable_unsolved", StringComparison.OrdinalIgnoreCase))
+                        ? "Run a Grasshopper 2 solve on this document before inspecting outputs."
+                        : null,
                     ["commonMeta"] = inspectData.StartOffset == 0 && pageCommonMeta is { Count: > 0 } ? pageCommonMeta : null,
                     ["commonMetaOmittedCount"] = inspectData.StartOffset == 0 && omittedCommonMeta > 0 ? omittedCommonMeta : (int?)null,
                     ["messages"] = inspectData.StartOffset == 0 ? pageMsgs : null,
