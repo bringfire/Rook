@@ -1,5 +1,7 @@
 #if NET8_0_OR_GREATER
+using Rhino.Runtime.Code.Languages;
 using Rook.Bim;
+using RookBim.Revit;
 using System;
 using System.IO;
 using System.Runtime.Loader;
@@ -75,6 +77,55 @@ namespace RookBim.Tests
                 {
                     // Collectible ALC handles on Windows can release slightly after WaitForPendingFinalizers.
                 }
+            }
+        }
+
+        [Fact]
+        public void InvokeWaitLoadComplete_InvokesOneArgOverloadOnRhino9ShapedRegistry()
+        {
+            var registry = new Rhino9ShapedLanguageRegistry();
+
+            RevitPythonScriptRunner.InvokeWaitLoadComplete(registry, LanguageSpec.Python3);
+
+            Assert.Equal(LanguageSpec.Python3, registry.WaitSpec);
+        }
+
+        [Fact]
+        public void InvokeWaitLoadComplete_CreatesDispatchProxyForTwoArgRhino8ShapedRegistry()
+        {
+            var registry = new Rhino8ShapedLanguageRegistry();
+
+            RevitPythonScriptRunner.InvokeWaitLoadComplete(registry, LanguageSpec.Python3);
+
+            Assert.Equal(LanguageSpec.Python3, registry.WaitSpec);
+            Assert.NotNull(registry.Reporter);
+        }
+
+        private sealed class Rhino9ShapedLanguageRegistry
+        {
+            public LanguageSpec? WaitSpec { get; private set; }
+
+            public LanguageSpec[] WaitLoadComplete(LanguageSpec spec)
+            {
+                WaitSpec = spec;
+                return new[] { spec };
+            }
+        }
+
+        private sealed class Rhino8ShapedLanguageRegistry
+        {
+            public interface IReporter
+            {
+                void LoadProgressChanged(object report);
+            }
+
+            public LanguageSpec? WaitSpec { get; private set; }
+            public IReporter? Reporter { get; private set; }
+
+            public void WaitLoadComplete(LanguageSpec spec, IReporter reporter)
+            {
+                WaitSpec = spec;
+                Reporter = reporter;
             }
         }
 

@@ -8,6 +8,8 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RhinoSystemDir Condition="'$(RhinoSystemDir)' == ''">$(ProgramFiles)\Rhino 8\System</RhinoSystemDir>
+    <RhinoRuntimeCodePath Condition="'$(TargetFramework)' == 'net8.0-windows' And Exists('$(RhinoSystemDir)\netcore\Rhino.Runtime.Code.dll')">$(RhinoSystemDir)\netcore\Rhino.Runtime.Code.dll</RhinoRuntimeCodePath>
+    <RhinoRuntimeCodePath Condition="'$(RhinoRuntimeCodePath)' == ''">$(RhinoSystemDir)\Rhino.Runtime.Code.dll</RhinoRuntimeCodePath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,6 +26,10 @@
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
     <Reference Include="RhinoCommon">
       <HintPath>$(RhinoSystemDir)\netcore\RhinoCommon.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Rhino.Runtime.Code">
+      <HintPath>$(RhinoRuntimeCodePath)</HintPath>
       <Private>true</Private>
     </Reference>
   </ItemGroup>

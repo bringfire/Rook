@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using Rhino.PlugIns;
 using Rhino.Runtime.Code;
@@ -25,8 +26,6 @@ namespace RookBim.Revit
         public const string ChannelInputName = "__rook__";
         private const string WrapperResourceName = "RookBim.run_transaction_wrapper.py";
         private static readonly Guid RhinoCodePluginId = new Guid("c9cba87a-23ce-4f15-a918-97645c05cde7");
-        private static readonly LanguageRegistry.ILanguageLoadReporter SilentLoadReporter =
-            new SilentLanguageLoadReporter();
 
         /// <summary>
         /// Returns null when the host saw the engine return normally, otherwise
@@ -88,7 +87,7 @@ namespace RookBim.Revit
 
             try
             {
-                RhinoCode.Languages.WaitLoadComplete(LanguageSpec.Python3, SilentLoadReporter);
+                InvokeWaitLoadComplete(RhinoCode.Languages, LanguageSpec.Python3);
                 RhinoCode.Languages.WaitStatusComplete(LanguageSpec.Python3);
             }
             catch (Exception ex)
@@ -100,12 +99,89 @@ namespace RookBim.Revit
             return RhinoCode.Languages.QueryLatest(LanguageSpec.Python3);
         }
 
+#if NET8_0_OR_GREATER
+        internal static void InvokeWaitLoadComplete(object languagesRegistry, LanguageSpec spec)
+        {
+            if (languagesRegistry == null)
+            {
+                throw new ArgumentNullException(nameof(languagesRegistry));
+            }
+
+            var registryType = languagesRegistry.GetType();
+            var oneArg = registryType.GetMethod("WaitLoadComplete", new[] { typeof(LanguageSpec) });
+            if (oneArg != null)
+            {
+                try
+                {
+                    oneArg.Invoke(languagesRegistry, new object[] { spec });
+                    return;
+                }
+                catch (TargetInvocationException tie) when (tie.InnerException != null)
+                {
+                    throw tie.InnerException;
+                }
+            }
+
+            var twoArg = Array.Find(
+                registryType.GetMethods(BindingFlags.Instance | BindingFlags.Public),
+                method =>
+                {
+                    if (!string.Equals(method.Name, "WaitLoadComplete", StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    var parameters = method.GetParameters();
+                    return parameters.Length == 2
+                        && parameters[0].ParameterType == typeof(LanguageSpec)
+                        && parameters[1].ParameterType.IsInterface;
+                });
+            if (twoArg == null)
+            {
+                throw new MissingMethodException(registryType.FullName, "WaitLoadComplete");
+            }
+
+            var reporterInterface = twoArg.GetParameters()[1].ParameterType;
+            var proxyCreate = typeof(DispatchProxy)
+                .GetMethod(nameof(DispatchProxy.Create), Type.EmptyTypes)!
+                .MakeGenericMethod(reporterInterface, typeof(SilentDispatchProxy));
+            var proxy = proxyCreate.Invoke(null, null);
+
+            try
+            {
+                twoArg.Invoke(languagesRegistry, new object?[] { spec, proxy });
+            }
+            catch (TargetInvocationException tie) when (tie.InnerException != null)
+            {
+                throw tie.InnerException;
+            }
+        }
+
+        private class SilentDispatchProxy : DispatchProxy
+        {
+            protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            {
+                return null;
+            }
+        }
+#else
+        internal static void InvokeWaitLoadComplete(LanguageRegistry languagesRegistry, LanguageSpec spec)
+        {
+            if (languagesRegistry == null)
+            {
+                throw new ArgumentNullException(nameof(languagesRegistry));
+            }
+
+            languagesRegistry.WaitLoadComplete(spec, new SilentLanguageLoadReporter());
+        }
+
         private sealed class SilentLanguageLoadReporter : LanguageRegistry.ILanguageLoadReporter
         {
             public void LoadProgressChanged(LanguageLoadProgressReport report)
             {
             }
         }
+#endif
 
         internal static string ReadWrapperBody()
         {

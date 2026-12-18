@@ -25,6 +25,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="RookBim.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Rook/Rook.csproj">
       <Private>false</Private>
     </ProjectReference>
