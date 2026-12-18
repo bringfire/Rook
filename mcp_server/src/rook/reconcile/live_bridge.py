@@ -432,6 +432,7 @@ async def capture_live_rhino_snapshot(
                                 geometry_hash=rec.geometry_hash,
                                 bake_object_guid=rec.bake_object_guid,
                                 user_strings=rec.user_strings,
+                                block_name=rec.block_name,
                             )
                         )
                         scene_node_meta[rec.rhino_object_guid] = {

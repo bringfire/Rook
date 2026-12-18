@@ -1298,4 +1298,53 @@ def test_wave1_tapered_louvers_orientation_locked_warning_and_mismatch_ux(tmp_pa
     assert gen_err["data"]["nextAction"]
 
 
+def test_scene_graph_enrichment_preserves_block_name_and_90deg_rotated_blocks_cluster() -> None:
+    from rook.reconcile.intake import cluster_intake_objects
+    from rook.reconcile.live_bridge import capture_live_rhino_snapshot
+
+    u_x = "91000000-0000-4000-8000-000000000001"
+    u_y = "91000000-0000-4000-8000-000000000002"
+
+    async def sg_block_call(endpoint: str, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 21, "hostGenerationId": "g21", "units": "Meters", "name": "B.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": u_x, "type": "InstanceReference", "blockName": "Beam_W12", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 4.0], "max": [2.0, 0.2, 4.3]}, "userStrings": {}},
+                        {"id": u_y, "type": "InstanceReference", "blockName": "Beam_W12", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [5, 0, 4.0], "max": [5.2, 2.0, 4.3]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {
+                "success": True,
+                "data": {
+                    "nodes": [
+                        {"id": u_x, "shapeClass": "extrusion", "metrics": {"volume": 0.12, "area": 2.08, "isVertical": False, "isHorizontal": True}},
+                        {"id": u_y, "shapeClass": "extrusion", "metrics": {"volume": 0.12, "area": 2.08, "isVertical": False, "isHorizontal": True}},
+                    ],
+                    "edges": [],
+                },
+            }
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    live = asyncio.run(capture_live_rhino_snapshot(sg_block_call, include_scene_graph=True, include_revit_datums=False))
+    assert len(live.records) == 2
+    assert all(r.block_name == "Beam_W12" for r in live.records)
+    assert all(r.shape is not None and r.shape.volume == pytest.approx(0.12) for r in live.records)
+
+    # Identical horizontal block rotated 90 deg in plan (horizontal_x vs horizontal_y) still forms 1 cluster
+    clusters, _, _ = cluster_intake_objects(live)
+    assert len(clusters) == 1
+    assert len(clusters[0].member_records) == 2
+    assert clusters[0].representative.block_name == "Beam_W12"
+
+
+
 

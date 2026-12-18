@@ -551,7 +551,10 @@ inline ObjectSnapshot CaptureObjectSnapshot(const CRhinoObject* obj, CRhinoDoc* 
     if (const CRhinoInstanceObject* instObj = CRhinoInstanceObject::Cast(obj))
     {
         if (const CRhinoInstanceDefinition* instDef = instObj->InstanceDefinition())
+        {
             snap.blockName = WideToUtf8(instDef->Name());
+            snap.blockDefinitionId = UuidToString(instDef->Id());
+        }
     }
     CaptureObjectState(obj, pDoc, snap);
 

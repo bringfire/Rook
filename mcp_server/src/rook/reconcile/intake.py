@@ -133,7 +133,7 @@ def cluster_intake_objects(
             )[:2]
         )
         z_band = _nearest_datum_name(rec.shape, live.revit_datums)
-        orient = _orientation_class(rec.shape)
+        orient = "block" if rec.block_name else _orientation_class(rec.shape)
         if rec.block_name:
             dim_key: tuple[Any, ...] = ("block", rec.block_name)
         elif _is_slender_member(rec.shape) and rec.shape is not None and rec.shape.is_valid:
@@ -707,6 +707,7 @@ async def run_classify_and_tag(
                         derived_from=rec.derived_from,
                         bake_object_guid=rec.bake_object_guid,
                         user_strings=new_us,
+                        block_name=rec.block_name,
                     )
                 )
             save_local_snapshot(

@@ -143,6 +143,7 @@ def _apply_committed_mutations_to_records(
                 geometry_hash=rec.geometry_hash,
                 bake_object_guid=rec.bake_object_guid,
                 user_strings=us,
+                block_name=rec.block_name,
             )
         )
     return updated
