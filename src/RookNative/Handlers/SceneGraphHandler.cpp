@@ -147,7 +147,7 @@ json SerializeEdgeFull(const SceneEdge& e)
 
 void HandleSceneGraph(const httplib::Request& req, httplib::Response& res)
 {
-    auto snapshot = CSceneGraph::Instance().ReadSnapshot();
+    auto snapshot = CSceneGraph::Instance().ReadFreshSnapshot();
     if (!snapshot)
     {
         CRookServer::SendError(res, "Scene graph not initialized");
@@ -237,7 +237,7 @@ void HandleSceneGraphNode(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    auto snapshot = CSceneGraph::Instance().ReadSnapshot();
+    auto snapshot = CSceneGraph::Instance().ReadFreshSnapshot();
     if (!snapshot)
     {
         CRookServer::SendError(res, "Scene graph not initialized");
@@ -296,7 +296,7 @@ void HandleSceneGraphNode(const httplib::Request& req, httplib::Response& res)
 
 void HandleSceneGraphQuery(const httplib::Request& req, httplib::Response& res)
 {
-    auto snapshot = CSceneGraph::Instance().ReadSnapshot();
+    auto snapshot = CSceneGraph::Instance().ReadFreshSnapshot();
     if (!snapshot)
     {
         CRookServer::SendError(res, "Scene graph not initialized");
@@ -462,7 +462,7 @@ void HandleSceneGraphQuery(const httplib::Request& req, httplib::Response& res)
 
 void HandleSceneGraphStats(const httplib::Request& /*req*/, httplib::Response& res)
 {
-    auto snapshot = CSceneGraph::Instance().ReadSnapshot();
+    auto snapshot = CSceneGraph::Instance().ReadFreshSnapshot();
     if (!snapshot)
     {
         CRookServer::SendSuccess(res, {
@@ -502,6 +502,7 @@ void HandleSceneGraphDiff(const httplib::Request& req, httplib::Response& res)
         } catch (...) {}
     }
 
+    CSceneGraph::Instance().FlushPendingEvents();
     auto diff = CSceneGraph::Instance().GetDiff(sinceSequence);
 
     json addedArr = json::array();
@@ -743,7 +744,7 @@ void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Respon
     std::unordered_map<std::string, std::string> coarseByCandidate;  // candidateId -> relationship
     if (includeCoarse)
     {
-        auto snapshot = CSceneGraph::Instance().ReadSnapshot();
+        auto snapshot = CSceneGraph::Instance().ReadFreshSnapshot();
         if (snapshot)
         {
             auto it = snapshot->edgesByNode.find(objectId);

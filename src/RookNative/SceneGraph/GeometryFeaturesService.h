@@ -80,7 +80,7 @@ public:
             requestedIds.push_back(rawId);
         }
 
-        auto snapshot = CSceneGraph::Instance().ReadSnapshot();
+        auto snapshot = CSceneGraph::Instance().ReadFreshSnapshot();
         const int currentGraphSeq = snapshot ? snapshot->sequence : 0;
 
         auto fut = CMainThreadDispatcher::Instance().Dispatch(
