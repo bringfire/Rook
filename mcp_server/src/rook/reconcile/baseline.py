@@ -377,7 +377,9 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, Mapping):
         return [], {}
-    raw_recs = data.get("records") or []
+    raw_recs = data.get("records")
+    if isinstance(raw_recs, (str, bytes, Mapping)) or not isinstance(raw_recs, Sequence):
+        raw_recs = []
     records: list[CanonicalSnapshotRecord] = []
     for item in raw_recs:
         if not isinstance(item, Mapping):

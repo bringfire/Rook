@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
+from ..reconcile.bipartite_pass import valid_obb_extents as _valid_obb_extents
 from ..reconcile.constants import KEY_FIELD_NOTE, mint_canonical_uuid
 from ..reconcile.engine import _build_mutation_for_outcome
 from ..reconcile.lineage_pass import claimed_before_ids
@@ -25,7 +26,6 @@ from .models import (
     ChoiceQuestion,
     ConfirmationProposal,
     DecisionAnswer,
-    DecisionBatchResult,
     DecisionQuestion,
     DecisionState,
     NoulQuestion,
@@ -33,26 +33,6 @@ from .models import (
 from .provider import DEFAULT_MAX_CONCURRENCY, DecisionProvider
 
 _MAX_SHORTLIST_K = 5
-
-
-def _valid_obb_extents(ext: Any) -> tuple[float, float, float] | None:
-    """Return finite non-negative OBB extents when at least one axis exceeds tolerance."""
-    if ext is None or isinstance(ext, (str, bytes)) or len(ext) != 3:
-        return None
-    vals: list[float] = []
-    for raw in ext:
-        if isinstance(raw, bool):
-            return None
-        try:
-            f = float(raw)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(f) or f < 0.0:
-            return None
-        vals.append(f)
-    if max(vals) <= 1e-6:
-        return None
-    return (vals[0], vals[1], vals[2])
 
 
 def _wrapped_yaw_delta_deg(a_deg: float | None, b_deg: float | None) -> float | None:
@@ -623,6 +603,11 @@ def adjudicate_unresolved_clusters(
             )
 
             if provider is None:
+                before_notes_in_cluster = [
+                    cid
+                    for cid in cluster.before_canonical_ids
+                    if (b := before_by_cid.get(cid)) is not None and b.field_note and b.field_note.strip()
+                ]
                 tentative.append(
                     {
                         "cluster": cluster,
@@ -643,7 +628,7 @@ def adjudicate_unresolved_clusters(
                         "chosen_before_cid": None,
                         "disp": "needs_confirmation",
                         "item_reason": "provider_unconfigured",
-                        "has_note_conflict": bool(overlap_notes_all),
+                        "has_note_conflict": bool(overlap_notes_all or len(before_notes_in_cluster) >= 2),
                         "is_topo": is_topo,
                         "png_bytes": None,
                     }
@@ -720,10 +705,13 @@ def adjudicate_unresolved_clusters(
             ctx.flags["stage1_gate"] = gate
             if gate == "confident_no":
                 ctx.halted = True
+                ctx.halt_stage_id = "stage1_is_continuation"
                 if meta["overlap_notes"]:
+                    ctx.halt_reason = "stage1_overlap_escalation"
                     ctx.flags["stage1_overlap_escalation"] = True
                     stage1_overlap_escalations += 1
                 else:
+                    ctx.halt_reason = "stage1_clean_escape"
                     ctx.flags["stage1_clean_escape"] = True
                     stage1_clean_escapes += 1
 
@@ -902,13 +890,11 @@ def adjudicate_unresolved_clusters(
             # Fail-closed Wave 4 Stage 2 policy: Stage 2 NEVER mints new_mint or clean_escape.
             if raw_disp == "clean_escape":
                 disp = "needs_confirmation"
-                if is_escape_sel and esc_overlap:
-                    has_note_conflict = True
-                    item_reason = "escape_with_overlapping_field_note"
-                elif is_escape_sel:
-                    item_reason = "stage2_escalate_review"
-                else:
-                    item_reason = ans2.error or "stage2_low_confidence_review"
+                item_reason = (
+                    "stage2_escalate_review"
+                    if is_escape_sel
+                    else (ans2.error or "stage2_low_confidence_review")
+                )
             elif raw_disp == "decision_auto" and ctx.flags.get("stage1_gate") == "borderline":
                 disp = "needs_confirmation"
                 item_reason = "stage1_borderline_continuation"
@@ -922,11 +908,11 @@ def adjudicate_unresolved_clusters(
                     auto_claim_counts[chosen_before_cid] = auto_claim_counts.get(chosen_before_cid, 0) + 1
             else:
                 disp = "needs_confirmation"
-                if is_escape_sel and esc_overlap:
-                    has_note_conflict = True
-                    item_reason = "escape_with_overlapping_field_note"
-                else:
-                    item_reason = ans2.error or f"decision_policy:{raw_disp}"
+                item_reason = ans2.error or f"decision_policy:{raw_disp}"
+
+            if disp == "needs_confirmation" and is_escape_sel and esc_overlap:
+                has_note_conflict = True
+                item_reason = "escape_with_overlapping_field_note"
 
             tentative.append(
                 {

@@ -106,9 +106,9 @@ def min_weight_assignment(cost_matrix: Sequence[Sequence[float]]) -> list[tuple[
     return pairs
 
 
-def _valid_obb_extents(ext: Any) -> tuple[float, float, float] | None:
+def valid_obb_extents(ext: Any) -> tuple[float, float, float] | None:
     """Return finite non-negative OBB extents when at least one axis exceeds tolerance."""
-    if ext is None or isinstance(ext, (str, bytes)) or len(ext) != 3:
+    if isinstance(ext, (str, bytes, Mapping)) or not isinstance(ext, Sequence) or len(ext) != 3:
         return None
     vals: list[float] = []
     for raw in ext:
@@ -135,8 +135,8 @@ def _shape_log_ratio(
     a_obb_volume: float | None = None,
     b_obb_volume: float | None = None,
 ) -> float:
-    va_obb = _valid_obb_extents(a_obb_extents)
-    vb_obb = _valid_obb_extents(b_obb_extents)
+    va_obb = valid_obb_extents(a_obb_extents)
+    vb_obb = valid_obb_extents(b_obb_extents)
     has_obb_ext = va_obb is not None and vb_obb is not None
     has_valid_shapes = a is not None and b is not None and a.is_valid and b.is_valid
     if not has_obb_ext and not has_valid_shapes:
