@@ -189,6 +189,35 @@ std::shared_ptr<const SceneGraphSnapshot> CSceneGraph::ReadSnapshot() const
     return m_readSnapshot;
 }
 
+void CSceneGraph::FlushPendingEvents(int timeoutMs)
+{
+    if (!m_running.load(std::memory_order_acquire))
+        return;
+
+    bool needsFlush = false;
+    {
+        std::lock_guard<std::mutex> lock(m_eventMutex);
+        needsFlush = !m_eventQueue.empty() || m_processingEvents.load(std::memory_order_acquire);
+    }
+    if (!needsFlush)
+    {
+        std::lock_guard<std::mutex> lock(m_actionMutex);
+        needsFlush = !m_actionQueue.empty() || m_processingActions.load(std::memory_order_acquire);
+    }
+    if (!needsFlush)
+        return;
+
+    const int clampedMs = (std::max)(1, timeoutMs);
+    auto fut = EnqueueAction([this]() { DrainEventsNow(); });
+    fut.wait_for(std::chrono::milliseconds(clampedMs));
+}
+
+std::shared_ptr<const SceneGraphSnapshot> CSceneGraph::ReadFreshSnapshot(int timeoutMs)
+{
+    FlushPendingEvents(timeoutMs);
+    return ReadSnapshot();
+}
+
 int CSceneGraph::Sequence() const
 {
     return ReadSnapshot()->sequence;
@@ -514,45 +543,29 @@ void CSceneGraph::ProcessorLoop()
 
         if (!m_running.load()) break;
 
-        // Drain events (swap-and-process pattern)
-        std::vector<ObjectEvent> events;
-        {
-            std::lock_guard<std::mutex> lock(m_eventMutex);
-            std::swap(events, m_eventQueue);
-        }
-
-        bool publishNeeded = false;
-        if (!events.empty())
-        {
-            try
-            {
-                ProcessEvents(events);
-                publishNeeded = true;
-            }
-            catch (...)
-            {
-                // Log and continue — don't let one bad batch kill the background thread.
-                // All subsequent EnqueueAction futures would block forever if we exit.
-            }
-        }
-
-        if (publishNeeded)
-        {
-            try { PublishSnapshot(); }
-            catch (...) {}
-        }
+        DrainEventsNow();
 
         // Drain action queue
         std::queue<std::function<void()>> actions;
         {
             std::lock_guard<std::mutex> lock(m_actionMutex);
             std::swap(actions, m_actionQueue);
+            if (!actions.empty())
+                m_processingActions.store(true, std::memory_order_release);
         }
-        while (!actions.empty())
+        if (!actions.empty())
         {
-            try { actions.front()(); }
-            catch (...) {}
-            actions.pop();
+            struct ActionGuard
+            {
+                std::atomic<bool>& flag;
+                ~ActionGuard() { flag.store(false, std::memory_order_release); }
+            } actionGuard{ m_processingActions };
+            while (!actions.empty())
+            {
+                try { actions.front()(); }
+                catch (...) {}
+                actions.pop();
+            }
         }
     }
 
@@ -567,6 +580,42 @@ void CSceneGraph::ProcessorLoop()
         try { remaining.front()(); }
         catch (...) {}
         remaining.pop();
+    }
+}
+
+void CSceneGraph::DrainEventsNow()
+{
+    std::vector<ObjectEvent> events;
+    {
+        std::lock_guard<std::mutex> lock(m_eventMutex);
+        if (m_eventQueue.empty())
+            return;
+        std::swap(events, m_eventQueue);
+        m_processingEvents.store(true, std::memory_order_release);
+    }
+
+    struct ProcessingGuard
+    {
+        std::atomic<bool>& flag;
+        ~ProcessingGuard() { flag.store(false, std::memory_order_release); }
+    } guard{ m_processingEvents };
+
+    bool publishNeeded = false;
+    try
+    {
+        ProcessEvents(events);
+        publishNeeded = true;
+    }
+    catch (...)
+    {
+        // Log and continue — don't let one bad batch kill the background thread.
+        // All subsequent EnqueueAction futures would block forever if we exit.
+    }
+
+    if (publishNeeded && m_running.load(std::memory_order_relaxed))
+    {
+        try { PublishSnapshot(); }
+        catch (...) {}
     }
 }
 
@@ -587,13 +636,25 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
     // stale-removal loop.
     std::vector<std::string> deletedIds;
 
-    // Pass 1: Insert/delete/modify nodes (NO relationship computation here)
-    //
-    // Shutdown preemption: we check m_running between iterations and return
-    // early if Stop() was called. The graph is being torn down, so leaving
-    // m_nodes / m_edges in a partially-reconciled state is acceptable — no
-    // reader will observe it (the HTTP server has already been stopped in
-    // OnUnloadPlugIn before reaching CSceneGraph::Stop()).
+    // Coalesce per-UUID events in arrival order so a same-batch delete+recreate
+    // (such as TransformObject / ReplaceObject / Layer-split edits) applies the
+    // net transition cleanly without deleting objects on transient `!bboxValid` events.
+    struct CoalescedEntry
+    {
+        enum class Op
+        {
+            None,
+            Upsert,
+            Delete,
+        };
+        Op op = Op::None;
+        ObjectEvent event;
+    };
+    using CoalescedOp = CoalescedEntry::Op;
+    std::unordered_map<std::string, CoalescedEntry> coalesced;
+    std::vector<std::string> order;
+    order.reserve(batch.size());
+
     for (auto& ev : batch)
     {
         if (!m_running.load(std::memory_order_relaxed)) return;
@@ -601,39 +662,67 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
         if (ev.unitScale > 0)
             m_cachedUnitScale = ev.unitScale;
 
-        switch (ev.type)
+        if (ev.id.empty()) continue;
+
+        auto [it, inserted] = coalesced.emplace(ev.id, CoalescedEntry{});
+        if (inserted)
+            order.push_back(ev.id);
+
+        if (ev.type == ObjectEvent::Type::Deleted)
         {
-        case ObjectEvent::Type::Created:
-        {
-            if (m_nodes.count(ev.id)) continue;
-            if (!ev.bboxValid) continue;
-            auto node = BuildNodeFromEvent(ev);
-            std::string id = node.id;
-            m_nodes[id] = std::move(node);
-            Classify(m_nodes[id]);
-            createdIds.push_back(id);
-            needsRTreeRebuild = true;
-            break;
+            it->second.op = CoalescedOp::Delete;
+            it->second.event = ObjectEvent{};
         }
-        case ObjectEvent::Type::Deleted:
-            if (m_nodes.count(ev.id))
+        else if (ev.bboxValid)
+        {
+            it->second.op = CoalescedOp::Upsert;
+            it->second.event = std::move(ev);
+        }
+    }
+
+    // Pass 1: Insert/delete/modify coalesced nodes (NO relationship computation here)
+    //
+    // Shutdown preemption: we check m_running between iterations and return
+    // early if Stop() was called. The graph is being torn down, so leaving
+    // m_nodes / m_edges in a partially-reconciled state is acceptable — no
+    // reader will observe it (the HTTP server has already been stopped in
+    // OnUnloadPlugIn before reaching CSceneGraph::Stop()).
+    for (const auto& id : order)
+    {
+        if (!m_running.load(std::memory_order_relaxed)) return;
+
+        auto& entry = coalesced[id];
+        if (entry.op == CoalescedOp::None)
+            continue;
+
+        const bool existsInGraph = (m_nodes.count(id) > 0);
+
+        if (entry.op == CoalescedOp::Delete)
+        {
+            if (existsInGraph)
             {
                 // Defer the actual removal — collect the id here and
                 // call RemoveNodesBulk once after the loop so a batch
                 // of deletes costs O(|m_edges|) instead of N passes.
-                deletedIds.push_back(ev.id);
+                deletedIds.push_back(id);
                 needsRTreeRebuild = true;
             }
-            break;
+            continue;
+        }
 
-        case ObjectEvent::Type::Modified:
-            if (ev.bboxValid)
-            {
-                auto oldEdges = UpdateNodeFromEvent(ev);
-                modifiedInfos.push_back({ ev.id, std::move(oldEdges) });
-                needsRTreeRebuild = true;
-            }
-            break;
+        if (existsInGraph)
+        {
+            auto oldEdges = UpdateNodeFromEvent(entry.event);
+            modifiedInfos.push_back({ id, std::move(oldEdges) });
+            needsRTreeRebuild = true;
+        }
+        else
+        {
+            auto node = BuildNodeFromEvent(entry.event);
+            m_nodes[id] = std::move(node);
+            Classify(m_nodes[id]);
+            createdIds.push_back(id);
+            needsRTreeRebuild = true;
         }
     }
 

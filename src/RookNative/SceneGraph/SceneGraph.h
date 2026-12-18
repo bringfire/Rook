@@ -52,6 +52,10 @@ public:
 
     // ─── Read API (lock-free via shared_ptr<const SceneGraphSnapshot>) ─
     std::shared_ptr<const SceneGraphSnapshot> ReadSnapshot() const;
+    // HTTP-worker linearizable read: flushes queued CSceneGraph events before reading.
+    // Never call from Rhino's main/render thread (use ReadSnapshot() there).
+    void FlushPendingEvents(int timeoutMs = 2000);
+    std::shared_ptr<const SceneGraphSnapshot> ReadFreshSnapshot(int timeoutMs = 2000);
     int Sequence() const;
     int NodeCount() const;
     int EdgeCount() const;
@@ -85,6 +89,7 @@ public:
 private:
     // ─── Background processor ────────────────────────────────
     void ProcessorLoop();
+    void DrainEventsNow();
     void ProcessEvents(std::vector<ObjectEvent>& batch);
     int ProcessReconcile(const ReconcileData& data);
 
@@ -179,6 +184,8 @@ private:
     std::condition_variable m_cv;
     std::mutex m_cvMutex;
     bool m_hasPendingWork = false;   // Protected by m_cvMutex
+    std::atomic<bool> m_processingEvents{false};
+    std::atomic<bool> m_processingActions{false};
     std::atomic<bool> m_running{false};
 
     // ─── Immutable snapshot (C++17: mutex + shared_ptr) ──────
