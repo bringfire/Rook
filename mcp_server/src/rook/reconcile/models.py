@@ -124,6 +124,15 @@ class CanonicalSnapshotRecord:
     bake_object_guid: str | None = None
     user_strings: Mapping[str, str] = field(default_factory=dict)
     block_name: str = ""
+    obb_extents: tuple[float, float, float] | None = None
+    obb_pitch_deg: float | None = None
+    obb_normal_pitch_deg: float | None = None
+    obb_yaw_deg: float | None = None
+    obb_volume: float | None = None
+    is_solid: bool | None = None
+    is_closed: bool | None = None
+    planar_face_ratio: float | None = None
+    curved_face_ratio: float | None = None
 
     @property
     def semantic_class_key(self) -> tuple[str, str, str]:

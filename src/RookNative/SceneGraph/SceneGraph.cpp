@@ -8,6 +8,7 @@
 #include "SceneGraph/SceneGraph.h"
 #include "SceneGraph/SceneGraphWatcher.h"
 #include "SceneGraph/SceneGraphConduit.h"
+#include "SceneGraph/SceneGeometryCapture.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "Models/DocumentHelpers.h"
 
@@ -20,6 +21,47 @@
 // ON_RTree is available transitively via stdafx.h → RhinoSdk.h → opennurbs.h
 
 namespace Rook {
+
+namespace {
+
+inline bool IsEdgeEligible(const SceneNode& n, double unitScale)
+{
+    const double us = (unitScale > 1e-12) ? unitScale : 1.0;
+    const double volM3 = n.metrics.volume * us * us * us;
+    const double maxDimM = n.metrics.maxDim * us;
+    return volM3 > 1e-9 || maxDimM > 0.01;
+}
+
+inline bool HaveObbOrTopoChanges(const ObjectEvent& ev, const SceneNode& existing)
+{
+    if (ev.layerPath != existing.layer ||
+        ev.name != existing.name ||
+        ev.geometryType != existing.geometryType ||
+        ev.topology.isLocked != existing.topology.isLocked ||
+        ev.topology.isSolid != existing.topology.isSolid ||
+        ev.topology.isClosed != existing.topology.isClosed ||
+        ev.obb.valid != existing.obb.valid)
+    {
+        return true;
+    }
+    if (ev.obb.valid && existing.obb.valid)
+    {
+        for (int k = 0; k < 3; ++k)
+        {
+            if (std::abs(ev.obb.extents[k] - existing.obb.extents[k]) > 1e-3)
+                return true;
+        }
+        if (std::abs(ev.obb.pitchDeg - existing.obb.pitchDeg) > 1e-2 ||
+            std::abs(ev.obb.normalPitchDeg - existing.obb.normalPitchDeg) > 1e-2 ||
+            std::abs(ev.obb.yawDeg - existing.obb.yawDeg) > 1e-2)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 // ================================================================
 // Singleton & Lifecycle
@@ -199,19 +241,10 @@ ReconcileData CSceneGraph::CaptureReconcileData(CRhinoDoc& doc)
         }
 
         ev.geometryType = ObjectTypeToString(obj->ObjectType());
-
-        const ON_Geometry* geom = obj->Geometry();
-        if (geom)
+        CaptureObjectSceneFeatures(doc, *obj, ev);
+        if (ev.bboxValid)
         {
-            ON_BoundingBox bbox = geom->BoundingBox();
-            if (bbox.IsValid())
-            {
-                ev.bboxMin = { bbox.m_min.x, bbox.m_min.y, bbox.m_min.z };
-                ev.bboxMax = { bbox.m_max.x, bbox.m_max.y, bbox.m_max.z };
-                ev.bboxValid = true;
-                ev.unitScale = data.unitScale;
-                data.liveObjects.push_back(std::move(ev));
-            }
+            data.liveObjects.push_back(std::move(ev));
         }
     }
     return data;
@@ -626,7 +659,7 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
         if (it == m_nodes.end()) continue;
         const auto& node = it->second;
 
-        auto newEdges = (node.metrics.volume > 0.0001)
+        auto newEdges = IsEdgeEligible(node, m_cachedUnitScale)
             ? ComputeRelationships(node)
             : std::vector<SceneEdge>{};
         for (const auto& edge : newEdges)
@@ -644,7 +677,7 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
         if (it == m_nodes.end()) continue;
         const auto& node = it->second;
 
-        auto newEdges = (node.metrics.volume > 0.0001)
+        auto newEdges = IsEdgeEligible(node, m_cachedUnitScale)
             ? ComputeRelationships(node)
             : std::vector<SceneEdge>{};
         for (const auto& edge : newEdges)
@@ -692,14 +725,15 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
         }
         else
         {
-            // Check if bbox changed
+            // Check if bbox or Tier-1 attributes/OBB/topology changed
             auto& existing = it->second;
             if (std::abs(ev.bboxMin[0] - existing.bboxMin[0]) > 0.001 ||
                 std::abs(ev.bboxMin[1] - existing.bboxMin[1]) > 0.001 ||
                 std::abs(ev.bboxMin[2] - existing.bboxMin[2]) > 0.001 ||
                 std::abs(ev.bboxMax[0] - existing.bboxMax[0]) > 0.001 ||
                 std::abs(ev.bboxMax[1] - existing.bboxMax[1]) > 0.001 ||
-                std::abs(ev.bboxMax[2] - existing.bboxMax[2]) > 0.001)
+                std::abs(ev.bboxMax[2] - existing.bboxMax[2]) > 0.001 ||
+                HaveObbOrTopoChanges(ev, existing))
             {
                 auto oldEdges = UpdateNodeFromEvent(ev);
                 modifiedInfos.push_back({ ev.id, std::move(oldEdges) });
@@ -764,7 +798,7 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
         if (it == m_nodes.end()) continue;
         const auto& node = it->second;
 
-        auto newEdges = (node.metrics.volume > 0.0001)
+        auto newEdges = IsEdgeEligible(node, m_cachedUnitScale)
             ? ComputeRelationships(node)
             : std::vector<SceneEdge>{};
         for (const auto& edge : newEdges)
@@ -782,7 +816,7 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
         if (it == m_nodes.end()) continue;
         const auto& node = it->second;
 
-        auto newEdges = (node.metrics.volume > 0.0001)
+        auto newEdges = IsEdgeEligible(node, m_cachedUnitScale)
             ? ComputeRelationships(node)
             : std::vector<SceneEdge>{};
         for (const auto& edge : newEdges)
@@ -810,6 +844,8 @@ SceneNode CSceneGraph::BuildNodeFromEvent(const ObjectEvent& ev)
     node.bboxMin = ev.bboxMin;
     node.bboxMax = ev.bboxMax;
     node.metrics = ComputeMetrics(ev.bboxMin, ev.bboxMax);
+    node.obb = ev.obb;
+    node.topology = ev.topology;
     return node;
 }
 
@@ -1028,7 +1064,7 @@ std::vector<SceneEdge> CSceneGraph::ComputeRelationships(const SceneNode& node)
         if (neighborId == node.id) continue;
         auto it = m_nodes.find(neighborId);
         if (it == m_nodes.end()) continue;
-        if (it->second.metrics.volume < 0.0001) continue;
+        if (!IsEdgeEligible(it->second, unitScale)) continue;
         if (HasEdge(node.id, neighborId)) continue;
 
         auto edges = ComputePairRelationships(node, it->second, unitScale);
@@ -1063,8 +1099,9 @@ std::vector<SceneEdge> CSceneGraph::ComputePairRelationships(
         results.push_back({ a.id, b.id, "intersects", 0, overlapVol, direction });
     }
 
-    // Tier 2: Proximity
-    double tolerance = 0.05 * unitScale;
+    // Tier 2: Proximity (unitScale maps modelUnits -> meters, so meters -> modelUnits divides by unitScale)
+    const double metersToModel = (unitScale > 1e-12) ? (1.0 / unitScale) : 1.0;
+    double tolerance = 0.05 * metersToModel;
 
     // Supports: A's top ~ B's base with >= 50% horizontal overlap
     if (std::abs(a.metrics.topZ - b.metrics.baseZ) < tolerance)
@@ -1086,19 +1123,19 @@ std::vector<SceneEdge> CSceneGraph::ComputePairRelationships(
         }
     }
 
-    // Adjacent: close but not overlapping
-    if (dist > 0 && dist < tolerance * 4 && overlapVol == 0)
-    {
-        results.push_back({ a.id, b.id, "adjacent", dist, 0, direction });
-    }
-
-    // Above/Below: vertical relationship without support
     bool hasSupports = false;
     for (const auto& e : results)
     {
         if (e.relationship == "supports") { hasSupports = true; break; }
     }
 
+    // Adjacent: close or flush coplanar (dist >= 0), not overlapping, and not already "supports"
+    if (!hasSupports && dist >= 0.0 && dist < tolerance * 4.0 && overlapVol == 0.0)
+    {
+        results.push_back({ a.id, b.id, "adjacent", dist, 0, direction });
+    }
+
+    // Above/Below: vertical relationship without support
     if (!hasSupports)
     {
         double hOverlap = HorizontalOverlapFraction(a.bboxMin, a.bboxMax, b.bboxMin, b.bboxMax);
@@ -1112,7 +1149,7 @@ std::vector<SceneEdge> CSceneGraph::ComputePairRelationships(
     }
 
     // Tier 3: Near (fallback)
-    if (results.empty() && dist > 0 && dist < m_proximityThreshold * unitScale)
+    if (results.empty() && dist >= 0.0 && dist < m_proximityThreshold * metersToModel)
     {
         results.push_back({ a.id, b.id, "near", dist, 0, direction });
     }
@@ -1142,7 +1179,8 @@ void CSceneGraph::RebuildRTree()
 std::vector<std::string> CSceneGraph::FindNeighborIds(const SceneNode& node)
 {
     double unitScale = m_cachedUnitScale > 0 ? m_cachedUnitScale : 1.0;
-    double searchRadius = m_proximityThreshold * unitScale;
+    double metersToModel = (unitScale > 1e-12) ? (1.0 / unitScale) : 1.0;
+    double searchRadius = m_proximityThreshold * metersToModel;
     double cx = (node.bboxMin[0] + node.bboxMax[0]) / 2.0;
     double cy = (node.bboxMin[1] + node.bboxMax[1]) / 2.0;
     double cz = (node.bboxMin[2] + node.bboxMax[2]) / 2.0;

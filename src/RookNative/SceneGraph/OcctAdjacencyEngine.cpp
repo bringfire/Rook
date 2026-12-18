@@ -149,6 +149,12 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
         core.diagnostics.push_back("source:convert_failed_face:" + std::to_string(fi));
 
     const int srcCount = srcFs.faceCount();
+    std::vector<ON_BoundingBox> srcFaceBoxes(static_cast<size_t>(srcCount));
+    for (int si = 0; si < srcCount; ++si) {
+        const int fi = srcFs.sourceFaceIndex(si);
+        if (fi >= 0 && fi < source.brep->m_F.Count())
+            srcFaceBoxes[static_cast<size_t>(si)] = source.brep->m_F[fi].BoundingBox();
+    }
 
     // ── Per-candidate evaluation. ──
     for (const ObjectBrepPayload& cand : candidates) {
@@ -173,15 +179,29 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
                 "cand:" + cand.objectId + ":convert_failed_face:" + std::to_string(fi));
         const int candCount = candFs.faceCount();
 
+        std::vector<ON_BoundingBox> candFaceBoxes(static_cast<size_t>(candCount));
+        for (int ci = 0; ci < candCount; ++ci) {
+            const int fi = candFs.sourceFaceIndex(ci);
+            if (fi >= 0 && fi < cand.brep->m_F.Count())
+                candFaceBoxes[static_cast<size_t>(ci)] = cand.brep->m_F[fi].BoundingBox();
+        }
+
         double edgeArea = 0.0;
         std::vector<FacePair> facePairs;
 
+        const double pad = tol + 1e-5;
         for (int si = 0; si < srcCount; ++si) {
+            const ON_BoundingBox& sb = srcFaceBoxes[static_cast<size_t>(si)];
             for (int ci = 0; ci < candCount; ++ci) {
-                // v1: no broad-phase prefilter — every pair goes straight to the
-                // guarded narrow phase. SharedFaceArea has its own
-                // Standard_Failure/.../HasErrors() guard and returns crashed/0,
-                // so the narrow phase is safe and self-degrading.
+                // Pure openNURBS per-face AABB overlap prefilter (zero OCCT BRepBndLib calls).
+                const ON_BoundingBox& cb = candFaceBoxes[static_cast<size_t>(ci)];
+                if (sb.IsValid() && cb.IsValid()) {
+                    if (sb.m_max.x + pad < cb.m_min.x || cb.m_max.x + pad < sb.m_min.x ||
+                        sb.m_max.y + pad < cb.m_min.y || cb.m_max.y + pad < sb.m_min.y ||
+                        sb.m_max.z + pad < cb.m_min.z || cb.m_max.z + pad < sb.m_min.z) {
+                        continue;
+                    }
+                }
                 bool crashed = false;
                 double pairArea = SharedFaceArea(
                     OcctFaceAt(srcFs, si), OcctFaceAt(candFs, ci), tol, crashed);

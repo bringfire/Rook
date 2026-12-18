@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-from dataclasses import dataclass
+import json
+import math
+import statistics
+from collections import deque
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -35,6 +40,8 @@ from .live_bridge import (
     LiveSceneSnapshot,
     apply_tag_mutations_async,
     capture_live_rhino_snapshot,
+    fetch_exact_adjacency_async,
+    fetch_geometry_features_async,
 )
 from .models import CanonicalSnapshotRecord, ShapeMetrics, TagMutationItem
 
@@ -46,6 +53,8 @@ class IntakeCluster:
     member_records: tuple[CanonicalSnapshotRecord, ...]
     neighbor_roles: tuple[str, ...]
     z_band_datum: str | None
+    exact_contact: dict[str, Any] | None = None
+    array_pattern: dict[str, Any] | None = None
 
 
 def _quantize_dims(sh: ShapeMetrics | None, step_m: float = 0.02) -> tuple[int, int, int]:
@@ -53,6 +62,49 @@ def _quantize_dims(sh: ShapeMetrics | None, step_m: float = 0.02) -> tuple[int, 
         return (0, 0, 0)
     dims = sorted(sh.extents)
     return tuple(int(round(d / step_m)) for d in dims)  # type: ignore[return-value]
+
+
+def _effective_dims_m(rec: CanonicalSnapshotRecord) -> tuple[float, float, float] | None:
+    if (
+        rec.obb_extents is not None
+        and len(rec.obb_extents) == 3
+        and all(math.isfinite(float(x)) for x in rec.obb_extents)
+        and max(rec.obb_extents) > 1e-6
+    ):
+        dims = sorted(max(0.0, float(x)) for x in rec.obb_extents)
+        return (dims[0], dims[1], dims[2])
+    sh = rec.shape
+    if sh is not None and sh.is_valid:
+        dims = sorted(sh.extents)
+        return (dims[0], dims[1], dims[2])
+    return None
+
+
+def _quantize_dims_tuple(dims: tuple[float, float, float] | None, step_m: float = 0.02) -> tuple[int, int, int]:
+    if dims is None:
+        return (0, 0, 0)
+    s = sorted(dims)
+    return (int(round(s[0] / step_m)), int(round(s[1] / step_m)), int(round(s[2] / step_m)))
+
+
+def _topology_bucket(rec: CanonicalSnapshotRecord) -> str:
+    if rec.geometry_type == "InstanceReference":
+        return "block"
+    if rec.is_solid is True:
+        return "solid"
+    if rec.is_solid is False and rec.is_closed is False:
+        return "open"
+    return "unknown"
+
+
+def _curved_bucket(rec: CanonicalSnapshotRecord) -> str:
+    if rec.curved_face_ratio is None:
+        return "unknown"
+    if rec.curved_face_ratio >= 0.40:
+        return "curved"
+    if rec.curved_face_ratio > 0.05:
+        return "mixed_curved"
+    return "planar"
 
 
 def _orientation_class(sh: ShapeMetrics | None) -> str:
@@ -72,11 +124,176 @@ def _orientation_class(sh: ShapeMetrics | None) -> str:
     return "compact"
 
 
+def _orientation_class_v2(rec: CanonicalSnapshotRecord) -> str:
+    dims = _effective_dims_m(rec)
+    if dims is None:
+        return "unknown"
+    d_min, d_mid, d_max = dims
+    if rec.obb_pitch_deg is not None and rec.obb_normal_pitch_deg is not None:
+        pitch = float(rec.obb_pitch_deg)
+        npitch = float(rec.obb_normal_pitch_deg)
+        if d_max >= 2.0 * max(d_mid, 0.05) and d_max >= 0.25:
+            if pitch <= 20.0:
+                return "vertical"
+            if pitch >= 70.0:
+                return "horizontal"
+            return "inclined"
+        if d_mid >= 2.5 * max(d_min, 0.01) and d_max >= 0.25:
+            if npitch <= 20.0:
+                return "planar_horizontal"
+            if npitch >= 70.0:
+                return "planar_vertical"
+            return "planar_sloped"
+        return "compact"
+    return _orientation_class(rec.shape)
+
+
 def _is_slender_member(sh: ShapeMetrics | None) -> bool:
     if sh is None or not sh.is_valid:
         return False
     _, d_mid, d_max = sorted(sh.extents)
     return (d_max / max(d_mid, 0.02)) >= 3.0
+
+
+def _is_slender_dims(dims: tuple[float, float, float] | None) -> bool:
+    if dims is None:
+        return False
+    _, d_mid, d_max = dims
+    return (d_max / max(d_mid, 0.02)) >= 3.0
+
+
+_TOUCH_AREA_MIN_M2 = 1e-4
+
+
+def _member_contact_signature(
+    rec: CanonicalSnapshotRecord,
+    live: LiveSceneSnapshot,
+    exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None,
+) -> tuple[str, bool]:
+    adj = exact_adjacency_by_id.get(rec.rhino_object_guid) if exact_adjacency_by_id is not None else None
+    if adj is not None:
+        touch_edges = [
+            e for e in (adj.get("edges") or ())
+            if isinstance(e, Mapping) and float(e.get("shared_area_m2") or 0.0) >= _TOUCH_AREA_MIN_M2
+        ]
+        if touch_edges:
+            touches_locked = any(
+                str(e.get("target_id") or "") in live.locked_object_ids
+                for e in touch_edges
+            )
+            return ("touch", touches_locked)
+        if live.scene_neighbors.get(rec.rhino_object_guid):
+            return ("decoy", False)
+        return ("isolated", False)
+
+    coarse = live.scene_neighbors.get(rec.rhino_object_guid, ())
+    rel_hits = [
+        n for n in coarse
+        if str(n.get("relationship") or "") in ("adjacent", "supports", "intersects", "contains")
+    ]
+    if rel_hits:
+        touches_locked = any(
+            bool(n.get("neighbor_is_locked")) or (str(n.get("neighbor_id") or "") in live.locked_object_ids)
+            for n in rel_hits
+        )
+        if touches_locked:
+            return ("coarse_touch", True)
+    return ("isolated", False)
+
+
+def _summarize_cluster_exact_contact(
+    members: Sequence[CanonicalSnapshotRecord],
+    live: LiveSceneSnapshot,
+    exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None,
+    rec_by_guid: Mapping[str, CanonicalSnapshotRecord],
+) -> dict[str, Any]:
+    touches_locked = False
+    max_area = 0.0
+    statuses: set[str] = set()
+    target_roles: set[str] = set()
+    locked_layers: set[str] = set()
+    for m in members:
+        sig, t_lock = _member_contact_signature(m, live, exact_adjacency_by_id)
+        statuses.add(sig)
+        if t_lock:
+            touches_locked = True
+        adj = exact_adjacency_by_id.get(m.rhino_object_guid) if exact_adjacency_by_id is not None else None
+        if adj is not None:
+            for e in adj.get("edges") or ():
+                if not isinstance(e, Mapping):
+                    continue
+                area = float(e.get("shared_area_m2") or 0.0)
+                if area < _TOUCH_AREA_MIN_M2:
+                    continue
+                max_area = max(max_area, area)
+                tid = str(e.get("target_id") or "")
+                t_rec = rec_by_guid.get(tid)
+                if t_rec is not None:
+                    role_label = t_rec.role or t_rec.layer_path
+                    if role_label:
+                        target_roles.add(role_label)
+                    if tid in live.locked_object_ids and t_rec.layer_path:
+                        locked_layers.add(t_rec.layer_path)
+    if "touch" in statuses:
+        status = "touch"
+    elif "coarse_touch" in statuses:
+        status = "coarse_touch"
+    elif "decoy" in statuses:
+        status = "decoy"
+    else:
+        status = "isolated"
+    return {
+        "status": status,
+        "touches_locked_revit": touches_locked,
+        "max_shared_area_m2": round(max_area, 6),
+        "touching_target_roles": sorted(target_roles)[:4],
+        "touching_locked_layers": sorted(locked_layers)[:4],
+    }
+
+
+def _select_connection_candidates(
+    candidates: Sequence[CanonicalSnapshotRecord],
+    live: LiveSceneSnapshot,
+    *,
+    max_probe: int = 64,
+) -> list[str]:
+    skip_types = {"InstanceReference", "Point", "PointSet", "Curve"}
+    contact_rels = {"adjacent", "supports", "intersects", "contains"}
+    scored: list[tuple[int, int, str]] = []
+    for rec in candidates:
+        if rec.geometry_type in skip_types or rec.block_name:
+            continue
+        neighs = live.scene_neighbors.get(rec.rhino_object_guid, ())
+        if not neighs:
+            continue
+        eff = _effective_dims_m(rec)
+        is_compact = eff is not None and eff[2] <= 1.0
+        has_locked_close = any(
+            (bool(n.get("neighbor_is_locked")) or str(n.get("neighbor_id") or "") in live.locked_object_ids)
+            and (
+                str(n.get("relationship") or "") in contact_rels
+                or (n.get("dist_m") is not None and float(n["dist_m"]) <= 0.15)
+            )
+            for n in neighs
+        )
+        has_unlocked_close = any(
+            str(n.get("relationship") or "") in contact_rels
+            or (n.get("dist_m") is not None and float(n["dist_m"]) <= 0.15)
+            for n in neighs
+        )
+        if is_compact and has_locked_close:
+            prio = 0
+        elif is_compact and has_unlocked_close:
+            prio = 1
+        elif has_locked_close:
+            prio = 2
+        elif has_unlocked_close:
+            prio = 3
+        else:
+            prio = 4
+        scored.append((prio, -len(neighs), rec.rhino_object_guid))
+    scored.sort()
+    return [gid for _, _, gid in scored[: max(0, max_probe)]]
 
 
 def _nearest_datum_name(sh: ShapeMetrics | None, datums: Mapping[str, float]) -> str | None:
@@ -92,6 +309,288 @@ def _nearest_datum_name(sh: ShapeMetrics | None, datums: Mapping[str, float]) ->
     return best_name if best_dist <= 3.0 else f"above_{best_name}"
 
 
+def _tree_bfs_diameter(
+    nodes: Sequence[int],
+    adj: Mapping[int, list[tuple[int, float]]],
+) -> tuple[list[int], list[float], float]:
+    """Two-pass BFS diameter on an unweighted-cycle-free MST tree."""
+    def _farthest(start: int) -> tuple[int, dict[int, tuple[int | None, float]], float]:
+        dist: dict[int, float] = {start: 0.0}
+        parent: dict[int, tuple[int | None, float]] = {start: (None, 0.0)}
+        q: deque[int] = deque([start])
+        far_node = start
+        far_dist = 0.0
+        while q:
+            u = q.popleft()
+            du = dist[u]
+            if (du > far_dist + 1e-9) or (abs(du - far_dist) <= 1e-9 and u < far_node):
+                far_dist = du
+                far_node = u
+            for v, w in sorted(adj.get(u, ()), key=lambda item: item[0]):
+                if v not in dist:
+                    dist[v] = du + w
+                    parent[v] = (u, w)
+                    q.append(v)
+        return far_node, parent, far_dist
+
+    u, _, _ = _farthest(nodes[0])
+    v, parent, total_len = _farthest(u)
+    path_nodes: list[int] = []
+    edge_weights: list[float] = []
+    cur: int | None = v
+    while cur is not None:
+        path_nodes.append(cur)
+        p, w = parent[cur]
+        if p is not None:
+            edge_weights.append(w)
+        cur = p
+    path_nodes.reverse()
+    edge_weights.reverse()
+    return path_nodes, edge_weights, total_len
+
+
+def _dims_section_compatible(a: CanonicalSnapshotRecord, b: CanonicalSnapshotRecord) -> bool:
+    if a.block_name or b.block_name:
+        return a.block_name == b.block_name
+    oa = _orientation_class_v2(a)
+    ob = _orientation_class_v2(b)
+    if oa != ob:
+        if (
+            a.obb_pitch_deg is not None
+            and b.obb_pitch_deg is not None
+            and a.obb_normal_pitch_deg is not None
+            and b.obb_normal_pitch_deg is not None
+        ):
+            if (
+                abs(a.obb_pitch_deg - b.obb_pitch_deg) > 25.0
+                or abs(a.obb_normal_pitch_deg - b.obb_normal_pitch_deg) > 25.0
+            ):
+                return False
+        else:
+            return False
+    da = _effective_dims_m(a)
+    db = _effective_dims_m(b)
+    if da is None or db is None:
+        return True
+    return (
+        max(da[0], db[0]) <= 2.2 * max(min(da[0], db[0]), 0.02)
+        and max(da[1], db[1]) <= 2.2 * max(min(da[1], db[1]), 0.02)
+        and max(da[2], db[2]) <= 2.2 * max(min(da[2], db[2]), 0.05)
+    )
+
+
+def _merge_rhythmic_arrays(
+    clusters: list[IntakeCluster],
+    live: LiveSceneSnapshot,
+    exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None,
+    rec_by_guid: Mapping[str, CanonicalSnapshotRecord],
+) -> list[IntakeCluster]:
+    """Merge spatially periodic whole clusters via member-level MST + 2-pass BFS diameter + gap segmentation."""
+    if not clusters:
+        return clusters
+
+    sibling_cluster_groups: dict[tuple[Any, ...], list[int]] = {}
+    for c_idx, c in enumerate(clusters):
+        rep = c.representative
+        skey = (
+            rep.layer_path,
+            rep.geometry_type,
+            rep.block_name,
+            _topology_bucket(rep),
+            _curved_bucket(rep),
+            _member_contact_signature(rep, live, exact_adjacency_by_id),
+        )
+        sibling_cluster_groups.setdefault(skey, []).append(c_idx)
+
+    merged_results: list[IntakeCluster] = []
+    consumed_cluster_idxs: set[int] = set()
+    annotated_clusters: dict[int, IntakeCluster] = {}
+
+    for skey in sorted(sibling_cluster_groups.keys(), key=repr):
+        c_idxs = sibling_cluster_groups[skey]
+        member_entries: list[tuple[int, CanonicalSnapshotRecord, tuple[float, float, float]]] = []
+        for c_idx in c_idxs:
+            for m in clusters[c_idx].member_records:
+                if m.shape is not None and m.shape.is_valid:
+                    member_entries.append((c_idx, m, m.shape.centroid))
+
+        if len(member_entries) < 3 or len(member_entries) > 256:
+            continue
+
+        member_entries.sort(key=lambda item: item[1].rhino_object_guid)
+        n_mem = len(member_entries)
+        pairs: list[tuple[float, int, int]] = []
+        for ii in range(n_mem):
+            _, ma, pa = member_entries[ii]
+            for jj in range(ii + 1, n_mem):
+                _, mb, pb = member_entries[jj]
+                if not _dims_section_compatible(ma, mb):
+                    continue
+                dx = pa[0] - pb[0]
+                dy = pa[1] - pb[1]
+                dz = pa[2] - pb[2]
+                d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                pairs.append((d, ii, jj))
+        pairs.sort()
+
+        parent_uf: list[int] = list(range(n_mem))
+
+        def _find(x: int) -> int:
+            while parent_uf[x] != x:
+                parent_uf[x] = parent_uf[parent_uf[x]]
+                x = parent_uf[x]
+            return x
+
+        mst_edges: list[tuple[int, int, float]] = []
+        for d, u, v in pairs:
+            ru, rv = _find(u), _find(v)
+            if ru != rv:
+                parent_uf[rv] = ru
+                mst_edges.append((u, v, d))
+
+        if len(mst_edges) < 2:
+            continue
+
+        comp_nodes_map: dict[int, list[int]] = {}
+        for i in range(n_mem):
+            comp_nodes_map.setdefault(_find(i), []).append(i)
+        comp_edges_map: dict[int, list[tuple[int, int, float]]] = {}
+        for u, v, d in mst_edges:
+            comp_edges_map.setdefault(_find(u), []).append((u, v, d))
+
+        for root in sorted(comp_nodes_map.keys()):
+            nodes = sorted(comp_nodes_map[root])
+            edges = comp_edges_map.get(root, [])
+            if len(nodes) < 3 or len(edges) < 2:
+                continue
+
+            adj_full: dict[int, list[tuple[int, float]]] = {n: [] for n in nodes}
+            for u, v, w in edges:
+                adj_full[u].append((v, w))
+                adj_full[v].append((u, w))
+
+            _, diam_weights, _ = _tree_bfs_diameter(nodes, adj_full)
+            pos_spacings = [w for w in diam_weights if w > 0.05]
+            if len(pos_spacings) < 2:
+                continue
+            s_med = float(statistics.median(pos_spacings))
+            if s_med <= 0.05:
+                continue
+
+            kept_edges = [(u, v, w) for (u, v, w) in edges if 0.05 < w <= 1.6 * s_med]
+            if len(kept_edges) < 2:
+                continue
+
+            adj_seg: dict[int, list[tuple[int, float]]] = {n: [] for n in nodes}
+            for u, v, w in kept_edges:
+                adj_seg[u].append((v, w))
+                adj_seg[v].append((u, w))
+
+            visited: set[int] = set()
+            for start in nodes:
+                if start in visited:
+                    continue
+                sub_nodes: list[int] = []
+                sub_edges: list[tuple[int, int, float]] = []
+                q = deque([start])
+                visited.add(start)
+                while q:
+                    cur = q.popleft()
+                    sub_nodes.append(cur)
+                    for nb, w in adj_seg[cur]:
+                        if cur < nb:
+                            sub_edges.append((cur, nb, w))
+                        if nb not in visited:
+                            visited.add(nb)
+                            q.append(nb)
+
+                if len(sub_nodes) < 3 or len(sub_edges) < 2:
+                    continue
+
+                spacings_sub = [w for _, _, w in sub_edges]
+                mean_s = sum(spacings_sub) / len(spacings_sub)
+                if mean_s <= 0.05:
+                    continue
+                std_s = statistics.pstdev(spacings_sub) if len(spacings_sub) >= 2 else 0.0
+                cv_s = std_s / mean_s
+                if cv_s > 0.18:
+                    continue
+
+                diam_nodes_sub, diam_weights_sub, diam_len_sub = _tree_bfs_diameter(sub_nodes, adj_seg)
+                if len(diam_nodes_sub) < 3 or sum(1 for w in diam_weights_sub if w > 0.05) < 2:
+                    continue
+
+                sub_member_guids = {member_entries[idx][1].rhino_object_guid for idx in sub_nodes}
+                contained_cluster_idxs = [
+                    c_idx
+                    for c_idx in c_idxs
+                    if c_idx not in consumed_cluster_idxs
+                    and c_idx not in annotated_clusters
+                    and clusters[c_idx].member_records
+                    and all(m.rhino_object_guid in sub_member_guids for m in clusters[c_idx].member_records)
+                ]
+                if not contained_cluster_idxs:
+                    continue
+
+                array_meta = {
+                    "merged_clusters": len(contained_cluster_idxs),
+                    "member_count": sum(len(clusters[c_idx].member_records) for c_idx in contained_cluster_idxs),
+                    "median_spacing_m": round(float(statistics.median(spacings_sub)), 4),
+                    "spacing_cv": round(cv_s, 4),
+                    "diameter_count": len(diam_nodes_sub),
+                    "diameter_length_m": round(diam_len_sub, 4),
+                }
+
+                if len(contained_cluster_idxs) == 1:
+                    c0 = contained_cluster_idxs[0]
+                    if len(clusters[c0].member_records) >= 3:
+                        annotated_clusters[c0] = replace(clusters[c0], array_pattern=array_meta)
+                    continue
+
+                # Whole-cluster 100% containment merge
+                all_members: list[CanonicalSnapshotRecord] = []
+                for c_idx in contained_cluster_idxs:
+                    consumed_cluster_idxs.add(c_idx)
+                    all_members.extend(clusters[c_idx].member_records)
+                all_members.sort(key=lambda r: r.rhino_object_guid)
+                rep = all_members[0]
+                raw_id = "array|" + "|".join(r.rhino_object_guid for r in all_members)
+                cid = "cls_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:10]
+                neigh = tuple(
+                    sorted(
+                        {
+                            str(n.get("neighbor_role") or "")
+                            for m in all_members
+                            for n in live.scene_neighbors.get(m.rhino_object_guid, ())
+                            if n.get("neighbor_role")
+                        }
+                    )[:4]
+                )
+                z_bands = {
+                    clusters[c_idx].z_band_datum
+                    for c_idx in contained_cluster_idxs
+                    if clusters[c_idx].z_band_datum is not None
+                }
+                merged_results.append(
+                    IntakeCluster(
+                        cluster_id=cid,
+                        representative=rep,
+                        member_records=tuple(all_members),
+                        neighbor_roles=neigh,
+                        z_band_datum=next(iter(sorted(z_bands))) if len(z_bands) == 1 else "multi_datum",
+                        exact_contact=_summarize_cluster_exact_contact(
+                            all_members, live, exact_adjacency_by_id, rec_by_guid
+                        ),
+                        array_pattern=array_meta,
+                    )
+                )
+
+    for idx, c in enumerate(clusters):
+        if idx not in consumed_cluster_idxs:
+            merged_results.append(annotated_clusters.get(idx, c))
+    return merged_results
+
+
 def cluster_intake_objects(
     live: LiveSceneSnapshot,
     *,
@@ -99,8 +598,9 @@ def cluster_intake_objects(
     target_ids: Sequence[str] | None = None,
     only_untagged: bool = True,
     max_clusters: int = 50,
+    exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[IntakeCluster], list[str], int]:
-    """Deterministically group untagged unlocked objects into coherent clusters."""
+    """Deterministically group untagged unlocked objects into coherent Wave-2 clusters."""
     want_ids: set[str] | None = None
     skipped_locked: list[str] = []
     if target_ids:
@@ -123,31 +623,45 @@ def cluster_intake_objects(
                 continue
         candidates.append(rec)
 
+    rec_by_guid = {r.rhino_object_guid: r for r in live.records}
     buckets: dict[tuple[Any, ...], list[CanonicalSnapshotRecord]] = {}
     for rec in candidates:
         neighbors = tuple(
             sorted(
-                str(n.get("neighbor_role") or "")
-                for n in live.scene_neighbors.get(rec.rhino_object_guid, ())
-                if n.get("neighbor_role")
+                {
+                    str(n.get("neighbor_role") or "")
+                    for n in live.scene_neighbors.get(rec.rhino_object_guid, ())
+                    if n.get("neighbor_role")
+                    and (
+                        bool(n.get("neighbor_is_locked"))
+                        or str(n.get("neighbor_role")) != rec.layer_path
+                    )
+                }
             )[:2]
         )
         z_band = _nearest_datum_name(rec.shape, live.revit_datums)
-        orient = "block" if rec.block_name else _orientation_class(rec.shape)
+        topo_b = _topology_bucket(rec)
+        curved_b = _curved_bucket(rec)
+        orient = "block" if rec.block_name else _orientation_class_v2(rec)
+        eff_dims = _effective_dims_m(rec)
+        contact_key = _member_contact_signature(rec, live, exact_adjacency_by_id)
         if rec.block_name:
             dim_key: tuple[Any, ...] = ("block", rec.block_name)
-        elif _is_slender_member(rec.shape) and rec.shape is not None and rec.shape.is_valid:
-            d_min, d_mid, _ = sorted(rec.shape.extents)
+        elif _is_slender_dims(eff_dims) and eff_dims is not None:
+            d_min, d_mid, _ = eff_dims
             dim_key = ("slender", int(round(d_min / 0.02)), int(round(d_mid / 0.02)))
         else:
-            dim_key = ("rigid", *_quantize_dims(rec.shape))
+            dim_key = ("rigid", *_quantize_dims_tuple(eff_dims))
         key = (
             rec.layer_path,
             rec.geometry_type,
             rec.block_name,
+            topo_b,
+            curved_b,
             orient,
             dim_key,
             z_band,
+            contact_key,
             neighbors,
         )
         buckets.setdefault(key, []).append(rec)
@@ -155,17 +669,18 @@ def cluster_intake_objects(
     clusters: list[IntakeCluster] = []
     for key in sorted(buckets.keys(), key=lambda k: repr(k)):
         raw_members = buckets[key]
-        dim_mode = key[4][0] if key[4] else "rigid"
+        dim_mode = key[6][0] if key[6] else "rigid"
         if dim_mode == "slender" and len(raw_members) > 1:
             ordered_members = sorted(
                 raw_members,
-                key=lambda r: (sorted(r.shape.extents)[2] if (r.shape and r.shape.is_valid) else 0.0, r.rhino_object_guid),
+                key=lambda r: ((_effective_dims_m(r) or (0.0, 0.0, 0.0))[2], r.rhino_object_guid),
             )
             sub_groups: list[list[CanonicalSnapshotRecord]] = []
             cur_group: list[CanonicalSnapshotRecord] = []
             anchor_len = 0.0
             for m in ordered_members:
-                m_len = sorted(m.shape.extents)[2] if (m.shape and m.shape.is_valid) else 0.0
+                eff_m = _effective_dims_m(m)
+                m_len = eff_m[2] if eff_m is not None else 0.0
                 if not cur_group:
                     cur_group = [m]
                     anchor_len = m_len
@@ -201,10 +716,14 @@ def cluster_intake_objects(
                     representative=rep,
                     member_records=tuple(members),
                     neighbor_roles=neigh,
-                    z_band_datum=str(key[5]) if key[5] is not None else None,
+                    z_band_datum=str(key[7]) if key[7] is not None else None,
+                    exact_contact=_summarize_cluster_exact_contact(
+                        members, live, exact_adjacency_by_id, rec_by_guid
+                    ),
                 )
             )
 
+    clusters = _merge_rhythmic_arrays(clusters, live, exact_adjacency_by_id, rec_by_guid)
     clusters.sort(key=lambda c: (-len(c.member_records), c.cluster_id))
     deferred = max(0, len(clusters) - max(1, max_clusters))
     return clusters[: max(1, max_clusters)], sorted(skipped_locked), deferred
@@ -216,10 +735,12 @@ def _build_intake_state_and_questions(
     taxonomy: ProjectTaxonomy,
     *,
     render_images: bool,
+    geo_features: Mapping[str, Any] | None = None,
 ) -> tuple[DecisionState, tuple[ChoiceQuestion, ...]]:
     rep = cluster.representative
     sh = rep.shape
-    ext = [round(x, 4) for x in sh.extents] if (sh and sh.is_valid) else None
+    eff_dims = _effective_dims_m(rep)
+    ext = [round(x, 4) for x in eff_dims] if eff_dims is not None else None
     cen = [round(x, 4) for x in sh.centroid] if (sh and sh.is_valid) else None
     z_offsets = (
         {k: round(sh.centroid[2] - v, 4) for k, v in sorted(live.revit_datums.items())}
@@ -251,23 +772,45 @@ def _build_intake_state_and_questions(
         else None
     )
 
-    orient_cls = _orientation_class(sh)
+    orient_cls = _orientation_class_v2(rep)
     slenderness_ratio: float | None = None
     extent_ratios: list[float] | None = None
     fill_ratio: float | None = None
-    if sh and sh.is_valid:
-        d_min, d_mid, d_max = sorted(sh.extents)
+    obb_vol = (
+        float(geo_features["obb_volume_m3"])
+        if geo_features and geo_features.get("obb_volume_m3") is not None
+        else rep.obb_volume
+    )
+    true_vol = (
+        float(geo_features["true_volume_m3"])
+        if geo_features and geo_features.get("true_volume_m3") is not None
+        else None
+    )
+    true_area = (
+        float(geo_features["true_area_m2"])
+        if geo_features and geo_features.get("true_area_m2") is not None
+        else None
+    )
+    if eff_dims is not None:
+        d_min, d_mid, d_max = eff_dims
         slenderness_ratio = round(d_max / max(d_mid, 0.02), 3)
         extent_ratios = [round(d_mid / max(d_min, 0.005), 3), round(d_max / max(d_mid, 0.005), 3)]
+
+    if geo_features and geo_features.get("fill_ratio") is not None:
+        fill_ratio = float(geo_features["fill_ratio"])
+    elif rep.is_solid is True and sh is not None and sh.is_valid and sh.volume is not None and obb_vol and obb_vol > 1e-9:
+        fill_ratio = round(min(1.05, float(sh.volume) / obb_vol), 4)
+    elif rep.is_solid is None and sh is not None and sh.is_valid and sh.volume is not None and rep.obb_extents is None:
+        # Legacy synthetic unit-test fallback when neither OBB nor topology exists
         dx, dy, dz = sh.extents
         bbox_vol = dx * dy * dz
-        if sh.volume is not None and bbox_vol > 1e-9:
+        if bbox_vol > 1e-9:
             fill_ratio = round(float(sh.volume) / bbox_vol, 4)
 
     valid_lengths = [
-        max(m.shape.extents)
+        ed[2]
         for m in cluster.member_records
-        if m.shape is not None and m.shape.is_valid
+        if (ed := _effective_dims_m(m)) is not None
     ]
     member_length_range_m = (
         [round(min(valid_lengths), 4), round(max(valid_lengths), 4)]
@@ -282,27 +825,49 @@ def _build_intake_state_and_questions(
         "geometry_type": rep.geometry_type,
         "block_name": rep.block_name or None,
         "orientation_class": orient_cls,
+        "obb_pitch_deg": round(rep.obb_pitch_deg, 2) if rep.obb_pitch_deg is not None else None,
+        "obb_normal_pitch_deg": round(rep.obb_normal_pitch_deg, 2) if rep.obb_normal_pitch_deg is not None else None,
+        "obb_yaw_deg": round(rep.obb_yaw_deg, 1) if rep.obb_yaw_deg is not None else None,
+        "is_solid": rep.is_solid,
+        "is_closed": rep.is_closed,
+        "curved_face_ratio": round(rep.curved_face_ratio, 4) if rep.curved_face_ratio is not None else None,
         "member_length_range_m": member_length_range_m,
         "slenderness_ratio": slenderness_ratio,
         "extent_ratios": extent_ratios,
         "fill_ratio": fill_ratio,
         "dims_m": ext,
+        "obb_volume_m3": round(obb_vol, 5) if obb_vol is not None else None,
+        "true_volume_m3": round(true_vol, 5) if true_vol is not None else None,
+        "true_area_m2": round(true_area, 4) if true_area is not None else None,
         "centroid_m": cen,
         "bbox_min_m": [round(x, 4) for x in sh.bbox_min] if (sh and sh.is_valid) else None,
         "bbox_max_m": [round(x, 4) for x in sh.bbox_max] if (sh and sh.is_valid) else None,
         "area_m2": round(float(sh.area), 4) if (sh and sh.is_valid and sh.area is not None) else None,
-        "volume_m3": round(float(sh.volume), 5) if (sh and sh.is_valid and sh.volume is not None) else None,
+        "volume_m3": round(float(true_vol if true_vol is not None else sh.volume), 5)
+        if (true_vol is not None or (sh and sh.is_valid and sh.volume is not None))
+        else None,
         "scene_shape_class": node_meta.get("shapeClass"),
         "is_vertical": node_meta.get("isVertical"),
         "is_horizontal": node_meta.get("isHorizontal"),
         "neighbor_roles": list(cluster.neighbor_roles),
+        "exact_contact": cluster.exact_contact,
+        "array_pattern": cluster.array_pattern,
         "z_band": cluster.z_band_datum,
         "revit_datum_offsets_m": z_offsets,
     }
+    if len(json.dumps(state_obj, separators=(",", ":")).encode("utf-8")) > 60_000 and len(z_offsets) > 8:
+        nearest_z = dict(sorted(z_offsets.items(), key=lambda kv: abs(kv[1]))[:8])
+        state_obj["revit_datum_offsets_m"] = nearest_z
     questions = (
         ChoiceQuestion(
             id="subsystem",
-            instructions="Assign the architectural subsystem for this element cluster using geometry, elevation, and neighbor context.",
+            instructions=(
+                "Assign the architectural subsystem aligning with the element's geometric role, "
+                "orientation_class, obb_pitch_deg, obb_yaw_deg, curved_face_ratio, array_pattern, "
+                "exact_contact, is_solid, elevation, and neighbor context against the taxonomy criteria. "
+                "Reserve UNCLASSIFIED for unclosed planar non-solid construction shells "
+                "(is_solid=false with curved_face_ratio==0), 2D curves, or non-architectural helper geometry."
+            ),
             options=taxonomy.subsystem_options,
             criteria=taxonomy.subsystems,
             escape_options=("UNCLASSIFIED",),
@@ -310,7 +875,15 @@ def _build_intake_state_and_questions(
         ),
         ChoiceQuestion(
             id="role",
-            instructions="Assign the BIM element role matching dims_m, orientation, and convention criteria.",
+            instructions=(
+                "Assign the BIM element role matching dims_m (true OBB extents), "
+                "orientation_class + obb_pitch_deg (e.g. ~45 deg inclined vs 0 deg vertical vs 90 deg horizontal), "
+                "is_solid/fill_ratio, curved_face_ratio, array_pattern, and exact_contact "
+                "(status='touch' with max_shared_area_m2 > 0 vs 'decoy' with max_shared_area_m2 == 0). "
+                "Return UNCLASSIFIED for unclosed planar non-solid construction shells "
+                "(is_solid=false with curved_face_ratio==0) or trash that violates solid role criteria; "
+                "open curved surfaces/SubDs (curved_face_ratio > 0 or SubD) may still match curved panel/soffit roles."
+            ),
             options=taxonomy.role_options,
             criteria=taxonomy.roles,
             escape_options=("UNCLASSIFIED",),
@@ -437,12 +1010,52 @@ async def run_classify_and_tag(
         document_path=live.document_path,
     )
 
+    layer_filter = str(arguments.get("layer") or "") or None
+    target_ids = arguments.get("ids")
+    only_untagged = bool(arguments.get("only_untagged", True))
+
+    want_ids_norm = (
+        {normalize_uuid_str(x) or x.lower() for x in target_ids if str(x).strip()}
+        if target_ids
+        else None
+    )
+    probe_pool: list[CanonicalSnapshotRecord] = []
+    for rec in live.records:
+        gid = rec.rhino_object_guid
+        if gid in live.locked_object_ids:
+            continue
+        if want_ids_norm is not None:
+            if gid not in want_ids_norm:
+                continue
+        else:
+            if layer_filter and layer_filter.strip().lower() not in rec.layer_path.lower():
+                continue
+            if only_untagged and rec.role and rec.subsystem:
+                continue
+        probe_pool.append(rec)
+
+    exact_adj_by_id: dict[str, dict[str, Any]] = {}
+    probe_ids = _select_connection_candidates(probe_pool, live, max_probe=64)
+    if probe_ids:
+        sem = asyncio.Semaphore(8)
+
+        async def _probe_one(oid: str) -> tuple[str, dict[str, Any] | None]:
+            async with sem:
+                res = await fetch_exact_adjacency_async(call_rhino, oid, unit_scale=live.unit_scale)
+                return oid, res
+
+        probe_results = await asyncio.gather(*(_probe_one(oid) for oid in probe_ids), return_exceptions=True)
+        for item in probe_results:
+            if isinstance(item, tuple) and item[1] is not None:
+                exact_adj_by_id[item[0]] = item[1]
+
     clusters, skipped_locked, deferred_clusters = cluster_intake_objects(
         live,
-        layer_filter=str(arguments.get("layer") or "") or None,
-        target_ids=arguments.get("ids"),
-        only_untagged=bool(arguments.get("only_untagged", True)),
+        layer_filter=layer_filter,
+        target_ids=target_ids,
+        only_untagged=only_untagged,
         max_clusters=max_clusters,
+        exact_adjacency_by_id=exact_adj_by_id if exact_adj_by_id else None,
     )
 
     warnings = [*live.warnings, *taxonomy.warnings]
@@ -498,9 +1111,32 @@ async def run_classify_and_tag(
     total_out_tok = 0
     degraded_calls = 0
 
+    rep_ids = [
+        c.representative.rhino_object_guid
+        for c in clusters
+        if c.representative.geometry_type not in ("InstanceReference", "Point", "PointSet", "Curve")
+        and not c.representative.block_name
+    ][:50]
+    geo_features_by_id: dict[str, dict[str, Any]] = {}
+    if rep_ids:
+        geo_features_by_id = await fetch_geometry_features_async(
+            call_rhino,
+            rep_ids,
+            unit_scale=live.unit_scale,
+            document_serial_number=live.document_serial_number,
+            host_generation_id=live.host_generation_id,
+            max_objects=50,
+        )
+
     try:
         batch_inputs = [
-            _build_intake_state_and_questions(c, live, taxonomy, render_images=use_imgs)
+            _build_intake_state_and_questions(
+                c,
+                live,
+                taxonomy,
+                render_images=use_imgs,
+                geo_features=geo_features_by_id.get(c.representative.rhino_object_guid),
+            )
             for c in clusters
         ]
         if eff_provider is not None:
@@ -689,25 +1325,16 @@ async def run_classify_and_tag(
                 new_us = dict(rec.user_strings)
                 new_us.update(w)
                 updated_recs.append(
-                    CanonicalSnapshotRecord(
+                    replace(
+                        rec,
                         canonical_id=new_us.get(KEY_CANONICAL_ID, rec.canonical_id),
-                        rhino_object_guid=rec.rhino_object_guid,
-                        geometry_type=rec.geometry_type,
-                        layer_path=rec.layer_path,
-                        shape=rec.shape,
                         subsystem=new_us.get("subsystem", rec.subsystem),
                         role=new_us.get("role", rec.role),
                         category=new_us.get("category", rec.category),
                         material_intent=new_us.get("material_intent", rec.material_intent),
-                        clearance_rule=rec.clearance_rule,
-                        design_option=rec.design_option,
-                        field_note=rec.field_note,
                         identity_source=new_us.get(KEY_IDENTITY_SOURCE, rec.identity_source),
                         identity_epoch=int(new_us[KEY_IDENTITY_EPOCH]) if KEY_IDENTITY_EPOCH in new_us else rec.identity_epoch,
-                        derived_from=rec.derived_from,
-                        bake_object_guid=rec.bake_object_guid,
                         user_strings=new_us,
-                        block_name=rec.block_name,
                     )
                 )
             save_local_snapshot(

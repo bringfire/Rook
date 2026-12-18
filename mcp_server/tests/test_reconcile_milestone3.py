@@ -1346,5 +1346,345 @@ def test_scene_graph_enrichment_preserves_block_name_and_90deg_rotated_blocks_cl
     assert clusters[0].representative.block_name == "Beam_W12"
 
 
+def test_wave2_live_bridge_obb_topology_and_enriched_neighbors() -> None:
+    from rook.reconcile.live_bridge import (
+        capture_live_rhino_snapshot,
+        fetch_exact_adjacency_async,
+        fetch_geometry_features_async,
+    )
+
+    u_beam = "a1000000-0000-4000-8000-000000000001"
+    u_locked_slab = "a1000000-0000-4000-8000-000000000002"
+    u_open = "a1000000-0000-4000-8000-000000000003"
+
+    async def wave2_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 55, "hostGenerationId": "g55", "units": "Millimeters", "name": "W2.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 3,
+                    "objects": [
+                        {"id": u_beam, "type": "Extrusion", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [3000, 3000, 400]}, "userStrings": {}},
+                        {"id": u_locked_slab, "type": "Brep", "layer": "_REVIT_REF_LOCKED", "mode": "locked", "layerLocked": True, "bbox": {"min": [0, 0, -300], "max": [6000, 6000, 0]}, "userStrings": {}},
+                        {"id": u_open, "type": "Extrusion", "layer": "Default", "mode": "normal", "layerLocked": False, "bbox": {"min": [9000, 0, 0], "max": [9300, 300, 3600]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {
+                "success": True,
+                "data": {
+                    "nodes": [
+                        {
+                            "id": u_beam,
+                            "shapeClass": "extrusion",
+                            "metrics": {"volume": 3.6e9, "floorArea": 9e6},
+                            "obb": {"valid": True, "extents": [250.0, 450.0, 4000.0], "pitchDeg": 89.5, "normalPitchDeg": 0.5, "yawDeg": 35.0, "volume": 4.5e8},
+                            "topology": {"valid": True, "isSolid": True, "isClosed": True, "facePlanarityKnown": True, "planarFaceRatio": 1.0, "curvedFaceRatio": 0.0},
+                        },
+                        {
+                            "id": u_locked_slab,
+                            "shapeClass": "slab",
+                            "metrics": {"volume": 1.08e10, "floorArea": 3.6e7},
+                            "obb": {"valid": True, "extents": [300.0, 6000.0, 6000.0], "pitchDeg": 90.0, "normalPitchDeg": 0.0, "yawDeg": 0.0, "volume": 1.08e10},
+                            "topology": {"valid": True, "isSolid": True, "isClosed": True, "facePlanarityKnown": True, "planarFaceRatio": 1.0, "curvedFaceRatio": 0.0},
+                        },
+                        {
+                            "id": u_open,
+                            "shapeClass": "column",
+                            "metrics": {"volume": 3.24e8, "floorArea": 9e4},
+                            "obb": {"valid": True, "extents": [300.0, 300.0, 3600.0], "pitchDeg": 0.0, "normalPitchDeg": 90.0, "yawDeg": 0.0, "volume": 3.24e8},
+                            "topology": {"valid": True, "isSolid": False, "isClosed": False, "facePlanarityKnown": True, "planarFaceRatio": 1.0, "curvedFaceRatio": 0.0},
+                        },
+                    ],
+                    "edges": [
+                        {"sourceId": u_beam, "targetId": u_locked_slab, "relationship": "adjacent", "distance": 0.0},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph/geometry/features":
+            assert data is not None and data["objectIds"] == [u_beam]
+            return {
+                "success": True,
+                "data": {
+                    "items": [
+                        {
+                            "objectId": u_beam,
+                            "geometryType": "Extrusion",
+                            "isSolid": True,
+                            "isClosed": True,
+                            "status": "ok",
+                            "hasVolume": True,
+                            "trueVolume": 4.5e8,
+                            "hasArea": True,
+                            "trueArea": 5.825e6,
+                            "obbVolume": 4.5e8,
+                            "fillRatio": 1.0,
+                            "hasFillRatio": True,
+                        }
+                    ]
+                },
+            }
+        if endpoint == "/scene/graph/adjacency/exact":
+            return {
+                "success": True,
+                "data": {
+                    "sourceCapability": "occt",
+                    "edges": [{"targetId": u_locked_slab, "relationship": "adjacent_exact", "sharedArea": 25000.0}],
+                    "candidates": [],
+                    "capped": False,
+                    "candidateCount": 1,
+                },
+            }
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        raise AssertionError(f"Unexpected {method} {endpoint}")
+
+    live = asyncio.run(capture_live_rhino_snapshot(wave2_call, include_scene_graph=True, include_revit_datums=False))
+    assert live.unit_scale == pytest.approx(0.001)
+    beam = next(r for r in live.records if r.rhino_object_guid == u_beam)
+    open_box = next(r for r in live.records if r.rhino_object_guid == u_open)
+
+    # When obb is valid, extents & volume scale by mm -> m and AABB metrics.volume does NOT fake ShapeMetrics.volume
+    assert beam.obb_extents == pytest.approx((0.25, 0.45, 4.0))
+    assert beam.obb_pitch_deg == pytest.approx(89.5)
+    assert beam.obb_volume == pytest.approx(0.45)
+    assert beam.shape is not None and beam.shape.volume is None
+    assert beam.is_solid is True and beam.curved_face_ratio == pytest.approx(0.0)
+    assert open_box.is_solid is False and open_box.is_closed is False
+
+    # Enriched scene_neighbors carry locked & layer provenance
+    beam_neighbors = live.scene_neighbors[u_beam]
+    assert len(beam_neighbors) == 1
+    assert beam_neighbors[0]["neighbor_id"] == u_locked_slab
+    assert beam_neighbors[0]["neighbor_is_locked"] is True
+    assert beam_neighbors[0]["neighbor_layer"] == "_REVIT_REF_LOCKED"
+    assert beam_neighbors[0]["neighbor_shape_class"] == "slab"
+
+    # Tier 2 mass-properties & exact adjacency convert mm^3 -> m^3 and mm^2 -> m^2 cleanly
+    gf = asyncio.run(fetch_geometry_features_async(wave2_call, [u_beam], unit_scale=live.unit_scale))
+    assert gf[u_beam]["true_volume_m3"] == pytest.approx(0.45)
+    assert gf[u_beam]["true_area_m2"] == pytest.approx(5.825)
+    assert gf[u_beam]["fill_ratio"] == pytest.approx(1.0)
+
+    adj = asyncio.run(fetch_exact_adjacency_async(wave2_call, u_beam, unit_scale=live.unit_scale))
+    assert adj is not None
+    assert adj["edges"][0]["shared_area_m2"] == pytest.approx(0.025)
+
+
+def test_wave2_orthogonal_clustering_contact_split_and_rhythmic_array_merge(tmp_path: Path) -> None:
+    from rook.reconcile import CanonicalSnapshotRecord
+    from rook.reconcile.conventions import load_project_conventions
+    from rook.reconcile.intake import (
+        _build_intake_state_and_questions,
+        _select_connection_candidates,
+        cluster_intake_objects,
+    )
+    from rook.reconcile.live_bridge import LiveSceneSnapshot
+    from rook.reconcile.models import ShapeMetrics
+
+    def _rec(
+        idx: int,
+        *,
+        bmin: tuple[float, float, float],
+        bmax: tuple[float, float, float],
+        obb_extents: tuple[float, float, float] | None = None,
+        pitch: float = 0.0,
+        npitch: float = 90.0,
+        yaw: float | None = None,
+        is_solid: bool | None = True,
+        is_closed: bool | None = True,
+        curved_ratio: float = 0.0,
+    ) -> CanonicalSnapshotRecord:
+        gid = f"b1000000-0000-4000-8000-{idx:012d}"
+        return CanonicalSnapshotRecord(
+            canonical_id=gid,
+            rhino_object_guid=gid,
+            geometry_type="Extrusion",
+            layer_path="Default",
+            shape=ShapeMetrics(bbox_min=bmin, bbox_max=bmax),
+            obb_extents=obb_extents,
+            obb_pitch_deg=pitch,
+            obb_normal_pitch_deg=npitch,
+            obb_yaw_deg=yaw,
+            obb_volume=(obb_extents[0] * obb_extents[1] * obb_extents[2]) if obb_extents else None,
+            is_solid=is_solid,
+            is_closed=is_closed,
+            curved_face_ratio=curved_ratio,
+        )
+
+    u_locked = "b9000000-0000-4000-8000-000000000001"
+    locked_slab = CanonicalSnapshotRecord(
+        canonical_id=u_locked,
+        rhino_object_guid=u_locked,
+        geometry_type="Brep",
+        layer_path="_REVIT_REF_LOCKED",
+        shape=ShapeMetrics(bbox_min=(0, 0, -0.3), bbox_max=(10, 10, 0.0)),
+        obb_extents=(0.3, 10.0, 10.0),
+        obb_pitch_deg=90.0,
+        obb_normal_pitch_deg=0.0,
+        obb_volume=30.0,
+        is_solid=True,
+        is_closed=True,
+        curved_face_ratio=0.0,
+    )
+
+    # G1: 35° & 125° horizontal beams have different inflated AABBs but identical OBB extents & pitch
+    beam_35 = _rec(1, bmin=(0, 0, 3), bmax=(3.8, 3.2, 3.45), obb_extents=(0.25, 0.45, 5.0), pitch=90.0, npitch=0.0, yaw=35.0)
+    beam_125 = _rec(2, bmin=(10, 0, 3), bmax=(13.2, 3.8, 3.45), obb_extents=(0.25, 0.45, 5.0), pitch=90.0, npitch=0.0, yaw=125.0)
+
+    # G5 vs G1: open non-solid box vs closed solid column with same dimensions
+    solid_col = _rec(3, bmin=(20, 0, 0), bmax=(20.3, 0.3, 3.6), obb_extents=(0.30, 0.30, 3.60), pitch=0.0, npitch=90.0, is_solid=True, is_closed=True)
+    open_box = _rec(4, bmin=(24, 0, 0), bmax=(24.3, 0.3, 3.6), obb_extents=(0.30, 0.30, 3.60), pitch=0.0, npitch=90.0, is_solid=False, is_closed=False)
+
+    # Curved vs planar separation
+    curved_rib = _rec(5, bmin=(30, 0, 0), bmax=(30.3, 0.3, 3.6), obb_extents=(0.30, 0.30, 3.60), pitch=0.0, npitch=90.0, is_solid=True, is_closed=True, curved_ratio=0.75)
+
+    # G4 exact contact split: flush plate vs 50mm gap decoy both have coarse neighbors to locked slab
+    flush_plate = _rec(6, bmin=(1.0, 1.0, -0.2), bmax=(1.03, 1.32, 0.22), obb_extents=(0.03, 0.32, 0.42), pitch=0.0, npitch=90.0)
+    decoy_plate = _rec(7, bmin=(1.05, 1.0, -0.2), bmax=(1.08, 1.32, 0.22), obb_extents=(0.03, 0.32, 0.42), pitch=0.0, npitch=90.0)
+
+    # G3 variable-height rhythmic louvers (6 fins: 3 shorter, 3 >2.2x taller, uniform 0.55m spacing) + 1 far bay fin (+5.0m gap)
+    louvers = [
+        _rec(
+            10 + k,
+            bmin=(50.0 + k * 0.55, 0.0, 0.0),
+            bmax=(50.08 + k * 0.55, 0.35, 1.2 + k * 0.6),
+            obb_extents=(0.08, 0.35, 1.2 + k * 0.6),
+            pitch=0.0,
+            npitch=90.0,
+        )
+        for k in range(6)
+    ]
+    far_louver = _rec(
+        20,
+        bmin=(58.0, 0.0, 0.0),
+        bmax=(58.08, 0.35, 6.8),
+        obb_extents=(0.08, 0.35, 6.8),
+        pitch=0.0,
+        npitch=90.0,
+    )
+
+    scene_neighbors = {
+        beam_35.rhino_object_guid: [
+            {"neighbor_id": "b1000000-0000-4000-8000-999999999991", "relationship": "adjacent", "neighbor_is_locked": False, "neighbor_layer": "Default", "neighbor_role": "Default", "dist_m": 0.0},
+            {"neighbor_id": "b1000000-0000-4000-8000-999999999992", "relationship": "adjacent", "neighbor_is_locked": False, "neighbor_layer": "Default", "neighbor_role": "Default", "dist_m": 0.0},
+        ],
+        flush_plate.rhino_object_guid: [{"neighbor_id": u_locked, "relationship": "adjacent", "neighbor_is_locked": True, "neighbor_layer": "_REVIT_REF_LOCKED", "neighbor_role": "", "dist_m": 0.0}],
+        decoy_plate.rhino_object_guid: [{"neighbor_id": u_locked, "relationship": "near", "neighbor_is_locked": True, "neighbor_layer": "_REVIT_REF_LOCKED", "neighbor_role": "", "dist_m": 0.05}],
+    }
+    exact_adj = {
+        flush_plate.rhino_object_guid: {"edges": [{"target_id": u_locked, "relationship": "adjacent_exact", "shared_area_m2": 0.012}]},
+        decoy_plate.rhino_object_guid: {"edges": []},
+    }
+
+    live = LiveSceneSnapshot(
+        document_serial_number=1,
+        host_generation_id="g1",
+        document_name="W2.3dm",
+        document_path="",
+        units="Meters",
+        unit_scale=1.0,
+        records=[locked_slab, beam_35, beam_125, solid_col, open_box, curved_rib, flush_plate, decoy_plate, *louvers, far_louver],
+        locked_object_ids={u_locked},
+        scene_neighbors=scene_neighbors,
+    )
+    clusters, skipped, _ = cluster_intake_objects(live, exact_adjacency_by_id=exact_adj)
+    assert skipped == []
+
+    by_rep = {c.representative.rhino_object_guid: c for c in clusters}
+    member_sets = [({m.rhino_object_guid for m in c.member_records}, c) for c in clusters]
+
+    # Rotated beams clustered together
+    assert any({beam_35.rhino_object_guid, beam_125.rhino_object_guid} == ms for ms, _ in member_sets)
+    # Open box isolated from solid column, and solid column isolated from curved rib
+    assert any({solid_col.rhino_object_guid} == ms for ms, _ in member_sets)
+    assert any({open_box.rhino_object_guid} == ms for ms, _ in member_sets)
+    assert any({curved_rib.rhino_object_guid} == ms for ms, _ in member_sets)
+    # Exact contact split flush plate ("touch", touches_locked_revit=True) from decoy ("decoy", touches_locked_revit=False)
+    flush_cls = next(c for ms, c in member_sets if flush_plate.rhino_object_guid in ms)
+    decoy_cls = next(c for ms, c in member_sets if decoy_plate.rhino_object_guid in ms)
+    assert flush_cls.cluster_id != decoy_cls.cluster_id
+    assert flush_cls.exact_contact is not None and flush_cls.exact_contact["status"] == "touch" and flush_cls.exact_contact["touches_locked_revit"] is True
+    assert decoy_cls.exact_contact is not None and decoy_cls.exact_contact["status"] == "decoy" and decoy_cls.exact_contact["touches_locked_revit"] is False
+
+    # Variable-height louvers merged into 1 rhythmic cluster while far bay fin > 1.6*s_med stayed separate
+    louver_guids = {l.rhino_object_guid for l in louvers}
+    louver_cls = next(c for ms, c in member_sets if ms == louver_guids)
+    assert louver_cls.array_pattern is not None and louver_cls.array_pattern["member_count"] == 6
+    assert any({far_louver.rhino_object_guid} == ms for ms, _ in member_sets)
+
+    # Open box DecisionState never fakes fill_ratio=1.0 from AABB; beam state exposes obb_yaw_deg
+    tax = load_project_conventions(project_root=str(tmp_path))
+    open_cls = by_rep[open_box.rhino_object_guid]
+    d_open, _ = _build_intake_state_and_questions(open_cls, live, tax, render_images=False)
+    assert d_open.state["fill_ratio"] is None
+    assert d_open.state["is_solid"] is False
+    beam_cls = by_rep[beam_35.rhino_object_guid]
+    d_beam, _ = _build_intake_state_and_questions(beam_cls, live, tax, render_images=False)
+    assert d_beam.state["obb_yaw_deg"] == pytest.approx(35.0)
+
+    # Connection candidate priority places compact plates ahead of large objects even if > 64 objects have neighbors
+    extra_cols = [_rec(100 + k, bmin=(80 + k, 0, 0), bmax=(80.4 + k, 0.4, 3.6), obb_extents=(0.4, 0.4, 3.6)) for k in range(70)]
+    extra_neigh = {
+        c.rhino_object_guid: [{"neighbor_id": u_locked, "relationship": "adjacent", "neighbor_is_locked": True, "dist_m": 0.0}]
+        for c in extra_cols
+    }
+    live_big = LiveSceneSnapshot(
+        document_serial_number=1,
+        host_generation_id="g1",
+        document_name="B.3dm",
+        document_path="",
+        units="Meters",
+        unit_scale=1.0,
+        records=[locked_slab, *extra_cols, flush_plate, decoy_plate],
+        locked_object_ids={u_locked},
+        scene_neighbors={**extra_neigh, **scene_neighbors},
+    )
+    selected = _select_connection_candidates([*extra_cols, flush_plate, decoy_plate], live_big, max_probe=64)
+    assert len(selected) == 64
+    assert flush_plate.rhino_object_guid in selected and decoy_plate.rhino_object_guid in selected
+
+
+def test_wave2_scene_graph_geometry_features_schema_and_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, patch
+    from rook import server, targeting
+    from rook.schemas.scene import SCENE_TOOLS
+
+    monkeypatch.setattr(
+        targeting,
+        "discover_instances",
+        lambda: [{"host": "127.0.0.1", "port": 9950, "processId": 7101, "pluginType": "native"}],
+    )
+
+    sg_tool = next(t for t in SCENE_TOOLS if t.name == "scene_graph")
+    props = sg_tool.inputSchema["properties"]
+    assert set(props["action"]["enum"]) == {"graph", "geometry_features"}
+    assert "object_ids" in props and "max_objects" in props
+
+    async def _run() -> None:
+        with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
+            mock.return_value = {"success": True, "data": {"items": []}}
+            await server.call_tool(
+                "scene_graph",
+                {"action": "geometry_features", "object_ids": ["11111111-1111-4111-8111-111111111111"], "max_objects": 12},
+            )
+            args, _ = mock.call_args
+            assert args[0] == "/scene/graph/geometry/features"
+            assert args[1] == "POST"
+            assert args[2] == {"objectIds": ["11111111-1111-4111-8111-111111111111"], "maxObjects": 12}
+
+            await server.call_tool("scene_graph", {"depth": "full"})
+            args2, _ = mock.call_args
+            assert args2[0] == "/scene/graph"
+            assert args2[1] == "GET"
+            assert args2[2] == {"depth": "full"}
+
+    asyncio.run(_run())
+
+
+
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -124,12 +125,9 @@ def _apply_committed_mutations_to_records(
         )
 
         updated.append(
-            CanonicalSnapshotRecord(
+            replace(
+                rec,
                 canonical_id=cid,
-                rhino_object_guid=rec.rhino_object_guid,
-                geometry_type=rec.geometry_type,
-                layer_path=rec.layer_path,
-                shape=rec.shape,
                 subsystem=us.get("subsystem", rec.subsystem),
                 role=us.get("role", rec.role),
                 category=us.get("category", rec.category),
@@ -140,10 +138,7 @@ def _apply_committed_mutations_to_records(
                 identity_source=us.get(KEY_IDENTITY_SOURCE, rec.identity_source),
                 identity_epoch=epoch_val,
                 derived_from=derived,
-                geometry_hash=rec.geometry_hash,
-                bake_object_guid=rec.bake_object_guid,
                 user_strings=us,
-                block_name=rec.block_name,
             )
         )
     return updated
