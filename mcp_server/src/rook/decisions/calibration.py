@@ -9,6 +9,7 @@ from typing import Iterable, Mapping, Sequence
 from .models import (
     DEFAULT_ESCAPE_OPTIONS,
     DecisionAnswer,
+    NoulGateDisposition,
     PolicyDisposition,
     ProviderCalibrationProfile,
     TaggingDisposition,
@@ -113,17 +114,97 @@ def evaluate_correspondence_policy(
     return "clean_escape"
 
 
+def compute_shannon_entropy(distribution: Mapping[str, float] | None) -> float | None:
+    """Compute normalized Shannon entropy H (in bits) over finite positive distribution entries."""
+    if not isinstance(distribution, Mapping) or not distribution:
+        return None
+    weights: list[float] = []
+    for raw_v in distribution.values():
+        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+            continue
+        val = float(raw_v)
+        if math.isfinite(val) and val > 0.0:
+            weights.append(val)
+    total = sum(weights)
+    if not weights or total <= 0.0 or not math.isfinite(total):
+        return None
+    entropy = 0.0
+    for w in weights:
+        p = w / total
+        if p > 0.0:
+            entropy -= p * math.log2(p)
+    return round(max(0.0, entropy), 6)
+
+
+def extract_noul_p_yes(answer: DecisionAnswer) -> float | None:
+    """Extract finite `P(yes)` in `[0.0, 1.0]` from a Noul `DecisionAnswer`, failing closed on invalid inputs."""
+    if answer.error or answer.selected is None:
+        return None
+    if isinstance(answer.distribution, Mapping) and "true" in answer.distribution:
+        raw_yes = answer.distribution.get("true")
+        if isinstance(raw_yes, bool) or not isinstance(raw_yes, (int, float)):
+            return None
+        val = float(raw_yes)
+        if not math.isfinite(val):
+            return None
+        return max(0.0, min(1.0, val))
+
+    if not isinstance(answer.selected, bool):
+        return None
+    if isinstance(answer.probability, bool) or not isinstance(answer.probability, (int, float)):
+        return None
+    prob = float(answer.probability)
+    if not math.isfinite(prob):
+        return None
+    clamped = max(0.0, min(1.0, prob))
+    return clamped if answer.selected else (1.0 - clamped)
+
+
+def evaluate_noul_gate(
+    answer: DecisionAnswer,
+    profile: ProviderCalibrationProfile,
+    *,
+    tau_no: float | None = None,
+) -> NoulGateDisposition:
+    """Gate binary Noul propositions into `"confident_yes" | "borderline" | "confident_no"`.
+
+    Precedence order:
+    1. Error or invalid `p_yes` -> `"borderline"`.
+    2. Uncalibrated (`not (answer.calibrated and profile.calibrated)`) -> `"borderline"`.
+    3. `p_yes >= profile.tau_auto` -> `"confident_yes"`.
+    4. `(1.0 - p_yes) >= eff_tau_no` -> `"confident_no"`, where default `eff_tau_no = max(profile.tau_review, 0.75)`.
+    5. Otherwise -> `"borderline"`.
+    """
+    if answer.error:
+        return "borderline"
+    p_yes = extract_noul_p_yes(answer)
+    if p_yes is None:
+        return "borderline"
+    if not (answer.calibrated and profile.calibrated):
+        return "borderline"
+    if p_yes >= float(profile.tau_auto):
+        return "confident_yes"
+    p_no = 1.0 - p_yes
+    eff_tau_no = max(float(profile.tau_review), 0.75) if tau_no is None else float(tau_no)
+    if p_no >= eff_tau_no:
+        return "confident_no"
+    return "borderline"
+
+
 def evaluate_tagging_policy(
     answer: DecisionAnswer,
     profile: ProviderCalibrationProfile,
     *,
     escape_options: Sequence[str] = ("UNCLASSIFIED", "ESCALATE"),
+    tau_auto: float | None = None,
+    delta_auto: float | None = None,
 ) -> TaggingDisposition:
     """Gate convention-backed intake classification (Spec §4.2 split policy).
 
     Calibrated providers auto-stamp at `(tau_auto, delta_auto)`; uncalibrated
     fallback models still surface valid proposed labels for batch 1-click preview
-    (`"needs_confirmation"`).
+    (`"needs_confirmation"`). Optional `tau_auto`/`delta_auto` overrides only affect
+    calibrated providers and never bypass uncalibrated fail-closed guards.
     """
     if answer.error or answer.selected is None:
         return "unclassified"
@@ -134,11 +215,13 @@ def evaluate_tagging_policy(
 
     prob = float(answer.probability) if math.isfinite(float(answer.probability)) else 0.0
     margin = answer.runner_up_margin
+    eff_tau = float(profile.tau_auto) if tau_auto is None else float(tau_auto)
+    eff_delta = float(profile.delta_auto) if delta_auto is None else float(delta_auto)
     if (
-        prob >= profile.tau_auto
+        prob >= eff_tau
         and margin is not None
         and math.isfinite(float(margin))
-        and float(margin) >= profile.delta_auto
+        and float(margin) >= eff_delta
     ):
         return "tag_auto"
     return "needs_confirmation"

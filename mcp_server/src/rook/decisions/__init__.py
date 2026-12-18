@@ -6,12 +6,23 @@ from .calibration import (
     Ring2GateReport,
     ThresholdSweepRow,
     compute_ece,
+    compute_shannon_entropy,
     evaluate_correspondence_policy,
+    evaluate_noul_gate,
     evaluate_ring2_gates,
     evaluate_tagging_policy,
+    extract_noul_p_yes,
     get_calibration_profile,
     select_dev_thresholds,
     sweep_thresholds,
+)
+from .micro_graph import (
+    MicroDecisionGraphRunner,
+    MicroDecisionItemContext,
+    MicroDecisionRunResult,
+    MicroDecisionStage,
+    StageAnswerRecord,
+    StageTelemetry,
 )
 from .models import (
     DEFAULT_ESCAPE_OPTIONS,
@@ -24,13 +35,14 @@ from .models import (
     DecisionQuestion,
     DecisionState,
     ImageAsset,
+    NoulGateDisposition,
     NoulQuestion,
     ProviderCalibrationProfile,
     ScoreQuestion,
     compute_runner_up_margin,
 )
 from .adjudicator import adjudicate_unresolved_clusters, build_correspondence_features
-from .diff_renderer import render_three_view_diff_png
+from .diff_renderer import render_plan_zone_highlight_png, render_three_view_diff_png
 from .gemini_decision import GeminiDecisionProvider
 from .typesafe_jev import TypeSafeJevProvider
 from .structured_fallback import StructuredFallbackProvider
@@ -65,10 +77,17 @@ __all__ = [
     "FallbackDecisionProvider",
     "GeminiDecisionProvider",
     "ImageAsset",
+    "MicroDecisionGraphRunner",
+    "MicroDecisionItemContext",
+    "MicroDecisionRunResult",
+    "MicroDecisionStage",
+    "NoulGateDisposition",
     "NoulQuestion",
     "ProviderCalibrationProfile",
     "Ring2GateReport",
     "ScoreQuestion",
+    "StageAnswerRecord",
+    "StageTelemetry",
     "StructuredFallbackProvider",
     "ThresholdSweepRow",
     "TypeSafeJevProvider",
@@ -76,12 +95,16 @@ __all__ = [
     "build_correspondence_features",
     "compute_ece",
     "compute_runner_up_margin",
+    "compute_shannon_entropy",
     "create_decision_provider",
     "evaluate_correspondence_policy",
+    "evaluate_noul_gate",
     "evaluate_ring2_gates",
     "evaluate_tagging_policy",
+    "extract_noul_p_yes",
     "get_calibration_profile",
     "redact_secrets",
+    "render_plan_zone_highlight_png",
     "render_three_view_diff_png",
     "run_bounded_batch",
     "select_dev_thresholds",
