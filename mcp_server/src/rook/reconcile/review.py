@@ -1170,12 +1170,6 @@ async def run_reconcile_review(
             item_id=str(arguments.get("item_id") or "") or None,
             after_uuid=str(arguments.get("after_uuid") or "") or None,
         )
-        if isinstance(item.get("resolution"), Mapping) and item["resolution"].get("committed") is True:
-            raise LiveBridgeError(
-                "invalid_input",
-                f"{item['item_id']} is already committed and cannot be re-resolved.",
-                details={"item_id": item["item_id"]},
-            )
         focused = await _focus_item(
             call_rhino,
             session,
@@ -1624,6 +1618,7 @@ async def run_reconcile_review(
                     target_fps[uid] = compute_record_fingerprint(u_rec)
             frozen["target_fingerprints"] = target_fps
             frozen["counts_by_source"] = persisted_counts
+            counts_by_source = persisted_counts
             # Refresh latest_lineage_seq after our own UndoScope batch write.
             _, post_seq = await fetch_lineage_frames(
                 call_rhino,
