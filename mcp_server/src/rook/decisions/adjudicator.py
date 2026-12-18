@@ -377,10 +377,10 @@ def build_correspondence_features(
         options = tuple([*labels, "ESCALATE"])
         escape_opts = ("ESCALATE",)
         instructions = (
-            "Target T1 passed Stage 1 continuation gating. Choose the single matching prior candidate C1..Ck when "
-            "OBB dimensions (dims_ratio_max), volume (vol_ratio), topology, and semantic role align, using centroid/AABB/deltas "
-            "and spatial orientation (delta_pitch_deg, delta_yaw_deg) to resolve close siblings. "
-            "Choose ESCALATE if multiple candidates remain ambiguous or metadata/topology conflicts."
+            "Target T1 passed Stage 1 continuation gating. Match T1 to the single best matching prior candidate "
+            "C1..Ck when T1 is a co-located 1:1 revision (bboxes_overlap_3d=true or very small centroid_dist_m with "
+            "compatible role, dims_ratio_max < 1.8, vol_ratio < 1.8, plus delta_pitch_deg/delta_yaw_deg when present). "
+            "Choose ESCALATE only when candidates are genuinely tied or metadata/topology conflicts."
         )
     criteria_map["ESCALATE"] = "Ambiguous evidence or unresolved conflict; defer to human reviewer."
 
