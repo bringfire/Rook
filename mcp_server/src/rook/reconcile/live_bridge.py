@@ -177,9 +177,13 @@ def _check_response_ok(resp: Mapping[str, Any], *, action: str) -> dict[str, Any
         data = resp.get("data")
         return dict(data) if isinstance(data, Mapping) else {}
     code = _extract_error_code(resp) or f"{action}_failed"
+    raw_data = resp.get("data")
+    data_map = raw_data if isinstance(raw_data, Mapping) else {}
+    raw_data_str = raw_data.strip() if isinstance(raw_data, str) else ""
     msg = str(
-        (resp.get("data") or {}).get("errorMessage")
-        or (resp.get("data") or {}).get("error")
+        data_map.get("errorMessage")
+        or data_map.get("error")
+        or raw_data_str
         or resp.get("error")
         or f"{action} failed"
     )

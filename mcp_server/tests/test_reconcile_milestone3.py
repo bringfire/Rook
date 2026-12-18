@@ -1020,7 +1020,70 @@ def test_ring4_polish_cross_frame_field_note_skip_locked_and_mab_guard(tmp_path:
     assert _StaleDimMab.calls == 1
 
 
+def test_reconcile_handler_and_bridge_error_envelopes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from rook.dispatch_registry import DispatchContext
+    from rook.handlers.reconcile import handle_rook_classify_and_tag, handle_rook_reconcile_changes
+    from rook.reconcile.live_bridge import _check_response_ok
+    from rook.speckle.client import SpeckleClientError
 
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
 
+    # 1. String "data" bridge errors do not crash _check_response_ok or handlers with AttributeError
+    with pytest.raises(LiveBridgeError) as exc_info:
+        _check_response_ok({"success": False, "data": "No Rhino instance discovered"}, action="get_document")
+    assert exc_info.value.code == "get_document_failed"
+    assert "No Rhino instance discovered" in str(exc_info.value)
 
+    async def string_error_call_rhino(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"success": False, "data": "No Rhino instance discovered"}
+
+    ctx_str = DispatchContext(tool_name="rook_classify_and_tag", port=None, call_rhino=string_error_call_rhino)  # type: ignore[arg-type]
+    classify_res = asyncio.run(handle_rook_classify_and_tag({"dry_run": True}, ctx_str))
+    assert classify_res["success"] is False
+    assert classify_res["data"]["errorCode"] == "get_document_failed"
+    assert "No Rhino instance discovered" in classify_res["data"]["error"]
+
+    reconcile_str_res = asyncio.run(handle_rook_reconcile_changes({"dry_run": True}, ctx_str))
+    assert reconcile_str_res["success"] is False
+    assert reconcile_str_res["data"]["errorCode"] == "get_document_failed"
+    assert "No Rhino instance discovered" in reconcile_str_res["data"]["error"]
+
+    # 2. SpeckleClientError from cached Parquet baseline resolution is caught cleanly by handle_rook_reconcile_changes
+    async def ok_document_call_rhino(endpoint: str, **_kwargs: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 42, "hostGenerationId": "gen-42", "units": "Meters", "name": "A.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {"success": True, "data": {"totalCount": 0, "objects": []}}
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    async def _stub_bind(*_args: Any, **_kwargs: Any) -> tuple[Any, Any, Any]:
+        return (None, object(), None)
+
+    def _raise_speckle_client_error(*_args: Any, **_kwargs: Any) -> Any:
+        raise SpeckleClientError("unauthorized", "project revoked for token sk-supersecretkey1234567890")
+
+    monkeypatch.setattr("rook.reconcile.workflow._bind_account_and_storage", _stub_bind)
+    monkeypatch.setattr("rook.reconcile.workflow.load_cached_bundle_manifest", _raise_speckle_client_error)
+
+    ctx_speckle = DispatchContext(tool_name="rook_reconcile_changes", port=None, call_rhino=ok_document_call_rhino)  # type: ignore[arg-type]
+    speckle_err_res = asyncio.run(
+        handle_rook_reconcile_changes(
+            {
+                "dry_run": True,
+                "project_root": str(tmp_path),
+                "project_id": "proj-1",
+                "model_id": "model-1",
+                "version_id": "ver-1",
+            },
+            ctx_speckle,
+        )
+    )
+    assert speckle_err_res["success"] is False
+    assert speckle_err_res["data"]["errorCode"] == "unauthorized"
+    assert "project revoked" in speckle_err_res["data"]["error"]
+    assert "sk-supersecretkey1234567890" not in speckle_err_res["data"]["error"]
 

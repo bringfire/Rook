@@ -12,6 +12,7 @@ from ..reconcile.intake import run_classify_and_tag
 from ..reconcile.live_bridge import CallRhinoAsync, LiveBridgeError
 from ..reconcile.workflow import run_reconcile_changes
 from ..speckle.accounts import AccountResolutionError
+from ..speckle.client import SpeckleClientError
 from ..speckle.paths import SpecklePathError
 
 
@@ -86,7 +87,7 @@ async def handle_rook_reconcile_changes(
         return await run_reconcile_changes(_scoped_call_rhino(ctx), arguments or {})
     except LiveBridgeError as exc:
         return _safe_error(exc.code, str(exc), details=exc.details)
-    except (SpecklePathError, AccountResolutionError, ValueError) as exc:
+    except (SpeckleClientError, SpecklePathError, AccountResolutionError, ValueError) as exc:
         return _safe_error(getattr(exc, "code", "invalid_input"), str(exc))
 
 
