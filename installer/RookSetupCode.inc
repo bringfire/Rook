@@ -2635,14 +2635,25 @@ begin
     (LowName = 'adwindows.dll');
 end;
 
+function IsForbiddenRevitDllName(const LowName: String): Boolean;
+begin
+  Result :=
+    (LowName = 'revitapi.dll') or (LowName = 'revitapiui.dll') or (LowName = 'revitapiifc.dll') or
+    (LowName = 'revitapisteel.dll') or (LowName = 'revitapimacros.dll') or (LowName = 'revitaddinutility.dll') or
+    (LowName = 'rhinoinside.revit.dll') or (LowName = 'rhinoinside.revit.addin.dll') or
+    (LowName = 'rhinoinside.revit.external.dll') or (LowName = 'rhinoinside.revit.native.dll') or
+    (LowName = 'uiframework.dll') or (LowName = 'adwindows.dll');
+end;
+
 function CheckRhino9TreePurity(const DirPath, PkgRoot: String; var Violation: String): Boolean;
 var
   FindRec: TFindRec;
-  ItemPath, LowName, ExpectedCad: String;
+  ItemPath, LowName, ExpectedCad, ExpectedBim: String;
 begin
   Result := True;
   Violation := '';
   ExpectedCad := Lowercase(RemoveBackslashUnlessRoot(ExpandFileName(PkgRoot + '\net8.0\RookCad.dll')));
+  ExpectedBim := Lowercase(RemoveBackslashUnlessRoot(ExpandFileName(PkgRoot + '\net8.0\RookBim.dll')));
   if FindFirst(DirPath + '\*', FindRec) then
   begin
     try
@@ -2667,21 +2678,21 @@ begin
           end
           else
           begin
-            if LowName = 'rookbim.dll' then
+            if IsForbiddenAutocadDllName(LowName) or IsForbiddenRevitDllName(LowName) then
             begin
-              Violation := 'Forbidden RookBim.dll in Rhino 9 package: ' + ItemPath;
-              Result := False;
-              Break;
-            end;
-            if IsForbiddenAutocadDllName(LowName) then
-            begin
-              Violation := 'Forbidden AutoCAD DLL in Rhino 9 package: ' + ItemPath;
+              Violation := 'Forbidden host DLL in Rhino 9 package: ' + ItemPath;
               Result := False;
               Break;
             end;
             if (LowName = 'rookcad.dll') and (Lowercase(ExpandFileName(ItemPath)) <> ExpectedCad) then
             begin
               Violation := 'Misplaced RookCad.dll in Rhino 9 package: ' + ItemPath;
+              Result := False;
+              Break;
+            end;
+            if (LowName = 'rookbim.dll') and (Lowercase(ExpandFileName(ItemPath)) <> ExpectedBim) then
+            begin
+              Violation := 'Misplaced RookBim.dll in Rhino 9 package: ' + ItemPath;
               Result := False;
               Break;
             end;
@@ -2706,7 +2717,7 @@ begin
     Reason := 'Rhino 8 payload missing required file: ' + Missing;
     Exit;
   end;
-  SetArrayLength(Files, 16);
+  SetArrayLength(Files, 17);
   Files[0] := 'net8.0\Rook.rhp';
   Files[1] := 'net8.0\Rook.deps.json';
   Files[2] := 'net8.0\Rook.runtimeconfig.json';
@@ -2723,6 +2734,7 @@ begin
   Files[13] := 'net7.0\Rook.runtimeconfig.json';
   Files[14] := 'net48\Rook.rhp';
   Files[15] := 'net48\RookBim.dll';
+  Files[16] := 'net8.0\RookBim.dll';
   if not CheckFilesPresent(R8Dir, Files, Missing) then
   begin
     Reason := 'Rhino 8 companion payload missing required file: ' + Missing;
@@ -2761,7 +2773,7 @@ begin
     Reason := 'Rhino 9 payload missing required file: ' + Missing;
     Exit;
   end;
-  SetArrayLength(Files, 19);
+  SetArrayLength(Files, 20);
   Files[0] := 'net8.0\Rook.rhp';
   Files[1] := 'net8.0\Rook.deps.json';
   Files[2] := 'net8.0\Rook.runtimeconfig.json';
@@ -2781,6 +2793,7 @@ begin
   Files[16] := 'net8.0\gh2-contracts\examined-types-table.json';
   Files[17] := 'net8.0\gh2-contracts\limits.json';
   Files[18] := 'net8.0\gh2-contracts\refusal-codes.json';
+  Files[19] := 'net8.0\RookBim.dll';
   if not CheckFilesPresent(R9Dir, Files, Missing) then
   begin
     Reason := 'Rhino 9 companion/GH2 payload missing required file: ' + Missing;

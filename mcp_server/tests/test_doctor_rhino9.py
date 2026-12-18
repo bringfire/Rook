@@ -124,6 +124,36 @@ def test_rhino9_candidate_checklist_positive_and_negative_cases(tmp_path: Path, 
     )
     assert res_cad_loc.ok is False
 
+    # Negative 5: leaked Revit host DLL anywhere in tree
+    bad_revit = _populate_valid_rhino9_tree(tmp_path / "s6" / "1.8.0", "1.8.0")
+    _touch(bad_revit / "net8.0" / "RevitAPI.dll", "leak")
+    res_revit = doctor.run_doctor(
+        rhino9_candidate_dir=bad_revit,
+        rhino9_candidate_version="1.8.0",
+        skip_handshake=True,
+    )
+    assert res_revit.ok is False
+
+    # Negative 6: misplaced RookBim.dll outside net8.0/
+    bad_bim_loc = _populate_valid_rhino9_tree(tmp_path / "s7" / "1.8.0", "1.8.0")
+    _touch(bad_bim_loc / "RookBim.dll", "wrong place")
+    res_bim_loc = doctor.run_doctor(
+        rhino9_candidate_dir=bad_bim_loc,
+        rhino9_candidate_version="1.8.0",
+        skip_handshake=True,
+    )
+    assert res_bim_loc.ok is False
+
+    # Negative 7: missing net8.0/RookBim.dll
+    bad_bim_missing = _populate_valid_rhino9_tree(tmp_path / "s8" / "1.8.0", "1.8.0")
+    (bad_bim_missing / "net8.0" / "RookBim.dll").unlink()
+    res_bim_missing = doctor.run_doctor(
+        rhino9_candidate_dir=bad_bim_missing,
+        rhino9_candidate_version="1.8.0",
+        skip_handshake=True,
+    )
+    assert res_bim_missing.ok is False
+
 
 def test_rhino9_steady_state_4way_and_generic_plugins_dual_host_compat(tmp_path: Path, monkeypatch):
     appdata = tmp_path / "appdata"
