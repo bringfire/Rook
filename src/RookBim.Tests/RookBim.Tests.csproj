@@ -1,11 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net48</TargetFramework>
+    <TargetFrameworks>net48;net8.0-windows</TargetFrameworks>
+    <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <RhinoSystemDir Condition="'$(RhinoSystemDir)' == ''">$(ProgramFiles)\Rhino 8\System</RhinoSystemDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,5 +15,35 @@
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <ProjectReference Include="../Rook/Rook.csproj" />
+    <ProjectReference Include="../RookBim/RookBim.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <Reference Include="RhinoCommon">
+      <HintPath>$(RhinoSystemDir)\netcore\RhinoCommon.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Mirror Rook.rhp as Rook.dll in test output and deps.json so CoreCLR
+       loads Rook types cleanly (matching RookCad.Tests). -->
+  <Target Name="MirrorRookRhpToDll" AfterTargets="Build" Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <Copy SourceFiles="$(OutputPath)Rook.rhp"
+          DestinationFiles="$(OutputPath)Rook.dll"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutputPath)Rook.rhp')" />
+    <PropertyGroup>
+      <RookBimTestsDepsPath>$(TargetDir)$(AssemblyName).deps.json</RookBimTestsDepsPath>
+      <RookBimTestsDepsText Condition="Exists('$(RookBimTestsDepsPath)')">$([System.IO.File]::ReadAllText('$(RookBimTestsDepsPath)').Replace('Rook.rhp', 'Rook.dll'))</RookBimTestsDepsText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(RookBimTestsDepsPath)"
+                      Lines="$(RookBimTestsDepsText)"
+                      Overwrite="true"
+                      Encoding="UTF-8"
+                      Condition="Exists('$(RookBimTestsDepsPath)')" />
+  </Target>
 
 </Project>

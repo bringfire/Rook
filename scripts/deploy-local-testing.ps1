@@ -12,6 +12,7 @@ param(
     [string]$VCToolsVersion = '14.44.35207',
 
     [string]$RevitInstallDir = '',
+    [string]$RevitNet8InstallDir = '',
 
     [switch]$NativeOnly,
     [switch]$ManagedOnly,
@@ -366,7 +367,7 @@ function Assert-NoRunningRhino {
 function Assert-DeployMode {
     if ($ManagedOnly -and ($NativeOnly -or $PayloadOnly -or $AllowRunning -or $LiveSmoke -or
         $UseRepoVenv -or $ManifestSmokeOnly -or $SkipChirpInstall -or $DevPythonRuntime -or
-        $PrimeRuntimePayload -or $PythonBuildRoot -or $RevitInstallDir)) {
+        $PrimeRuntimePayload -or $PythonBuildRoot -or $RevitInstallDir -or $RevitNet8InstallDir)) {
         throw "-ManagedOnly accepts only -Configuration, -SkipBuild, -RhinoTarget, and -Rhino9PackageVersion; it does not deploy other payloads or run live checks."
     }
 
@@ -435,20 +436,57 @@ function Resolve-RookBimRevitInstallDir {
     return (Join-Path $env:ProgramFiles 'Autodesk\Revit 2024')
 }
 
-function Assert-RookBimBuildPrerequisites {
-    $resolvedRevitInstallDir = Resolve-RookBimRevitInstallDir
-    $requiredFiles = @(
-        (Join-Path $resolvedRevitInstallDir 'RevitAPI.dll'),
-        (Join-Path $resolvedRevitInstallDir 'RevitAPIUI.dll')
-    )
-    $missingFiles = @($requiredFiles | Where-Object { -not (Test-Path $_) })
-
-    if ($missingFiles.Count -gt 0) {
-        $missingText = $missingFiles -join ', '
-        throw "Full local deploy builds RookBIM and requires Revit API assemblies. Missing: $missingText. Install Revit, pass -RevitInstallDir <path>, run -NativeOnly for native-only iteration, run -PayloadOnly -AllowRunning after a successful build, or run -SkipBuild to deploy existing build outputs."
+function Resolve-RookBimNet8RevitInstallDir {
+    if (-not [string]::IsNullOrWhiteSpace($RevitNet8InstallDir)) {
+        return $RevitNet8InstallDir
     }
 
-    return (Resolve-Path $resolvedRevitInstallDir).Path
+    if (-not [string]::IsNullOrWhiteSpace($env:RevitNet8InstallDir)) {
+        return $env:RevitNet8InstallDir
+    }
+
+    return ''
+}
+
+function Assert-RookBimBuildPrerequisites {
+    param([switch]$RequireNet48 = $true)
+
+    $resolvedNet48Path = ''
+    if ($RequireNet48) {
+        $resolvedRevitInstallDir = Resolve-RookBimRevitInstallDir
+        $requiredFiles = @(
+            (Join-Path $resolvedRevitInstallDir 'RevitAPI.dll'),
+            (Join-Path $resolvedRevitInstallDir 'RevitAPIUI.dll')
+        )
+        $missingFiles = @($requiredFiles | Where-Object { -not (Test-Path $_) })
+
+        if ($missingFiles.Count -gt 0) {
+            $missingText = $missingFiles -join ', '
+            throw "Full local deploy builds RookBIM and requires Revit API assemblies. Missing: $missingText. Install Revit, pass -RevitInstallDir <path>, run -NativeOnly for native-only iteration, run -PayloadOnly -AllowRunning after a successful build, or run -SkipBuild to deploy existing build outputs."
+        }
+
+        $resolvedNet48Path = (Resolve-Path $resolvedRevitInstallDir).Path
+    }
+
+    $resolvedNet8Path = ''
+    $explicitNet8Dir = Resolve-RookBimNet8RevitInstallDir
+    if (-not [string]::IsNullOrWhiteSpace($explicitNet8Dir)) {
+        $requiredNet8Files = @(
+            (Join-Path $explicitNet8Dir 'RevitAPI.dll'),
+            (Join-Path $explicitNet8Dir 'RevitAPIUI.dll')
+        )
+        $missingNet8 = @($requiredNet8Files | Where-Object { -not (Test-Path $_) })
+        if ($missingNet8.Count -gt 0) {
+            $missingNet8Text = $missingNet8 -join ', '
+            throw "Specified RevitNet8InstallDir is missing Revit .NET 8 API assemblies: $missingNet8Text. Omit -RevitNet8InstallDir to use pinned Revit 2025.4.60 compile-time NuGet packages."
+        }
+        $resolvedNet8Path = (Resolve-Path $explicitNet8Dir).Path
+    }
+
+    return [pscustomobject]@{
+        Net48RevitInstallDir = $resolvedNet48Path
+        Net8RevitInstallDir  = $resolvedNet8Path
+    }
 }
 
 function Resolve-BootstrapPython {
@@ -657,13 +695,30 @@ function Get-ForbiddenAutoCadHostDllNames {
     )
 }
 
+function Get-ForbiddenRevitHostDllNames {
+    return @(
+        'revitapi.dll',
+        'revitapiui.dll',
+        'revitapiifc.dll',
+        'revitapisteel.dll',
+        'revitapimacros.dll',
+        'revitaddinutility.dll',
+        'rhinoinside.revit.dll',
+        'rhinoinside.revit.addin.dll',
+        'rhinoinside.revit.external.dll',
+        'rhinoinside.revit.native.dll',
+        'uiframework.dll',
+        'adwindows.dll'
+    )
+}
+
 function Assert-RookCadCleanPayloadTree {
     param(
         [Parameter(Mandatory = $true)][string]$CompanionRootDir,
         [Parameter(Mandatory = $true)][string]$Label,
         [string[]]$ExpectedRuntimes = @('net8.0', 'net7.0', 'net48'),
         [switch]$RequireAllRuntimes,
-        [switch]$SkipBimCheck
+        [switch]$Rhino9SingleRuntime
     )
 
     if ($ExpectedRuntimes -contains 'net8.0') {
@@ -674,7 +729,7 @@ function Assert-RookCadCleanPayloadTree {
         }
     }
 
-    $forbiddenHostDlls = Get-ForbiddenAutoCadHostDllNames
+    $forbiddenHostDlls = @((Get-ForbiddenAutoCadHostDllNames) + (Get-ForbiddenRevitHostDllNames) | Select-Object -Unique)
     foreach ($runtime in $ExpectedRuntimes) {
         $runtimeDir = Join-Path $CompanionRootDir $runtime
         if (-not (Test-Path -LiteralPath $runtimeDir -PathType Container)) {
@@ -688,7 +743,8 @@ function Assert-RookCadCleanPayloadTree {
             $requiredFiles = @('Rook.rhp', 'vision-models\fal\catalog.json')
             if ($runtime -ne 'net48') {
                 $requiredFiles += @('Rook.deps.json', 'Rook.runtimeconfig.json')
-            } elseif (-not $SkipBimCheck) {
+            }
+            if ($runtime -eq 'net48' -or $runtime -eq 'net8.0') {
                 $requiredFiles += 'RookBim.dll'
             }
             foreach ($rel in $requiredFiles) {
@@ -707,7 +763,7 @@ function Assert-RookCadCleanPayloadTree {
             Where-Object { $forbiddenHostDlls -contains $_.Name.ToLowerInvariant() } |
             ForEach-Object { $_.FullName.Substring($runtimeDir.Length).TrimStart('\', '/') })
         if ($leaked.Count -gt 0) {
-            throw "RookCAD $Label verification failed: Autodesk host DLLs leaked into $runtime`: $($leaked -join ', ')"
+            throw "RookCAD $Label verification failed: host DLLs leaked into $runtime`: $($leaked -join ', ')"
         }
 
         $leakedRookCad = @(Get-ChildItem -LiteralPath $runtimeDir -Recurse -File -Force -Filter 'RookCad.dll' |
@@ -716,19 +772,28 @@ function Assert-RookCadCleanPayloadTree {
         if ($leakedRookCad.Count -gt 0) {
             throw "RookCAD $Label verification failed: misplaced RookCad.dll in $runtime`: $($leakedRookCad -join ', ')"
         }
+
+        $leakedRookBim = @(Get-ChildItem -LiteralPath $runtimeDir -Recurse -File -Force -Filter 'RookBim.dll' |
+            ForEach-Object { $_.FullName.Substring($runtimeDir.Length).TrimStart('\', '/') } |
+            Where-Object { ($runtime -ne 'net8.0' -and $runtime -ne 'net48') -or $_ -ine 'RookBim.dll' })
+        if ($leakedRookBim.Count -gt 0) {
+            throw "RookBIM $Label verification failed: misplaced RookBim.dll in $runtime`: $($leakedRookBim -join ', ')"
+        }
     }
 
-    if ($SkipBimCheck) {
+    if ($Rhino9SingleRuntime) {
         foreach ($forbiddenDir in @('net7.0', 'net48')) {
             if (Test-Path -LiteralPath (Join-Path $CompanionRootDir $forbiddenDir) -PathType Container) {
                 throw "RookCAD $Label verification failed: forbidden runtime directory '$forbiddenDir' in Rhino 9 payload."
             }
         }
+        $expectedRookCadFull = [System.IO.Path]::GetFullPath((Join-Path $CompanionRootDir 'net8.0\RookCad.dll'))
+        $expectedRookBimFull = [System.IO.Path]::GetFullPath((Join-Path $CompanionRootDir 'net8.0\RookBim.dll'))
         $leakedRootDlls = @(Get-ChildItem -LiteralPath $CompanionRootDir -Recurse -File -Force -Filter '*.dll' |
             Where-Object {
                 ($forbiddenHostDlls -contains $_.Name.ToLowerInvariant()) -or
-                ($_.Name -ieq 'RookBim.dll') -or
-                ($_.Name -ieq 'RookCad.dll' -and [System.IO.Path]::GetFullPath($_.FullName) -ine [System.IO.Path]::GetFullPath((Join-Path $CompanionRootDir 'net8.0\RookCad.dll')))
+                ($_.Name -ieq 'RookBim.dll' -and [System.IO.Path]::GetFullPath($_.FullName) -ine $expectedRookBimFull) -or
+                ($_.Name -ieq 'RookCad.dll' -and [System.IO.Path]::GetFullPath($_.FullName) -ine $expectedRookCadFull)
             })
         if ($leakedRootDlls.Count -gt 0) {
             throw "RookCAD $Label verification failed: disallowed/misplaced DLL in Rhino 9 tree: $($leakedRootDlls[0].FullName)"
@@ -750,12 +815,12 @@ function Assert-RookCadCleanNet8Payload {
         throw "RookCAD staging verification failed: missing $rookCadPath"
     }
 
-    $forbiddenHostDlls = Get-ForbiddenAutoCadHostDllNames
+    $forbiddenHostDlls = @((Get-ForbiddenAutoCadHostDllNames) + (Get-ForbiddenRevitHostDllNames) | Select-Object -Unique)
     $present = @(Get-ChildItem -LiteralPath $Net8OutputDir -Recurse -File -Filter '*.dll' |
         Where-Object { $forbiddenHostDlls -contains $_.Name.ToLowerInvariant() } |
         Select-Object -ExpandProperty Name)
     if ($present.Count -gt 0) {
-        throw "RookCAD staging verification failed: Autodesk host DLLs leaked into net8.0 output: $($present -join ', ')"
+        throw "RookCAD staging verification failed: host DLLs leaked into net8.0 output: $($present -join ', ')"
     }
 }
 
@@ -795,9 +860,20 @@ function Invoke-ManagedBuild {
     }
     Assert-RookCadCleanNet8Payload -Net8OutputDir (Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0")
 
-    if ($targets8) {
-        $rookBimRevitInstallDir = Assert-RookBimBuildPrerequisites
-        & dotnet build (Join-Path $RepoRoot 'src\RookBim\RookBim.csproj') -c $Configuration "/p:RevitInstallDir=$rookBimRevitInstallDir" -p:RhinoPluginDir=__skip__
+    if ($targets8 -or $targets9) {
+        $rookBimPrereqs = Assert-RookBimBuildPrerequisites -RequireNet48:$targets8
+        [string[]]$bimOptions = @()
+        if ($targets8) {
+            $rookBimRevitInstallDir = $rookBimPrereqs.Net48RevitInstallDir
+            $bimOptions += "/p:RevitInstallDir=$rookBimRevitInstallDir"
+        } else {
+            $bimOptions += @('-f', 'net8.0-windows', "-p:RhinoSystemDir=$($r9Host.SystemDir)")
+        }
+        if (-not [string]::IsNullOrWhiteSpace($rookBimPrereqs.Net8RevitInstallDir)) {
+            $bimOptions += "/p:RevitNet8InstallDir=$($rookBimPrereqs.Net8RevitInstallDir)"
+        }
+        $bimOptions += '-p:RhinoPluginDir=__skip__'
+        & dotnet build (Join-Path $RepoRoot 'src\RookBim\RookBim.csproj') -c $Configuration @bimOptions
         if ($LASTEXITCODE -ne 0) {
             throw "RookBIM build failed."
         }
@@ -1092,7 +1168,6 @@ function Copy-CompanionNet8RuntimeToDir {
     Copy-OptionalFile (Join-Path $SourceNet8Dir 'Rook.pdb') (Join-Path $TargetNet8Dir 'Rook.pdb')
 
     foreach ($dll in @(Get-ChildItem -LiteralPath $SourceNet8Dir -Filter '*.dll' -File -Force)) {
-        if ($dll.Name -ieq 'RookBim.dll') { continue }
         Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $TargetNet8Dir $dll.Name) -Force
     }
     Sync-Directory (Join-Path $SourceNet8Dir 'runtimes') (Join-Path $TargetNet8Dir 'runtimes')
@@ -1722,7 +1797,7 @@ function Assert-OneSidedBridgeCompatibility {
             $builtNet8Dir = Split-Path -Parent $builtRhp
             $activeNet8Dir = Split-Path -Parent $activeCompanion
             $depsToMatch = New-Object System.Collections.Generic.List[object]
-            foreach ($dll in @(Get-ChildItem -LiteralPath $builtNet8Dir -File -Force -Filter '*.dll' | Where-Object { $_.Name -ine 'RookBim.dll' })) {
+            foreach ($dll in @(Get-ChildItem -LiteralPath $builtNet8Dir -File -Force -Filter '*.dll')) {
                 $depsToMatch.Add([pscustomobject]@{ Src = $dll.FullName; Dst = (Join-Path $activeNet8Dir $dll.Name); Label = $dll.Name })
             }
             foreach ($cfgName in @('Rook.deps.json', 'Rook.runtimeconfig.json')) {
@@ -2695,7 +2770,7 @@ description: Rook + Grasshopper 2 AI Bridge for Rhino 9
 
         $stageNet8 = Join-Path $stageDir 'net8.0'
         Copy-CompanionNet8RuntimeToDir -SourceNet8Dir $sourceNet8Dir -TargetNet8Dir $stageNet8 -ContainmentRoot $stageDir -Gh2SourceDir $gh2SourceDir
-        Assert-RookCadCleanPayloadTree -CompanionRootDir $stageDir -Label 'Rhino 9 staged candidate' -ExpectedRuntimes @('net8.0') -RequireAllRuntimes -SkipBimCheck
+        Assert-RookCadCleanPayloadTree -CompanionRootDir $stageDir -Label 'Rhino 9 staged candidate' -ExpectedRuntimes @('net8.0') -RequireAllRuntimes -Rhino9SingleRuntime
 
         $chatJson = New-ChatServiceManifestJson -Contract $Contract
         Write-ChatServiceManifestsForPluginDir -TargetPluginDir $stageDir -JsonContent $chatJson -Runtimes @('net8.0') -Contract $Contract

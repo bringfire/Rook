@@ -19,9 +19,26 @@ namespace Rook.Bim
                 diagnostics,
                 ResolveCandidateModulePaths,
                 File.Exists,
+#if NET8_0_OR_GREATER
+                path => LoadModuleAssembly(path),
+#else
                 Assembly.LoadFrom,
+#endif
                 ActivateAssembly);
         }
+
+#if NET8_0_OR_GREATER
+        internal static Assembly LoadModuleAssembly(
+            string modulePath,
+            System.Runtime.Loader.AssemblyLoadContext? ownerContext = null)
+        {
+            var fullModulePath = Path.GetFullPath(modulePath);
+            var resolvedContext = ownerContext
+                ?? System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(typeof(RookBimModuleLoader).Assembly)
+                ?? System.Runtime.Loader.AssemblyLoadContext.Default;
+            return resolvedContext.LoadFromAssemblyPath(fullModulePath);
+        }
+#endif
 
         internal static bool TryActivateCore(
             BimDiagnosticContext diagnostics,

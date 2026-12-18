@@ -122,7 +122,7 @@ Name: "custom"; Description: "Custom installation"; Flags: iscustom
 [Components]
 Name: "plugins"; Description: "Rhino Plugins (RookNative + Companion)"; Types: full pluginsonly custom
 Name: "plugins\rhino8"; Description: "Rhino 8 Plugins (RookNative + net8.0/net7.0/net48 Companion + RookCAD + RookBIM)"; Types: full pluginsonly custom
-Name: "plugins\rhino9"; Description: "Rhino 9 Plugins & Grasshopper 2 (packages\9.0 + net8.0 Companion + RookCAD + Rook.Gh2)"; Types: full pluginsonly custom
+Name: "plugins\rhino9"; Description: "Rhino 9 Plugins & Grasshopper 2 (packages\9.0 + net8.0 Companion + RookCAD + RookBIM + Rook.Gh2)"; Types: full pluginsonly custom
 Name: "ghmedia"; Description: "Grasshopper Generative Media Nodes (Rook.GhMedia.gha)"; Types: full pluginsonly custom
 Name: "mcp"; Description: "Python MCP Server (bundled private runtime)"; Types: full custom
 Name: "chirp"; Description: "Chirp — LLM-powered Grasshopper components (bundled private runtime)"; Types: full custom
@@ -186,7 +186,7 @@ Source: "{#OcctRuntimeRoot}\TKShHealing.dll"; DestDir: "{userappdata}\McNeel\Rhi
 Source: "{#CompanionNet8Dir}\Rook.rhp"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0"; Components: plugins\rhino8; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet8Dir}\Rook.deps.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0"; Components: plugins\rhino8; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet8Dir}\Rook.runtimeconfig.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0"; Components: plugins\rhino8; Flags: ignoreversion uninsneveruninstall
-Source: "{#CompanionNet8Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0"; Components: plugins\rhino8; Flags: ignoreversion uninsneveruninstall
+Source: "{#CompanionNet8Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0"; Components: plugins\rhino8; Excludes: "RevitAPI.dll,RevitAPIUI.dll,RevitAPIIFC.dll,RevitAPISteel.dll,RevitAPIMacros.dll,RevitAddInUtility.dll,RhinoInside.Revit.dll,RhinoInside.Revit.AddIn.dll,RhinoInside.Revit.External.dll,RhinoInside.Revit.Native.dll,UIFramework.dll,adwindows.dll"; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet8Dir}\runtimes\*"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0\runtimes"; Components: plugins\rhino8; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 Source: "{#CompanionNet8Dir}\vision-models\fal\*.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net8.0\vision-models\fal"; Components: plugins\rhino8; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 
@@ -198,7 +198,7 @@ Source: "{#CompanionNet7Dir}\runtimes\*"; DestDir: "{userappdata}\McNeel\Rhinoce
 Source: "{#CompanionNet7Dir}\vision-models\fal\*.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net7.0\vision-models\fal"; Components: plugins\rhino8; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 
 Source: "{#CompanionNet48Dir}\Rook.rhp"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net48"; Components: plugins\rhino8; Flags: ignoreversion uninsneveruninstall
-Source: "{#CompanionNet48Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net48"; Components: plugins\rhino8; Flags: ignoreversion uninsneveruninstall
+Source: "{#CompanionNet48Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net48"; Components: plugins\rhino8; Excludes: "RevitAPI.dll,RevitAPIUI.dll,RevitAPIIFC.dll,RevitAPISteel.dll,RevitAPIMacros.dll,RevitAddInUtility.dll,RhinoInside.Revit.dll,RhinoInside.Revit.AddIn.dll,RhinoInside.Revit.External.dll,RhinoInside.Revit.Native.dll,UIFramework.dll,adwindows.dll"; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet48Dir}\runtimes\*"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net48\runtimes"; Components: plugins\rhino8; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 Source: "{#CompanionNet48Dir}\vision-models\fal\*.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\net48\vision-models\fal"; Components: plugins\rhino8; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 
@@ -246,7 +246,7 @@ Source: "{#OcctRuntimeRoot}\TKShHealing.dll"; DestDir: "{userappdata}\McNeel\Rhi
 Source: "{#CompanionNet8Dir}\Rook.rhp"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0"; Components: plugins\rhino9; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet8Dir}\Rook.deps.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0"; Components: plugins\rhino9; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet8Dir}\Rook.runtimeconfig.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0"; Components: plugins\rhino9; Flags: ignoreversion uninsneveruninstall
-Source: "{#CompanionNet8Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0"; Components: plugins\rhino9; Excludes: "RookBim.dll,accoremgd.dll,acdbmgd.dll,acdbmgdbrep.dll,acmgd.dll,accui.dll,acdx.dll,acmr.dll,acseamless.dll,actcmgd.dll,acwindows.dll,aduimgd.dll,aduipalettes.dll,adwindows.dll"; Flags: ignoreversion uninsneveruninstall
+Source: "{#CompanionNet8Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0"; Components: plugins\rhino9; Excludes: "RevitAPI.dll,RevitAPIUI.dll,RevitAPIIFC.dll,RevitAPISteel.dll,RevitAPIMacros.dll,RevitAddInUtility.dll,RhinoInside.Revit.dll,RhinoInside.Revit.AddIn.dll,RhinoInside.Revit.External.dll,RhinoInside.Revit.Native.dll,UIFramework.dll,accoremgd.dll,acdbmgd.dll,acdbmgdbrep.dll,acmgd.dll,accui.dll,acdx.dll,acmr.dll,acseamless.dll,actcmgd.dll,acwindows.dll,aduimgd.dll,aduipalettes.dll,adwindows.dll"; Flags: ignoreversion uninsneveruninstall
 Source: "{#CompanionNet8Dir}\runtimes\*"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0\runtimes"; Components: plugins\rhino9; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 Source: "{#CompanionNet8Dir}\vision-models\fal\*.json"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0\vision-models\fal"; Components: plugins\rhino9; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 

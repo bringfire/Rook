@@ -390,8 +390,8 @@ foreach ($proj in @(
 ```
 
 **Key gotcha:** Rhino 8 reference assemblies remain a build-machine prerequisite for compiling `Rook.csproj` (`net8.0;net7.0;net48`) and `RookBim.csproj`, while customer installs support Rhino 9-only (`plugins\rhino9`) as well as Rhino 8-only and side-by-side dual-host setups.
-The release installer must package all companion runtime outputs: Rhino 8 (`net8.0`, `net7.0`, `net48` + `RookCad.dll` + `RookBim.dll`), Rhino 9 (`net8.0` + `RookCad.dll` + `Rook.Gh2.*` + `gh2-contracts\*`, zero `RookBim.dll` or Autodesk DLLs), and `Rook.GhMedia.{gha,deps.json}`.
-Both `RookCad.csproj` (for Rhino.Inside.AutoCAD 2025+ on `net8.0`) and `RookBim.csproj` (for Rhino.Inside.Revit on `net48`) must be built after `Rook.csproj`: `RookCad` copies `RookCad.dll` into `net8.0`, and `RookBim` copies `RookBim.dll` into `net48`. Note also that passing an empty `-p:RhinoPluginDir=` resets to `%APPDATA%` in `Rook.csproj`; use `-p:RhinoPluginDir=__skip__` when building without auto-deploy.
+The release installer must package all companion runtime outputs: Rhino 8 (`net8.0`, `net7.0`, `net48` + `RookCad.dll` + `RookBim.dll`), Rhino 9 (`net8.0` + `RookCad.dll` + `RookBim.dll` + `Rook.Gh2.*` + `gh2-contracts\*`, zero Revit/AutoCAD host DLLs), and `Rook.GhMedia.{gha,deps.json}`.
+Both `RookCad.csproj` (for Rhino.Inside.AutoCAD 2025+ on `net8.0`) and `RookBim.csproj` (`net48` for Revit 2024 and `net8.0-windows` for Revit 2025/2026+) must be built after `Rook.csproj`: `RookCad` copies `RookCad.dll` into `net8.0`, and `RookBim` copies `RookBim.dll` into `net48` and `net8.0`. Note also that passing an empty `-p:RhinoPluginDir=` resets to `%APPDATA%` in `Rook.csproj`; use `-p:RhinoPluginDir=__skip__` when building without auto-deploy.
 The Inno direct-registry sibling layout is a release hypothesis, not proof; only the live Inno-install smoke can prove Rhino redirected from the registered child to the physical runtime sibling.
 
 Verify required outputs, assembly/file versions (`$Version.0`), `.deps.json` targets, and RookCAD boundary guards (checking both Rhino 8 and Rhino 9 `net8.0` purity):
@@ -402,6 +402,7 @@ $expectedVer = "$Version.0"
   'src\Rook\bin\Release\net8.0\Rook.deps.json',
   'src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json',
   'src\Rook\bin\Release\net8.0\RookCad.dll',
+  'src\Rook\bin\Release\net8.0\RookBim.dll',
   'src\Rook\bin\Release\net8.0\runtimes',
   'src\Rook\bin\Release\net7.0\Rook.rhp',
   'src\Rook\bin\Release\net7.0\Rook.deps.json',

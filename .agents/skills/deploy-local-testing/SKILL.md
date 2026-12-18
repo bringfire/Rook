@@ -15,10 +15,7 @@ From the Rook repo root:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy-local-testing.ps1
 ```
 
-Full deploy builds the optional RookBIM module so the installed net48
-Rhino.Inside/Revit payload receives the current `RookBim.dll`. That build
-requires Revit API assemblies. If Revit is not installed under the default
-`%ProgramFiles%\Autodesk\Revit 2024`, pass `-RevitInstallDir`.
+Full deploy builds the multi-targeted RookBIM module (`net48;net8.0-windows`) so installed Rhino.Inside/Revit payloads receive `net48\RookBim.dll` (Revit 2024) and `net8.0\RookBim.dll` (Revit 2025/2026+ for Rhino 8 and Rhino 9). The `net48` build requires Revit API assemblies under `%ProgramFiles%\Autodesk\Revit 2024` (or pass `-RevitInstallDir`), while `net8.0-windows` compiles against pinned Revit `2025.4.60` compile-time NuGet packages by default (or pass `-RevitNet8InstallDir`).
 
 Useful variants:
 

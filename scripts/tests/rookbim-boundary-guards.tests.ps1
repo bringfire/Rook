@@ -44,4 +44,11 @@ if ($badRoutes) {
     Fail "BIM public routes must use /bim/* only:`n$($formatted -join "`n")"
 }
 
+$net7BimMatches = Get-ChildItem -Path "src/Rook/bin" -Recurse -Filter "RookBim.dll" -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\net7\.0\\' }
+if ($net7BimMatches) {
+    $paths = ($net7BimMatches | Select-Object -ExpandProperty FullName) -join "`n"
+    Fail "RookBim.dll must never be copied into net7.0:`n$paths"
+}
+
 Write-Host "rookbim boundary guards passed"

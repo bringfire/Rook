@@ -738,6 +738,16 @@ function Test-DeployScriptConfiguresAndVerifiesAntigravityAndSharedClient {
     Assert-Contains -Text $content -Expected "ROOK_MCP_TARGET_MODE must be 'shared_client'" -Message 'Local deploy verification must assert shared_client on Claude Desktop and Antigravity.'
 }
 
+function Test-DeployScriptSupportsRookBimNet8AndRevitHostGuards {
+    $content = Get-Content -Path $DeployScript -Raw
+    Assert-Contains -Text $content -Expected '[string]$RevitNet8InstallDir = ''''' -Message 'Local deploy must expose optional -RevitNet8InstallDir parameter.'
+    Assert-Contains -Text $content -Expected '-or $RevitNet8InstallDir))' -Message 'Local deploy -ManagedOnly must reject -RevitNet8InstallDir.'
+    Assert-Contains -Text $content -Expected 'function Get-ForbiddenRevitHostDllNames' -Message 'Local deploy must enforce Revit host DLL non-leakage.'
+    Assert-Contains -Text $content -Expected '[switch]$Rhino9SingleRuntime' -Message 'Local deploy must separate Rhino 9 single-runtime check from RookBIM net8.0 inclusion.'
+    Assert-Contains -Text $content -Expected 'if ($targets8 -or $targets9)' -Message 'Local deploy must build RookBIM for Rhino 8 and Rhino 9 targets.'
+}
+
 Test-DeployScriptConfiguresAndVerifiesAntigravityAndSharedClient
+Test-DeployScriptSupportsRookBimNet8AndRevitHostGuards
 
 Write-Host 'Local testing deploy guard tests passed.'
