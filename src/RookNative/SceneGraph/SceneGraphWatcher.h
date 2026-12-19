@@ -27,16 +27,25 @@ public:
     void OnModifyObjectAttributes(CRhinoDoc& doc, CRhinoObject& object, const CRhinoObjectAttributes& oldAtts) override;
 
     // CRhinoEventWatcher overrides — document lifecycle
+    void OnNewDocument(CRhinoDoc& doc) override;
     void OnBeginOpenDocument(CRhinoDoc& doc, const wchar_t* filename,
                              BOOL bMerge, BOOL bReference) override;
     void OnEndOpenDocument(CRhinoDoc& doc, const wchar_t* filename,
                            BOOL bMerge, BOOL bReference) override;
     void OnCloseDocument(CRhinoDoc& doc) override;
+    void OnEndCommand(const CRhinoCommand& command,
+                      const CRhinoCommandContext& context,
+                      CRhinoCommand::result rc) override;
     void InstanceDefinitionTableEvent(
         CRhinoEventWatcher::idef_event event,
         const CRhinoInstanceDefinitionTable& idef_table,
         int idef_index,
         const ON_InstanceDefinition* old_settings) override;
+
+    // Main-thread-only recovery helper invoked by CSceneGraph::Reconcile()
+    // when no Rhino command is active, ensuring a cancelled/abnormal open
+    // cannot permanently suppress watcher events for a document.
+    void ClearStaleOpenDepth(unsigned int docSerialNumber);
 
     // Returns true if this object type should be tracked by the scene graph.
     // Filters out annotations, hatches, text dots, grips, etc.
