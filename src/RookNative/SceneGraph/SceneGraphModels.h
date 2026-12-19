@@ -32,6 +32,7 @@ struct ObbMetrics {
     double normalPitchDeg = 0.0;  // [0, 90] angle between normalAxis and WorldZ
     double yawDeg = 0.0;          // [0, 180) plan azimuth of primaryAxis
     double volume = 0.0;          // dMin * dMid * dMax in model units^3
+    bool idefTruncated = false;   // true if instance-def traversal hit kMaxIdefObjects or kMaxIdefDepth
 };
 
 struct TopologyMetrics {
@@ -42,6 +43,7 @@ struct TopologyMetrics {
     bool isSubD = false;
     bool isLocked = false;
     bool sampled = false;
+    bool idefTruncated = false;   // true if instance-def traversal hit kMaxIdefObjects or kMaxIdefDepth
     int faceCount = 0;
     bool facePlanarityKnown = false;
     int planarFaceCount = 0;

@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <unordered_map>
+
 #include "SceneGraph/SceneGraphModels.h"
 
 namespace Rook { class CSceneGraph; }
@@ -25,6 +27,8 @@ public:
     void OnModifyObjectAttributes(CRhinoDoc& doc, CRhinoObject& object, const CRhinoObjectAttributes& oldAtts) override;
 
     // CRhinoEventWatcher overrides — document lifecycle
+    void OnBeginOpenDocument(CRhinoDoc& doc, const wchar_t* filename,
+                             BOOL bMerge, BOOL bReference) override;
     void OnEndOpenDocument(CRhinoDoc& doc, const wchar_t* filename,
                            BOOL bMerge, BOOL bReference) override;
     void OnCloseDocument(CRhinoDoc& doc) override;
@@ -39,6 +43,10 @@ public:
     // Public so CaptureReconcileData can share the same allow-list.
     static bool IsTrackableType(ON::object_type type);
 
+    // Returns true if this live CRhinoObject should be represented as a SceneGraph node.
+    // Excludes instance-definition internal geometry, deleted/reference objects, and hidden/phantom objects.
+    static bool IsTrackableObject(const CRhinoObject& obj);
+
 private:
 
     // Capture lightweight data from a CRhinoObject into an ObjectEvent.
@@ -46,4 +54,5 @@ private:
                                            Rook::ObjectEvent::Type eventType);
 
     Rook::CSceneGraph& m_owner;
+    std::unordered_map<unsigned int, int> m_openDepthByDoc; // Main-thread-only per-doc nesting guard
 };

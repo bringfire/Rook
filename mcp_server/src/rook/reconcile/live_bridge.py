@@ -835,16 +835,19 @@ async def fetch_exact_adjacency_async(
     unit_scale: float = 1.0,
     max_candidates: int = 64,
     include_coarse: bool = True,
+    budget_ms: int | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort Tier-2 OCCT/Brep exact adjacency check via POST /scene/graph/adjacency/exact."""
     oid = normalize_uuid_str(object_id) or str(object_id or "").strip().lower()
     if not oid:
         return None
-    payload = {
+    payload: dict[str, Any] = {
         "objectId": oid,
         "maxCandidates": max(1, min(int(max_candidates), 128)),
         "includeCoarse": bool(include_coarse),
     }
+    if budget_ms is not None:
+        payload["budgetMs"] = max(10, min(int(budget_ms), 30000))
     try:
         resp = await call_rhino("/scene/graph/adjacency/exact", method="POST", data=payload)
         if not isinstance(resp, Mapping) or resp.get("success") is not True:

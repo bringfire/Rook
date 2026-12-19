@@ -949,9 +949,25 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
     }
 
     std::string path = body["path"].get<std::string>();
+    if (path.find('"') != std::string::npos)
+    {
+        CRookServer::SendError(res, "Import path cannot contain double quotes");
+        return;
+    }
     std::string targetLayer;
     if (body.contains("targetLayer") && body["targetLayer"].is_string())
         targetLayer = body["targetLayer"].get<std::string>();
+
+    bool preserveTolerance = false;
+    if (body.contains("preserveTolerance"))
+    {
+        if (!body["preserveTolerance"].is_boolean())
+        {
+            CRookServer::SendError(res, "Invalid 'preserveTolerance' field (expected boolean)");
+            return;
+        }
+        preserveTolerance = body["preserveTolerance"].get<bool>();
+    }
 
     std::string pathErr = Rook::ValidateFilePath(path);
     if (!pathErr.empty())
@@ -970,31 +986,118 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
     std::string format = ext.empty() ? "unknown" : ext.substr(1); // remove dot
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [strictReq, liveGenId, path, targetLayer, format]() -> WriteResult
+        [strictReq, liveGenId, path, targetLayer, ext, format, preserveTolerance]() -> WriteResult
     {
         CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId, true);
         UndoScope undo(pDoc, L"Import");
 
+        const ON_wString wPath = Utf8ToWide(NormalizeWindowsPathSeparators(path));
+
+        // Pre-validate import format dynamically against Rhino's registered file-read plug-ins
+        // so unsupported formats fail fast without popping a blocking modal dialog.
+        const bool is3dm = (ext == ".3dm");
+        if (!is3dm)
+        {
+            ON_UUID fileTypeId = ON_nil_uuid;
+            unsigned int fileTypeIndex = 0;
+            if (!CRhinoFileReadOptions::GetFileTypeIdAndIndexFromFileName(
+                    static_cast<const wchar_t*>(wPath), fileTypeId, fileTypeIndex))
+            {
+                WriteResult wr;
+                wr.success = false;
+                wr.error = "No Rhino import plug-in supports format '" + format +
+                    "'. Export as DWG (ACIS Solids), STEP (.step/.stp), or .3dm instead.";
+                wr.data = {
+                    {"errorCode", "unsupported_import_format"},
+                    {"errorMessage", wr.error},
+                    {"format", format},
+                };
+                return wr;
+            }
+        }
+
+        const double tolBefore = pDoc->AbsoluteTolerance();
         ObjectDiffTracker tracker(pDoc);
 
-        // Use RunScript for all formats — simplest and most reliable approach.
-        // RunScript is synchronous on the main thread, so no sleep needed.
-        ON_wString script = L"_-Import \"";
-        script += Utf8ToWide(NormalizeWindowsPathSeparators(path));
-        script += L"\" _Enter";
-
-        RhinoApp().RunScript(pDoc->RuntimeSerialNumber(),
-            static_cast<const wchar_t*>(script), 0);
+        // Headless import: use native RhinoReadFile for .3dm (avoids trailing _Enter
+        // repeating Import). For validated plug-in formats (e.g. .dwg, .dxf, .step, .obj),
+        // route through scripted "_-Import" with a single _Enter because McNeel's DWG plug-in
+        // (import_ACAD.rhp) ignores ModeFlag::BatchMode and blocks in GetStringProxy when
+        // OptionsDictionary() is empty.
+        bool readOk = false;
+        pDoc->ClearReadFileResult();
+        if (is3dm)
+        {
+            CRhinoFileReadOptions fro = CRhinoFileReadOptions::ImportModelDefaults;
+            fro.SetMode(CRhinoFileReadOptions::ModeFlag::ImportMode, true);
+            fro.SetMode(CRhinoFileReadOptions::ModeFlag::BatchMode, true);
+            fro.SetMode(CRhinoFileReadOptions::ModeFlag::UseScaleGeometry, true);
+            fro.SetMode(CRhinoFileReadOptions::ModeFlag::ScaleGeometry, true);
+            fro.SetDestinationDocument(pDoc);
+            readOk = RhinoReadFile(static_cast<const wchar_t*>(wPath), *pDoc, fro);
+        }
+        else
+        {
+            ON_wString script = L"_-Import \"";
+            script += wPath;
+            script += L"\" _Enter";
+            readOk = RhinoApp().RunScript(pDoc->RuntimeSerialNumber(),
+                static_cast<const wchar_t*>(script), 0);
+        }
+        const int readResultCode = static_cast<int>(pDoc->ReadFileResult());
+        const double tolAfter = pDoc->AbsoluteTolerance();
 
         std::vector<ON_UUID> newIds = tracker.GetNewObjects();
 
-        // Detect silent import failure
-        if (newIds.empty())
+        auto restoreTol = [&](double targetTol) {
+            ON_3dmUnitsAndTolerances ut = pDoc->Properties().ModelUnitsAndTolerances();
+            ut.m_absolute_tolerance = targetTol;
+            pDoc->Properties().SetModelUnitsAndTolerances(ut, false);
+        };
+
+        // Detect failed or empty import and restore document tolerance if the reader mutated it.
+        if (!readOk || newIds.empty())
         {
+            if (tolBefore > 0.0 && std::fabs(tolAfter - tolBefore) > 0.0)
+                restoreTol(tolBefore);
+
             WriteResult wr;
             wr.success = false;
-            wr.error = "Import produced no objects. File may not exist, be unreadable, or contain no geometry: " + path;
+            wr.error = "Import failed or produced no objects (readFileResult=" +
+                std::to_string(readResultCode) + "). For Revit models, prefer DWG (ACIS Solids), STEP, or .3dm: " + path;
+            wr.data = {
+                {"errorCode", "import_failed"},
+                {"errorMessage", wr.error},
+                {"format", format},
+                {"readFileResult", readResultCode},
+            };
             return wr;
+        }
+
+        // Tolerance-drift guardrail: warn when >10% drift or non-positive/non-finite; restore only if opted in.
+        const bool tolDrifted = (tolBefore > 0.0 &&
+            (!std::isfinite(tolAfter) || tolAfter <= 0.0 ||
+             (std::fabs(tolAfter - tolBefore) / tolBefore) > 0.10));
+        bool tolRestored = false;
+        nlohmann::json warnings = nlohmann::json::array();
+        if (tolDrifted)
+        {
+            if (preserveTolerance)
+            {
+                restoreTol(tolBefore);
+                tolRestored = true;
+                warnings.push_back(
+                    "Import changed absolute tolerance from " + std::to_string(tolBefore) +
+                    " to " + std::to_string(tolAfter) + "; restored to " +
+                    std::to_string(tolBefore) + " (preserveTolerance=true).");
+            }
+            else
+            {
+                warnings.push_back(
+                    "Import drifted document absolute tolerance from " + std::to_string(tolBefore) +
+                    " to " + std::to_string(tolAfter) +
+                    " (>10%); pass preserveTolerance=true to keep the original tolerance.");
+            }
         }
 
         // Move to target layer if specified
@@ -1034,11 +1137,18 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
             }
         }
 
+        pDoc->Redraw();
+
         WriteResult wr;
         wr.success = true;
         wr.data["path"] = path;
         wr.data["format"] = format;
         wr.data["importedCount"] = static_cast<int>(newIds.size());
+        wr.data["toleranceBefore"] = tolBefore;
+        wr.data["toleranceAfter"] = tolAfter;
+        wr.data["toleranceDrifted"] = tolDrifted;
+        wr.data["toleranceRestored"] = tolRestored;
+        wr.data["warnings"] = std::move(warnings);
 
         nlohmann::json importedIds = nlohmann::json::array();
         for (const auto& uuid : newIds)
@@ -1053,6 +1163,8 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
         auto result = future.get();
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
+        else if (result.data.is_object() && result.data.contains("errorCode"))
+            CRookServer::SendErrorData(res, result.data);
         else
             CRookServer::SendError(res, result.error);
     }

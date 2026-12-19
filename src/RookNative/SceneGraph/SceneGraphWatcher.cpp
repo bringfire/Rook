@@ -43,6 +43,19 @@ bool CSceneGraphWatcher::IsTrackableType(ON::object_type type)
     }
 }
 
+bool CSceneGraphWatcher::IsTrackableObject(const CRhinoObject& obj)
+{
+    if (!IsTrackableType(obj.ObjectType()))
+        return false;
+    if (obj.IsInstanceDefinitionGeometry())
+        return false;
+    if (obj.IsDeleted() || obj.IsReference())
+        return false;
+    if (!obj.IsNormal() && !obj.IsLocked())
+        return false;
+    return true;
+}
+
 // ================================================================
 // Event Capture
 // ================================================================
@@ -86,14 +99,16 @@ Rook::ObjectEvent CSceneGraphWatcher::CaptureEvent(
 
 void CSceneGraphWatcher::OnAddObject(CRhinoDoc& doc, CRhinoObject& object)
 {
-    if (!IsTrackableType(object.ObjectType())) return;
+    if (m_openDepthByDoc.count(doc.RuntimeSerialNumber()) > 0) return;
+    if (!IsTrackableObject(object)) return;
     auto ev = CaptureEvent(doc, object, Rook::ObjectEvent::Type::Created);
     m_owner.EnqueueEvent(std::move(ev));
 }
 
 void CSceneGraphWatcher::OnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
 {
-    if (!IsTrackableType(object.ObjectType())) return;
+    if (m_openDepthByDoc.count(doc.RuntimeSerialNumber()) > 0) return;
+    if (!IsTrackableType(object.ObjectType()) || object.IsInstanceDefinitionGeometry()) return;
 
     // For deletes, we only need the UUID. No geometry access needed.
     Rook::ObjectEvent ev;
@@ -104,7 +119,8 @@ void CSceneGraphWatcher::OnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
 
 void CSceneGraphWatcher::OnUnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
 {
-    if (!IsTrackableType(object.ObjectType())) return;
+    if (m_openDepthByDoc.count(doc.RuntimeSerialNumber()) > 0) return;
+    if (!IsTrackableObject(object)) return;
     auto ev = CaptureEvent(doc, object, Rook::ObjectEvent::Type::Created);
     m_owner.EnqueueEvent(std::move(ev));
 }
@@ -112,7 +128,8 @@ void CSceneGraphWatcher::OnUnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
 void CSceneGraphWatcher::OnReplaceObject(
     CRhinoDoc& doc, CRhinoObject& /*oldObject*/, CRhinoObject& newObject)
 {
-    if (!IsTrackableType(newObject.ObjectType())) return;
+    if (m_openDepthByDoc.count(doc.RuntimeSerialNumber()) > 0) return;
+    if (!IsTrackableObject(newObject)) return;
     auto ev = CaptureEvent(doc, newObject, Rook::ObjectEvent::Type::Modified);
     m_owner.EnqueueEvent(std::move(ev));
 }
@@ -120,7 +137,17 @@ void CSceneGraphWatcher::OnReplaceObject(
 void CSceneGraphWatcher::OnModifyObjectAttributes(
     CRhinoDoc& doc, CRhinoObject& object, const CRhinoObjectAttributes& /*oldAtts*/)
 {
-    if (!IsTrackableType(object.ObjectType())) return;
+    if (m_openDepthByDoc.count(doc.RuntimeSerialNumber()) > 0) return;
+    if (!IsTrackableType(object.ObjectType()) || object.IsInstanceDefinitionGeometry()) return;
+    if (!IsTrackableObject(object))
+    {
+        // Hidden/phantom/deleted/reference transition removes any previously tracked node.
+        Rook::ObjectEvent ev;
+        ev.type = Rook::ObjectEvent::Type::Deleted;
+        ev.id = Rook::UuidToString(object.Attributes().m_uuid);
+        m_owner.EnqueueEvent(std::move(ev));
+        return;
+    }
     // Attribute changes (name, layer, color, etc.) — re-capture full data
     auto ev = CaptureEvent(doc, object, Rook::ObjectEvent::Type::Modified);
     m_owner.EnqueueEvent(std::move(ev));
@@ -130,16 +157,35 @@ void CSceneGraphWatcher::OnModifyObjectAttributes(
 // Document Lifecycle
 // ================================================================
 
+void CSceneGraphWatcher::OnBeginOpenDocument(
+    CRhinoDoc& doc, const wchar_t* /*filename*/, BOOL /*bMerge*/, BOOL /*bReference*/)
+{
+    ++m_openDepthByDoc[doc.RuntimeSerialNumber()];
+}
+
 void CSceneGraphWatcher::OnEndOpenDocument(
     CRhinoDoc& doc, const wchar_t* /*filename*/, BOOL /*bMerge*/, BOOL /*bReference*/)
 {
+    const unsigned int sn = doc.RuntimeSerialNumber();
+    auto it = m_openDepthByDoc.find(sn);
+    if (it != m_openDepthByDoc.end())
+    {
+        if (--(it->second) <= 0)
+        {
+            m_openDepthByDoc.erase(it);
+            m_owner.ReconcileAsync(doc);
+        }
+        return;
+    }
     m_owner.ReconcileAsync(doc);
 }
 
 void CSceneGraphWatcher::OnCloseDocument(CRhinoDoc& doc)
 {
-    Rook::CReconcileOverlayConduit::Instance().ClearForDocument(doc.RuntimeSerialNumber());
-    Rook::InvalidateIdefPcaCache(doc.RuntimeSerialNumber(), -1);
+    const unsigned int sn = doc.RuntimeSerialNumber();
+    m_openDepthByDoc.erase(sn);
+    Rook::CReconcileOverlayConduit::Instance().ClearForDocument(sn);
+    Rook::InvalidateIdefPcaCache(sn, -1);
     m_owner.ClearAsync();
 }
 

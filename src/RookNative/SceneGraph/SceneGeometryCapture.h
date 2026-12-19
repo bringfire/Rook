@@ -26,12 +26,13 @@ static constexpr int kMaxPcaVertices = 512;
 static constexpr int kMaxTopoFaces = 512;
 static constexpr int kMaxTightMeshVerts = 50000;
 static constexpr int kMaxIdefDepth = 8;
-static constexpr int kMaxIdefObjects = 64;
+static constexpr int kMaxIdefObjects = 256;
 static constexpr double kPi = 3.14159265358979323846;
 
 struct CachedIdefPoints {
     uint32_t dataCrc = 0;
     int objectCount = 0;
+    bool truncated = false;
     std::vector<ON_3dPoint> points;
 };
 
@@ -365,13 +366,23 @@ inline void GatherInstanceDefinitionPointsRecursive(
     const ON_Xform& localToRootDef,
     int depth,
     int& objVisited,
+    bool& outTruncated,
     std::vector<ON_3dPoint>& outPts)
 {
-    if (!instDef || depth > kMaxIdefDepth || objVisited >= kMaxIdefObjects || outPts.size() >= static_cast<size_t>(kMaxPcaVertices))
+    if (!instDef)
+        return;
+    if (depth > kMaxIdefDepth || objVisited >= kMaxIdefObjects)
+    {
+        if (instDef->ObjectCount() > 0)
+            outTruncated = true;
+        return;
+    }
+    if (outPts.size() >= static_cast<size_t>(kMaxPcaVertices))
         return;
 
     const int nObjs = instDef->ObjectCount();
-    for (int i = 0; i < nObjs && objVisited < kMaxIdefObjects && outPts.size() < static_cast<size_t>(kMaxPcaVertices); ++i)
+    int i = 0;
+    for (; i < nObjs && objVisited < kMaxIdefObjects && outPts.size() < static_cast<size_t>(kMaxPcaVertices); ++i)
     {
         const CRhinoObject* defObj = instDef->Object(i);
         if (!defObj) continue;
@@ -380,19 +391,24 @@ inline void GatherInstanceDefinitionPointsRecursive(
         {
             const ON_Xform childXform = localToRootDef * childInst->InstanceXform();
             GatherInstanceDefinitionPointsRecursive(
-                childInst->InstanceDefinition(), childXform, depth + 1, objVisited, outPts);
+                childInst->InstanceDefinition(), childXform, depth + 1, objVisited, outTruncated, outPts);
         }
         else
         {
             CollectGeometrySamplePoints(defObj->Geometry(), &localToRootDef, outPts, static_cast<size_t>(kMaxPcaVertices));
         }
     }
+    // Flag strictly object/depth traversal truncation — NOT kMaxPcaVertices point-sampling saturation.
+    if (i < nObjs && objVisited >= kMaxIdefObjects)
+        outTruncated = true;
 }
 
 inline std::vector<ON_3dPoint> GetCachedIdefSamplePoints(
     const CRhinoDoc& doc,
-    const CRhinoInstanceDefinition* instDef)
+    const CRhinoInstanceDefinition* instDef,
+    bool& outTruncated)
 {
+    outTruncated = false;
     if (!instDef) return {};
     const uint64_t key = (static_cast<uint64_t>(doc.RuntimeSerialNumber()) << 32) |
                          static_cast<uint32_t>(instDef->Index());
@@ -404,21 +420,26 @@ inline std::vector<ON_3dPoint> GetCachedIdefSamplePoints(
         std::lock_guard<std::mutex> lk(cache.mutex);
         auto it = cache.entries.find(key);
         if (it != cache.entries.end() && it->second.dataCrc == crc && it->second.objectCount == objCount)
+        {
+            outTruncated = it->second.truncated;
             return it->second.points;
+        }
     }
 
     std::vector<ON_3dPoint> localPts;
     int visited = 0;
+    bool truncated = false;
     GatherInstanceDefinitionPointsRecursive(
-        instDef, ON_Xform::IdentityTransformation, 0, visited, localPts);
+        instDef, ON_Xform::IdentityTransformation, 0, visited, truncated, localPts);
 
     {
         auto& cache = GetIdefPcaCache();
         std::lock_guard<std::mutex> lk(cache.mutex);
         if (cache.entries.size() > 2048)
             cache.entries.clear();
-        cache.entries[key] = CachedIdefPoints{ crc, objCount, localPts };
+        cache.entries[key] = CachedIdefPoints{ crc, objCount, truncated, localPts };
     }
+    outTruncated = truncated;
     return localPts;
 }
 
@@ -484,13 +505,21 @@ inline void GatherInstanceTopologyRecursive(
     int& objVisited,
     bool& anySolid,
     bool& anyOpenSurface,
-    bool& isLocked)
+    bool& isLocked,
+    bool& outTruncated)
 {
-    if (!instDef || depth > kMaxIdefDepth || objVisited >= kMaxIdefObjects)
+    if (!instDef)
         return;
+    if (depth > kMaxIdefDepth || objVisited >= kMaxIdefObjects)
+    {
+        if (instDef->ObjectCount() > 0)
+            outTruncated = true;
+        return;
+    }
 
     const int nObjs = instDef->ObjectCount();
-    for (int i = 0; i < nObjs && objVisited < kMaxIdefObjects; ++i)
+    int i = 0;
+    for (; i < nObjs && objVisited < kMaxIdefObjects; ++i)
     {
         const CRhinoObject* defObj = instDef->Object(i);
         if (!defObj) continue;
@@ -498,7 +527,7 @@ inline void GatherInstanceTopologyRecursive(
         if (const CRhinoInstanceObject* childInst = CRhinoInstanceObject::Cast(defObj))
         {
             GatherInstanceTopologyRecursive(
-                childInst->InstanceDefinition(), depth + 1, objVisited, anySolid, anyOpenSurface, isLocked);
+                childInst->InstanceDefinition(), depth + 1, objVisited, anySolid, anyOpenSurface, isLocked, outTruncated);
             continue;
         }
         const ON_Geometry* g = defObj->Geometry();
@@ -528,6 +557,8 @@ inline void GatherInstanceTopologyRecursive(
             anyOpenSurface = true;
         }
     }
+    if (i < nObjs && objVisited >= kMaxIdefObjects)
+        outTruncated = true;
 }
 
 inline void ExtractTopologyMetrics(
@@ -549,11 +580,13 @@ inline void ExtractTopologyMetrics(
         bool anySolid = false;
         bool anyOpenSurface = false;
         bool dummyLocked = false;
+        bool idefTruncated = false;
         int visited = 0;
-        GatherInstanceTopologyRecursive(instObj->InstanceDefinition(), 0, visited, anySolid, anyOpenSurface, dummyLocked);
+        GatherInstanceTopologyRecursive(instObj->InstanceDefinition(), 0, visited, anySolid, anyOpenSurface, dummyLocked, idefTruncated);
         outTopo.isSolid = anySolid && !anyOpenSurface;
         outTopo.isClosed = outTopo.isSolid;
         outTopo.facePlanarityKnown = false;
+        outTopo.idefTruncated = idefTruncated;
         return;
     }
 
@@ -814,11 +847,12 @@ inline void ExtractObbMetrics(
     ObbMetrics& outObb)
 {
     outObb = ObbMetrics{};
+    bool idefTruncated = false;
     std::vector<ON_3dPoint> pts;
 
     if (const CRhinoInstanceObject* instObj = CRhinoInstanceObject::Cast(&obj))
     {
-        std::vector<ON_3dPoint> localPts = GetCachedIdefSamplePoints(doc, instObj->InstanceDefinition());
+        std::vector<ON_3dPoint> localPts = GetCachedIdefSamplePoints(doc, instObj->InstanceDefinition(), idefTruncated);
         const ON_Xform& xf = instObj->InstanceXform();
         pts.reserve(localPts.size());
         for (const auto& p : localPts)
@@ -834,6 +868,7 @@ inline void ExtractObbMetrics(
         if (pathLen <= 1e-6 || pts.size() < 3)
         {
             FallbackObbFromWorldBBox(worldTightBb, outObb);
+            outObb.idefTruncated = idefTruncated;
             return;
         }
     }
@@ -845,6 +880,7 @@ inline void ExtractObbMetrics(
     if (pts.size() < 3)
     {
         FallbackObbFromWorldBBox(worldTightBb, outObb);
+        outObb.idefTruncated = idefTruncated;
         return;
     }
 
@@ -920,10 +956,12 @@ inline void ExtractObbMetrics(
     if (maxSpan <= 1e-9)
     {
         FallbackObbFromWorldBBox(worldTightBb, outObb);
+        outObb.idefTruncated = idefTruncated;
         return;
     }
 
     FinalizeObbFromFrameAndSpans(axes, spans, outObb);
+    outObb.idefTruncated = idefTruncated;
 }
 
 } // namespace SceneCaptureDetail

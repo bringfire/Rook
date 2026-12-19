@@ -21,7 +21,8 @@ public:
     ExactAdjacencyCore Evaluate(
         const ObjectBrepPayload& source,
         const std::vector<ObjectBrepPayload>& candidates,
-        double toleranceModelUnits) const override;
+        double toleranceModelUnits,
+        int budgetMs = kDefaultBudgetMs) const override;
 };
 
 } // namespace occt

@@ -135,16 +135,19 @@ ExactAdjacencyService& ExactAdjacencyService::Instance() {
 
 std::string ExactAdjacencyService::CacheKey(const std::string& objectId, int graphSequence,
                                             double tolerance, double fuzzMm,
-                                            int maxCandidates, int engineVersion) {
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "|%d|%.9g|%.9g|%d|%d",
-                  graphSequence, tolerance, fuzzMm, maxCandidates, engineVersion);
+                                            int maxCandidates, int engineVersion,
+                                            int budgetMs) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "|%d|%.9g|%.9g|%d|%d|%d",
+                  graphSequence, tolerance, fuzzMm, maxCandidates, engineVersion, budgetMs);
     return objectId + buf;
 }
 
 occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objectId,
                                                         const CandidateQueryOptions& opts,
-                                                        double fuzzMm) {
+                                                        double fuzzMm,
+                                                        int budgetMs) {
+    const int effBudgetMs = (std::max)(10, (std::min)(budgetMs, ro::kMaxBudgetMs));
     // 1) candidate query (runs on processor thread; we block here on the worker).
     CandidateQueryResult q = CSceneGraph::Instance().QueryCandidatesAsync(objectId, opts).get();
 
@@ -165,7 +168,7 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objec
     //    Key includes fuzzMm (a different fuzzy => different edges) AND the broad-phase
     //    tolerance (opts.tolerance), both distinct knobs.
     const std::string key = CacheKey(objectId, q.graphSequence, opts.tolerance, fuzzMm,
-                                     opts.maxCandidates, ro::kEngineVersion);
+                                     opts.maxCandidates, ro::kEngineVersion, effBudgetMs);
     {
         std::lock_guard<std::mutex> lk(m_cacheMutex);
         if (q.graphSequence != m_lastSeenSequence) {
@@ -233,22 +236,30 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objec
     // 5) pure OCCT engine (worker thread; OCCT serialized on the dedicated OCCT thread
     //    inside Evaluate). Move the payloads in; they are never copied or cached.
     occt::ExactAdjacencyCore evaluated =
-        ro::OcctAdjacencyEngine().Evaluate(ex.source, ex.candidates, tolModelUnits);
+        ro::OcctAdjacencyEngine().Evaluate(ex.source, ex.candidates, tolModelUnits, effBudgetMs);
 
     // 6) merge service-owned fields + units, then cache + return.
-    //    Engine owns: sourceCapability, edges, candidates, diagnostics.
-    //    Service owns: objectId, graphSequence, candidateLimit, capped, totalCandidateCount,
+    //    Engine owns: sourceCapability, edges, candidates, diagnostics (and may set capped=true on budget).
+    //    Service owns: objectId, graphSequence, candidateLimit, totalCandidateCount,
     //    candidateCount, lengthUnit, areaUnit.
     evaluated.objectId = objectId;
     evaluated.graphSequence = q.graphSequence;
     evaluated.candidateLimit = opts.maxCandidates;
-    evaluated.capped = q.capped;
+    evaluated.capped = evaluated.capped || q.capped;
     evaluated.totalCandidateCount = q.totalCandidateCount;
     evaluated.candidateCount = static_cast<int>(evaluated.candidates.size());
     evaluated.lengthUnit = ex.lengthUnit.empty() ? "unknown" : ex.lengthUnit;
     evaluated.areaUnit = evaluated.lengthUnit + "^2";
 
-    {
+    bool hitBudgetTimeout = false;
+    for (const std::string& d : evaluated.diagnostics) {
+        if (d.rfind("engine:budget_exceeded_ms:", 0) == 0) {
+            hitBudgetTimeout = true;
+            break;
+        }
+    }
+
+    if (!hitBudgetTimeout) {
         std::lock_guard<std::mutex> lk(m_cacheMutex);
         // re-check sequence (could have advanced while extracting); only cache if current.
         if (q.graphSequence == m_lastSeenSequence) {

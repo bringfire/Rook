@@ -1727,8 +1727,61 @@ def test_wave2_orthogonal_clustering_contact_split_and_rhythmic_array_merge(tmp_
         scene_neighbors={**extra_neigh, **scene_neighbors},
     )
     selected = _select_connection_candidates([*extra_cols, flush_plate, decoy_plate], live_big, max_probe=64)
-    assert len(selected) == 64
-    assert flush_plate.rhino_object_guid in selected and decoy_plate.rhino_object_guid in selected
+    # Wave 5B: non-compact columns (3.6m) are skipped; only compact plates (<= 1.0m) are probed.
+    assert set(selected) == {flush_plate.rhino_object_guid, decoy_plate.rhino_object_guid}
+
+    # Verify budget_ms forwarding & clamping in fetch_exact_adjacency_async
+    from rook.reconcile.live_bridge import fetch_exact_adjacency_async
+
+    seen_adj_payloads: list[dict[str, Any]] = []
+
+    async def _mock_adj_rhino(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        assert endpoint == "/scene/graph/adjacency/exact" and method == "POST"
+        seen_adj_payloads.append(dict(data or {}))
+        return {"success": True, "data": {"edges": [], "sourceCapability": "exact_brep"}}
+
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=250))
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=1))
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=99999))
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=None))
+    assert seen_adj_payloads[0]["maxCandidates"] == 16 and seen_adj_payloads[0]["budgetMs"] == 250
+    assert seen_adj_payloads[1]["budgetMs"] == 10
+    assert seen_adj_payloads[2]["budgetMs"] == 30000
+    assert "budgetMs" not in seen_adj_payloads[3]
+
+    # Wave 5B Astra #1: partial_exact_brep or capped=True with empty edges must NOT infer "decoy"
+    from rook.reconcile.intake import _member_contact_signature
+
+    sig_partial, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {decoy_plate.rhino_object_guid: {"source_capability": "partial_exact_brep", "capped": False, "edges": []}},
+    )
+    sig_capped, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {decoy_plate.rhino_object_guid: {"source_capability": "exact_brep", "capped": True, "edges": []}},
+    )
+    sig_complete, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {decoy_plate.rhino_object_guid: {"source_capability": "exact_brep", "capped": False, "edges": []}},
+    )
+    sig_partial_touch, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {
+            decoy_plate.rhino_object_guid: {
+                "source_capability": "partial_exact_brep",
+                "capped": True,
+                "edges": [{"target_id": u_locked, "shared_area_m2": 0.05}],
+            }
+        },
+    )
+    assert sig_partial != "decoy"
+    assert sig_capped != "decoy"
+    assert sig_complete == "decoy"
+    assert sig_partial_touch == "touch"
 
 
 def test_wave2_scene_graph_geometry_features_schema_and_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
