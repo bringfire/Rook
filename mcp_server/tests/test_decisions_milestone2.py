@@ -1210,16 +1210,51 @@ def test_wave5a_noul_criteria_wire_formats_thread_pool_and_concurrency() -> None
     fb.evaluate(DecisionState(state={"x": 1}), [q_full])
     assert '"criteria":{"false":"Debris","true":"Solid"}' in seen_prompt[0]
 
-    # ThreadLocalHttpClientPool: distinct clients across threads when transport=None, all closed on close()
+    # ThreadLocalHttpClientPool: bounded concurrent lease + cross-call reuse when transport=None
+    import threading
+
     pool = ThreadLocalHttpClientPool(timeout_seconds=5.0, max_concurrency=8, transport=None)
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def _borrow_both(_idx: int) -> int:
+        with pool.lease() as c:
+            barrier.wait()
+            return id(c)
+
     with ThreadPoolExecutor(max_workers=2) as ex:
-        c_ids = list(ex.map(lambda _: id(pool.get()), range(2)))
+        c_ids = list(ex.map(_borrow_both, range(2)))
     assert len(set(c_ids)) == 2
+    assert len(pool._clients) == 2
+    # Next sequential lease reuses an idle client instead of leaking a 3rd client
+    with pool.lease() as reused:
+        assert id(reused) in set(c_ids)
+    assert len(pool._clients) == 2
     tracked = list(pool._clients)
     pool.close()
     assert all(c.is_closed for c in tracked)
     with pytest.raises(RuntimeError, match="closed"):
         pool.get()
+
+    # End-to-end provider wire format assertions via MockTransport
+    from rook.decisions import GeminiDecisionProvider, TypeSafeJevProvider
+
+    ts_seen: list[dict] = []
+    gm_seen: list[dict] = []
+
+    def _ts_handler(req: httpx.Request) -> httpx.Response:
+        ts_seen.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(200, json={"answers": {"arch": {"noul": 0.9}}, "usage": {"input_tokens": 5, "output_tokens": 1}})
+
+    def _gm_handler(req: httpx.Request) -> httpx.Response:
+        gm_seen.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(200, json={"answers": {"arch": {"noul": 0.9}}, "usage": {"input_tokens": 5, "output_tokens": 1}})
+
+    with TypeSafeJevProvider(api_key="ts-key", transport=httpx.MockTransport(_ts_handler)) as ts_p:
+        ts_p.evaluate(DecisionState(state={"x": 1}), [q_full])
+    with GeminiDecisionProvider(api_key="gm-key", transport=httpx.MockTransport(_gm_handler)) as gm_p:
+        gm_p.evaluate(DecisionState(state={"x": 1}), [q_full])
+    assert ts_seen[0]["questions"]["arch"]["criteria"] == {"true": "Solid", "false": "Debris"}
+    assert gm_seen[0]["questions"]["arch"]["criteria"] == {"true_description": "Solid", "false_description": "Debris"}
 
     # Custom MockTransport shares one client instance
     mock_transport = httpx.MockTransport(lambda req: httpx.Response(200, json={}))

@@ -1797,6 +1797,16 @@ def test_wave5a_revit_block_parsing_family_clustering_arrays_and_noise_prefilter
     assert parse_revit_block_name("CW_Mullion_Bay") is None
     assert parse_revit_block_name("123456-789012") is None
     assert parse_revit_block_name("Beam - W12-12345-Level 1 - Plan") is None  # '-' in view name -> conservative None
+    # Pure-digit trailing segment MUST fall through to no-view pattern (not misparse 20240 as ElementId)
+    p_code = parse_revit_block_name("Door - 20240-3646818")
+    assert p_code is not None
+    assert (p_code.family, p_code.type_name, p_code.element_id, p_code.view_name, p_code.family_key) == (
+        "Door",
+        "20240",
+        "3646818",
+        None,
+        "Door - 20240",
+    )
 
     # 2. Revit family+type collapses distinct ElementIds with matching OBB, keeps distinct lengths separate
     m1 = "81000000-0000-4000-8000-000000000001"
@@ -1851,6 +1861,8 @@ def test_wave5a_revit_block_parsing_family_clustering_arrays_and_noise_prefilter
     assert all(nc["reason"] == "deterministic_non_3d_noise" for nc in noise_clusters)
 
     # 4. Early return when layer filter matches ONLY Section Boxes MUST still emit unclassified noise
+    sb_locked = "82000000-0000-4000-8000-000000000099"
+
     async def only_noise_rhino(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
         if endpoint == "/document":
             return {"success": True, "data": {"documentSerialNumber": 5, "hostGenerationId": "g5", "units": "Meters", "name": "N.3dm", "path": ""}}
@@ -1858,8 +1870,11 @@ def test_wave5a_revit_block_parsing_family_clustering_arrays_and_noise_prefilter
             return {
                 "success": True,
                 "data": {
-                    "totalCount": 1,
-                    "objects": [{"id": sb1, "type": "Curve", "layer": "Section Boxes", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}}],
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": sb1, "type": "Curve", "layer": "Section Boxes", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}},
+                        {"id": sb_locked, "type": "Curve", "layer": "Section Boxes", "mode": "locked", "layerLocked": True, "bbox": {"min": [2, 0, 0], "max": [3, 1, 1]}, "userStrings": {}},
+                    ],
                 },
             }
         if endpoint == "/scene/graph":
@@ -1868,11 +1883,13 @@ def test_wave5a_revit_block_parsing_family_clustering_arrays_and_noise_prefilter
             return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
         raise AssertionError(f"Unexpected {endpoint}")
 
-    early = asyncio.run(run_classify_and_tag(only_noise_rhino, {"dry_run": True, "layer": "Section Boxes"}))["data"]
+    early = asyncio.run(run_classify_and_tag(only_noise_rhino, {"dry_run": True, "ids": [sb1, sb_locked]}))["data"]
     assert early["cluster_count"] == 0
     assert early["deterministic_noise_cluster_count"] == 1
     assert early["deterministic_noise_object_count"] == 1
+    assert early["skipped_locked_ids"] == [sb_locked]
     assert len(early["unclassified"]) == 1
+    assert early["unclassified"][0]["object_ids"] == [sb1]
     assert early["unclassified"][0]["reason"] == "deterministic_non_3d_noise"
 
     # 5. Live run_classify_and_tag surfaces advisory revit_element_ids, never stamps onto UserStrings, and populates Stage 1 block flags

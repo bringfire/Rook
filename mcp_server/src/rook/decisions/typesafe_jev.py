@@ -159,14 +159,15 @@ class TypeSafeJevProvider:
         if assets_obj:
             payload["assets"] = assets_obj
 
-        raw, latency_ms, _status, err = post_json_with_retry(
-            self._client_pool.get(),
-            f"{self._base_url}/v1/systemone",
-            headers=headers,
-            payload=payload,
-            max_retries=self._max_retries,
-            secrets_to_redact=(self._api_key,),
-        )
+        with self._client_pool.lease() as client:
+            raw, latency_ms, _status, err = post_json_with_retry(
+                client,
+                f"{self._base_url}/v1/systemone",
+                headers=headers,
+                payload=payload,
+                max_retries=self._max_retries,
+                secrets_to_redact=(self._api_key,),
+            )
         if raw is None:
             fb = error_batch_result(
                 supported_qs,

@@ -75,7 +75,7 @@ class ParsedRevitBlockName:
     family_key: str
 
 
-_REVIT_BLOCK_WITH_VIEW_RE = re.compile(r"^(?P<base>.+?)-(?P<eid>[0-9]{5,9})-(?P<view>[^-]+)$")
+_REVIT_BLOCK_WITH_VIEW_RE = re.compile(r"^(?P<base>.+?)-(?P<eid>[0-9]{5,9})-(?P<view>[^-]*[^0-9\s-][^-]*)$")
 _REVIT_BLOCK_NO_VIEW_RE = re.compile(r"^(?P<base>.+?)-(?P<eid>[0-9]{5,9})$")
 
 _DETERMINISTIC_NON_3D_TYPES: frozenset[str] = frozenset({

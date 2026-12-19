@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import math
 import random
 import threading
 import time
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Iterator, Literal, Mapping, Sequence
 
 import httpx
 
@@ -52,7 +53,13 @@ def build_hardened_http_client(
 
 
 class ThreadLocalHttpClientPool:
-    """Keep-alive `httpx.Client` pool: one client per worker thread in production, shared client for custom transports."""
+    """Bounded keep-alive `httpx.Client` pool with cross-stage reuse and deterministic close.
+
+    Production mode (`transport is None`) checks out one dedicated single-threaded keep-alive
+    client per active call and returns it to an idle list, capping total clients to peak
+    concurrency (avoiding leaks across per-stage `ThreadPoolExecutor` lifetimes).
+    Custom `transport` mode (unit tests) shares a single `httpx.Client`.
+    """
 
     def __init__(
         self,
@@ -65,7 +72,7 @@ class ThreadLocalHttpClientPool:
         self._max_concurrency = max(1, int(max_concurrency))
         self._transport = transport
         self._lock = threading.Lock()
-        self._local = threading.local()
+        self._idle: list[httpx.Client] = []
         self._clients: list[httpx.Client] = []
         self._shared_client: httpx.Client | None = None
         self._closed = False
@@ -78,22 +85,63 @@ class ThreadLocalHttpClientPool:
             self._shared_client = client
             self._clients.append(client)
 
-    def get(self) -> httpx.Client:
+    def _acquire(self) -> tuple[httpx.Client, bool]:
         with self._lock:
             if self._closed:
                 raise RuntimeError("HTTP client pool is closed.")
             if self._shared_client is not None:
-                return self._shared_client
-            existing: httpx.Client | None = getattr(self._local, "client", None)
-            if existing is not None:
-                return existing
+                return self._shared_client, False
+            if self._idle:
+                return self._idle.pop(), True
             client = build_hardened_http_client(
                 timeout_seconds=self._timeout_seconds,
                 max_concurrency=1,
                 transport=None,
             )
-            self._local.client = client
             self._clients.append(client)
+            return client, True
+
+    def _release(self, client: httpx.Client, *, owned: bool) -> None:
+        if not owned:
+            return
+        should_close = False
+        with self._lock:
+            if self._closed:
+                should_close = True
+            else:
+                self._idle.append(client)
+        if should_close:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    @contextlib.contextmanager
+    def lease(self) -> Iterator[httpx.Client]:
+        client, owned = self._acquire()
+        try:
+            yield client
+        finally:
+            self._release(client, owned=owned)
+
+    def get(self) -> httpx.Client:
+        """Return a client for inspection (e.g. `provider._client.follow_redirects`)."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("HTTP client pool is closed.")
+            if self._shared_client is not None:
+                return self._shared_client
+            if self._idle:
+                return self._idle[-1]
+            if self._clients:
+                return self._clients[-1]
+            client = build_hardened_http_client(
+                timeout_seconds=self._timeout_seconds,
+                max_concurrency=1,
+                transport=None,
+            )
+            self._clients.append(client)
+            self._idle.append(client)
             return client
 
     def close(self) -> None:
@@ -103,17 +151,13 @@ class ThreadLocalHttpClientPool:
             self._closed = True
             to_close = list(self._clients)
             self._clients.clear()
+            self._idle.clear()
             self._shared_client = None
         for client in to_close:
             try:
                 client.close()
             except Exception:
                 pass
-        try:
-            if hasattr(self._local, "client"):
-                delattr(self._local, "client")
-        except Exception:
-            pass
 
 
 def post_json_with_retry(

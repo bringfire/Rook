@@ -117,14 +117,15 @@ class GeminiDecisionProvider:
             "x-goog-api-key": self._api_key,
             "Content-Type": "application/json",
         }
-        raw, latency_ms, _status, err = post_json_with_retry(
-            self._client_pool.get(),
-            f"{self._base_url}/v1beta/decisions",
-            headers=headers,
-            payload=payload,
-            max_retries=self._max_retries,
-            secrets_to_redact=(self._api_key,),
-        )
+        with self._client_pool.lease() as client:
+            raw, latency_ms, _status, err = post_json_with_retry(
+                client,
+                f"{self._base_url}/v1beta/decisions",
+                headers=headers,
+                payload=payload,
+                max_retries=self._max_retries,
+                secrets_to_redact=(self._api_key,),
+            )
         if raw is None:
             return error_batch_result(
                 questions,
