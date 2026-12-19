@@ -406,20 +406,35 @@ taxonomy:
         for st, qs in items:
             q_ids = [q.id for q in qs]
             recorded_stages.append((",".join(q_ids), st.state_id, len(st.images), st.state))
-            if q_ids == ["is_architectural_element", "role"]:
-                # Companion-Noul batched stage: image-free when Tier-1 OBB exists (all 3 clusters here)
+            if q_ids == ["is_architectural_element"]:
+                # Atomic Stage 1: pure geometry/topology/defect signals, image-free when Tier-1 OBB exists
                 assert len(st.images) == 0
+                assert "layer_hint" not in st.state
                 if st.state["coincident_duplicate_ratio"] == 1.0:
                     s1_ans = DecisionAnswer("is_architectural_element", "noul", False, 0.90, 0.80, distribution={"true": 0.10, "false": 0.90}, calibrated=True, provider_id="gemini_decision")
                 elif "curved_face_ratio" in st.state and st.state["curved_face_ratio"] == 0.7:
                     s1_ans = DecisionAnswer("is_architectural_element", "noul", True, 0.70, 0.40, distribution={"true": 0.70, "false": 0.30}, calibrated=True, provider_id="gemini_decision")
                 else:
                     s1_ans = DecisionAnswer("is_architectural_element", "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="gemini_decision")
+                out.append(
+                    DecisionBatchResult(
+                        answers={"is_architectural_element": s1_ans},
+                        provider_id="gemini_decision",
+                        model_id="gemini-decision-2",
+                        calibrated=True,
+                    )
+                )
+            elif q_ids == ["role"]:
+                # Atomic Stage 2: no defect-flag noise
+                assert len(st.images) == 0
+                assert "is_duplicate_cluster" not in st.state
+                assert "is_isolated_flat_sheet" not in st.state
+                assert "is_uncapped_3d_shell" not in st.state
                 sel = "Column" if st.state["dims_m"][2] == 4.0 else "VaultRib"
                 role_ans = DecisionAnswer("role", "choice", sel, 0.95, 0.90, distribution={sel: 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
                 out.append(
                     DecisionBatchResult(
-                        answers={"is_architectural_element": s1_ans, "role": role_ans},
+                        answers={"role": role_ans},
                         provider_id="gemini_decision",
                         model_id="gemini-decision-2",
                         calibrated=True,
@@ -469,10 +484,11 @@ taxonomy:
 
     tel = res["decision_telemetry"]
     assert tel["stage1_gate_counts"] == {"confident_yes": 1, "borderline": 1, "confident_no": 1}
-    assert [s["stage_id"] for s in tel["stages"]] == ["screen_and_role", "subsystem", "metadata_fallback"]
+    assert [s["stage_id"] for s in tel["stages"]] == ["is_architectural_element", "role", "subsystem", "metadata_fallback"]
     assert tel["stages"][0]["items_evaluated"] == 3 and tel["stages"][0]["items_halted"] == 1
     assert tel["stages"][1]["items_evaluated"] == 2 and tel["stages"][1]["items_short_circuited"] == 1
-    assert tel["stages"][2]["items_evaluated"] == 1  # col1 skipped via role_defaults!
+    assert tel["stages"][2]["items_evaluated"] == 2 and tel["stages"][2]["items_short_circuited"] == 1
+    assert tel["stages"][3]["items_evaluated"] == 1  # col1 skipped via role_defaults!
     # Verify downstream lookup read "role" (string), NOT boolean is_architectural_element
     assert res["auto_tagged"][0]["axes"]["role"]["selected"] == "Column"
     assert res["needs_confirmation"][0]["axes"]["role"]["selected"] == "VaultRib"
@@ -499,12 +515,15 @@ taxonomy:
         out = []
         for st, qs in items:
             q_ids = [q.id for q in qs]
-            if q_ids == ["is_architectural_element", "role"]:
+            if q_ids == ["is_architectural_element"]:
                 # single_col_rhino has no native Tier-1 OBB -> 3-view diff_img attached cleanly
                 assert len(st.images) == 1 and st.images[0].label == "diff_img"
                 s1_ans = DecisionAnswer("is_architectural_element", "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="gemini_decision")
+                out.append(DecisionBatchResult(answers={"is_architectural_element": s1_ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
+            elif q_ids == ["role"]:
+                assert len(st.images) == 0
                 role_ans = DecisionAnswer("role", "choice", "Column", 0.95, 0.90, distribution={"Column": 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
-                out.append(DecisionBatchResult(answers={"is_architectural_element": s1_ans, "role": role_ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
+                out.append(DecisionBatchResult(answers={"role": role_ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
             elif q_ids == ["subsystem"]:
                 ans = DecisionAnswer("subsystem", "choice", "PrimaryStructure", 0.95, 0.90, distribution={"PrimaryStructure": 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
                 out.append(DecisionBatchResult(answers={"subsystem": ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
@@ -748,4 +767,169 @@ def test_wave5a_noul_tau_yes_validation_and_stage_concurrency_inheritance() -> N
         ),
     )
     assert seen_conc == [11, 3]
+
+
+def test_wave6a_block_flags_duplicates_layer_hint_and_summary_caps(tmp_path) -> None:
+    import asyncio
+    import json
+    from rook.decisions import MicroDecisionItemContext, ProviderCalibrationProfile
+    from rook.reconcile.conventions import ProjectTaxonomy
+    from rook.reconcile.intake import (
+        IntakeCluster,
+        _build_cluster_base_state,
+        _build_intake_micro_stages,
+        _build_scene_zone_summary,
+        run_classify_and_tag,
+    )
+    from rook.reconcile.live_bridge import LiveSceneSnapshot
+    from rook.reconcile.models import CanonicalSnapshotRecord, ShapeMetrics
+
+    # 1. Thin InstanceReference block must NOT trigger is_isolated_flat_sheet or is_uncapped_3d_shell
+    blk = CanonicalSnapshotRecord(
+        canonical_id="00000000-0000-4000-8000-000000000101",
+        rhino_object_guid="00000000-0000-4000-8000-000000000101",
+        geometry_type="InstanceReference",
+        layer_path="A4_OPENING",
+        shape=ShapeMetrics((0.0, 0.0, 0.0), (0.005, 1.0, 2.1)),
+        block_name="Door - Single-123456",
+        is_solid=False,
+        is_closed=False,
+        curved_face_ratio=0.0,
+    )
+    blk_thick = CanonicalSnapshotRecord(
+        canonical_id="00000000-0000-4000-8000-000000000102",
+        rhino_object_guid="00000000-0000-4000-8000-000000000102",
+        geometry_type="InstanceReference",
+        layer_path="A4_OPENING",
+        shape=ShapeMetrics((0.0, 0.0, 0.0), (0.20, 1.0, 2.1)),
+        block_name="Door - Thick-123457",
+        is_solid=False,
+        is_closed=False,
+        curved_face_ratio=0.0,
+    )
+    sheet = CanonicalSnapshotRecord(
+        canonical_id="00000000-0000-4000-8000-000000000103",
+        rhino_object_guid="00000000-0000-4000-8000-000000000103",
+        geometry_type="Brep",
+        layer_path="Default",
+        shape=ShapeMetrics((0.0, 0.0, 0.0), (0.005, 1.0, 2.1)),
+        is_solid=False,
+        is_closed=False,
+        curved_face_ratio=0.0,
+    )
+    live = LiveSceneSnapshot(1, "g", "W6A.3dm", "", "Meters", 1.0, records=[blk, blk_thick, sheet])
+    tax = ProjectTaxonomy(
+        source_path=None,
+        source_name="t",
+        units_hint="Meters",
+        layer_hints={"a4_opening": {"meaning": "Door openings"}},
+    )
+
+    st_blk = _build_cluster_base_state(IntakeCluster("b1", blk, (blk,), (), None), live, duplicate_stats=(0, 0.05), taxonomy=tax)
+    st_blk_thick = _build_cluster_base_state(IntakeCluster("b2", blk_thick, (blk_thick,), (), None), live, duplicate_stats=(0, 0.50), taxonomy=tax)
+    st_sheet = _build_cluster_base_state(IntakeCluster("s1", sheet, (sheet,), (), None), live, duplicate_stats=(0, 1.0), taxonomy=tax)
+
+    assert st_blk["is_isolated_flat_sheet"] is False
+    assert st_blk_thick["is_uncapped_3d_shell"] is False
+    assert st_sheet["is_isolated_flat_sheet"] is True
+    assert st_blk["is_duplicate_cluster"] is False
+    assert st_blk_thick["is_duplicate_cluster"] is True
+    assert st_sheet["is_duplicate_cluster"] is True
+    assert st_blk["layer_hint"] == {"meaning": "Door openings"}
+    assert "layer_hint" not in st_sheet
+
+    # 2. Atomic state isolation: Stage 1 omits layer_hint; Stage 2 includes layer_hint when matched & omits defect flags
+    stages = _build_intake_micro_stages(live, tax, include_images=False, intake_tau_yes=0.85)
+    assert [st.stage_id for st in stages] == ["is_architectural_element", "role", "subsystem", "metadata_fallback"]
+    c_blk = MicroDecisionItemContext(item_id="b1", payload={"cluster": IntakeCluster("b1", blk, (blk,), (), None), "base_state": st_blk})
+    c_sheet = MicroDecisionItemContext(item_id="s1", payload={"cluster": IntakeCluster("s1", sheet, (sheet,), (), None), "base_state": st_sheet})
+    s1_blk, q1_blk = stages[0].build_item(c_blk, [c_blk, c_sheet])
+    s2_blk, _q2_blk = stages[1].build_item(c_blk, [c_blk, c_sheet])
+    s2_sheet, _q2_sheet = stages[1].build_item(c_sheet, [c_blk, c_sheet])
+    assert "layer_hint" not in s1_blk.state
+    assert s2_blk.state["layer_hint"] == {"meaning": "Door openings"}
+    assert "layer_hint" not in s2_sheet.state
+    for defect_key in ("is_duplicate_cluster", "is_isolated_flat_sheet", "is_uncapped_3d_shell", "coincident_duplicate_ratio"):
+        assert defect_key not in s2_blk.state
+    for pruned in ("block_family_key", "is_non_3d_curve", "coincident_duplicate_count", "obb_volume_m3", "true_area_m2"):
+        assert pruned not in s1_blk.state
+        assert pruned not in s2_blk.state
+    assert "is_duplicate_cluster=true" in q1_blk.false_criteria
+    assert "NORMAL for blocks" in q1_blk.true_criteria
+
+    # 3. _build_scene_zone_summary defaults to max_items=12, max_bytes=1500
+    many_ctxs = []
+    for i in range(25):
+        r = CanonicalSnapshotRecord(
+            canonical_id=f"00000000-0000-4000-8000-{i:012d}",
+            rhino_object_guid=f"00000000-0000-4000-8000-{i:012d}",
+            geometry_type="Brep",
+            layer_path="Default",
+            shape=ShapeMetrics((float(i * 3), 0.0, 0.0), (float(i * 3 + 1), 1.0, 3.0)),
+        )
+        many_ctxs.append(MicroDecisionItemContext(item_id=f"c{i}", payload={"cluster": IntakeCluster(f"c{i}", r, (r,), (), None)}))
+    summary = _build_scene_zone_summary(many_ctxs[0], many_ctxs)
+    assert len(summary) <= 12
+    assert len(json.dumps(summary, separators=(",", ":")).encode("utf-8")) <= 1500
+
+    # 4. run_classify_and_tag emits minor-overlap advisory warning once & fails closed on bad intake_tau_auto
+    class _IntakeOkStub(_StubProvider):
+        def __init__(self, prof: ProviderCalibrationProfile) -> None:
+            self._prof = prof
+
+        @property
+        def calibration_profile(self) -> ProviderCalibrationProfile:
+            return self._prof
+
+        @property
+        def provider_id(self) -> str:
+            return self._prof.provider_id
+
+        @property
+        def calibrated(self) -> bool:
+            return self._prof.calibrated
+
+        def evaluate(self, state, questions):
+            ans = {}
+            for q in questions:
+                if q.question_type == "noul":
+                    ans[q.id] = DecisionAnswer(q.id, "noul", True, 0.86, distribution={"true": 0.86, "false": 0.14}, calibrated=True)
+                else:
+                    opt = q.options[0]
+                    ans[q.id] = DecisionAnswer(q.id, "choice", opt, 0.86, runner_up_margin=0.80, calibrated=True)
+            return DecisionBatchResult(answers=ans, provider_id=self._prof.provider_id, model_id="m", calibrated=True)
+
+        def evaluate_many(self, items, *, max_concurrency: int | None = None):
+            return [self.evaluate(st, qs) for st, qs in items]
+
+    # Build 5 identical-size columns where 2 overlap coincidentally (ratio = 2/5 = 0.40 < 0.50)
+    async def _mock_minor_dup(endpoint: str, method: str = "GET", data: dict | None = None, **_kw):
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 1, "hostGenerationId": "g", "name": "D.3dm", "path": "", "units": "Meters", "objectCount": 5}}
+        if endpoint == "/objects":
+            xs = [0.0, 0.0, 3.0, 6.0, 9.0]
+            return {
+                "success": True,
+                "data": {
+                    "objects": [
+                        {"id": f"00000000-0000-4000-8000-00000000020{i}", "type": "Brep", "layer": "Default", "bbox": {"min": [x, 0.0, 0.0], "max": [x + 0.5, 0.5, 3.0]}, "userStrings": {}}
+                        for i, x in enumerate(xs)
+                    ],
+                    "totalCount": 5,
+                },
+            }
+        if endpoint == "/layers":
+            return {"success": True, "data": {"layers": [{"name": "Default", "fullPath": "Default", "locked": False}]}}
+        return {"success": True, "data": {}}
+
+    bad_prof = ProviderCalibrationProfile("bad", "m", True, 0.90, 0.50, 0.80, intake_tau_auto=0.0)
+    none_prof = ProviderCalibrationProfile("none_tau", "m", True, 0.90, 0.50, 0.80, intake_tau_auto=None, intake_delta_auto=None)
+
+    res_bad = asyncio.run(run_classify_and_tag(_mock_minor_dup, {"dry_run": True}, provider=_IntakeOkStub(bad_prof)))["data"]
+    assert res_bad["auto_tagged"] == []  # invalid 0.0 forced fail-closed to 1.01
+    res_none = asyncio.run(run_classify_and_tag(_mock_minor_dup, {"dry_run": True}, provider=_IntakeOkStub(none_prof)))["data"]
+    assert res_none["degraded_calls"] == 0
+    assert len(res_none["auto_tagged"]) == 1  # derived tau=0.84 accepts p=0.86
+    minor_warns = [w for w in res_none["warnings"] if "Minor coincident overlaps (<50%)" in w]
+    assert len(minor_warns) == 1
 

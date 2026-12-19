@@ -1999,14 +1999,24 @@ def test_wave5a_revit_block_parsing_family_clustering_arrays_and_noise_prefilter
             out = []
             for st, qs in items:
                 q_ids = [q.id for q in qs]
-                if q_ids == ["is_architectural_element", "role"]:
+                if q_ids == ["is_architectural_element"]:
                     seen_s1_state.append(dict(st.state))
                     seen_s1_true_crit.append(qs[0].true_criteria or "")
-                    # TypeSafe tau_yes=0.89 -> p_yes=0.90 MUST pass as confident_yes!
+                    # TypeSafe intake_tau_auto=0.85 -> p_yes=0.90 MUST pass as confident_yes!
                     out.append(
                         DecisionBatchResult(
                             answers={
                                 "is_architectural_element": DecisionAnswer("is_architectural_element", "noul", True, 0.90, 0.80, distribution={"true": 0.90, "false": 0.10}, calibrated=True, provider_id="typesafe_jev"),
+                            },
+                            provider_id="typesafe_jev",
+                            model_id="jev-latest",
+                            calibrated=True,
+                        )
+                    )
+                elif q_ids == ["role"]:
+                    out.append(
+                        DecisionBatchResult(
+                            answers={
                                 "role": DecisionAnswer("role", "choice", "CurtainMullion", 0.95, 0.90, distribution={"CurtainMullion": 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="typesafe_jev"),
                             },
                             provider_id="typesafe_jev",
@@ -2101,6 +2111,100 @@ taxonomy:
     )
     assert len(merged) == 1 and len(merged[0].member_records) == 3
     assert merged[0].array_pattern is not None
+
+
+def test_wave6a_layer_hints_parsing_fallback_and_precedence(tmp_path: Path) -> None:
+    from rook.reconcile.conventions import _minimal_yaml_fallback, _normalize_layer_hints, load_project_conventions
+
+    conv_dir = tmp_path / ".rook"
+    conv_dir.mkdir()
+    yaml_text = '''schema_version: 1
+name: "Studio Test"
+taxonomy:
+  roles:
+    Column: "Vertical post"
+    Wall: "Vertical wall"
+    Glazing: "Glass panel"
+    UNCLASSIFIED: "Unclassified"
+  subsystems:
+    Structure: "Primary structure"
+    Enclosure: "Envelope"
+    UNCLASSIFIED: "Unclassified"
+  layer_hints:
+    "01-ARCH::A-WALL":
+      meaning: "Scoped exterior wall #1"
+      role_hint: Wall
+      subsystem_hint: Enclosure
+    "A-WALL": "Generic wall layer"
+    "a-wall": "Duplicate case-folded key ignored"
+    "*-GLAZ*":
+      meaning: "Glazing layer\\nwith newline"
+      role_hint: Glazing
+      subsystem_hint: UnknownSubsystem
+    "*-GLAZ-SPEC*":
+      meaning: "Specific glazing layer"
+      role_hint: Glazing
+    "A-COL[0-9]":
+      meaning: "Bracketed column code"
+      role_hint: Column
+    "A-BAD-SCALAR":
+      meaning: 12345
+    "A-BAD-ROLE":
+      meaning: "Bad role dropped but meaning kept"
+      role_hint: NotARole
+'''
+    (conv_dir / "conventions.yaml").write_text(yaml_text, encoding="utf-8")
+
+    tax = load_project_conventions(project_root=str(tmp_path))
+    # Precedence: exact full path > exact leaf > longest-literal glob
+    assert tax.resolve_layer_hint("01-ARCH::A-WALL") == {
+        "meaning": "Scoped exterior wall #1",
+        "role_hint": "Wall",
+        "subsystem_hint": "Enclosure",
+    }
+    assert tax.resolve_layer_hint("02-OTHER::a-wall") == {"meaning": "Generic wall layer"}
+    assert tax.resolve_layer_hint("01-ARCH::CURT-GLAZ-SPEC-01") == {
+        "meaning": "Specific glazing layer",
+        "role_hint": "Glazing",
+    }
+    assert tax.resolve_layer_hint("01-ARCH::CURT-GLAZ-01") == {
+        "meaning": "Glazing layer with newline",
+        "role_hint": "Glazing",
+    }
+    assert tax.resolve_layer_hint("A-COL3") == {
+        "meaning": "Bracketed column code",
+        "role_hint": "Column",
+    }
+    assert tax.resolve_layer_hint("A-BAD-ROLE") == {"meaning": "Bad role dropped but meaning kept"}
+    assert tax.resolve_layer_hint("A-BAD-SCALAR") is None
+    assert tax.resolve_layer_hint("UNMATCHED-LAYER") is None
+
+    # Returned dict must be a copy (mutation-safe)
+    h = tax.resolve_layer_hint("A-WALL")
+    assert h is not None
+    h["meaning"] = "MUTATED"
+    assert tax.resolve_layer_hint("A-WALL")["meaning"] == "Generic wall layer"  # type: ignore[index]
+
+    # Warnings emitted for duplicate key, bad subsystem, non-string meaning, bad role
+    warn_blob = "\n".join(tax.warnings)
+    assert "duplicate case-folded" in warn_blob
+    assert "UnknownSubsystem" in warn_blob
+    assert "non-empty string" in warn_blob
+    assert "NotARole" in warn_blob
+
+    # Stdlib fallback parity for quoted Rhino `::` keys and `#` inside quoted values
+    fb_doc, _fb_warns = _minimal_yaml_fallback(yaml_text)
+    fb_hints = fb_doc["taxonomy"]["layer_hints"]
+    assert fb_hints["01-ARCH::A-WALL"]["meaning"] == "Scoped exterior wall #1"
+    assert fb_hints["01-ARCH::A-WALL"]["role_hint"] == "Wall"
+    assert fb_hints["A-WALL"] == "Generic wall layer"
+    assert fb_hints["*-GLAZ*"]["role_hint"] == "Glazing"
+
+    # Cap enforcement (> 256 entries)
+    big_map = {f"L{i:03d}": f"Layer {i}" for i in range(270)}
+    capped, cap_warns = _normalize_layer_hints(big_map, tax.roles, tax.subsystems)
+    assert len(capped) == 256
+    assert any("exceeded cap" in w for w in cap_warns)
 
 
 

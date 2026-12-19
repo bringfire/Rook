@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import re
 from dataclasses import dataclass, field
@@ -58,6 +59,19 @@ _DEFAULT_CATEGORIES: dict[str, str] = {
 }
 
 
+_MAX_LAYER_HINTS = 256
+_MAX_LAYER_HINT_PATTERN_LEN = 128
+_MAX_LAYER_HINT_MEANING_LEN = 200
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_BRACKET_GROUP_RE = re.compile(r"\[[^\]]*\]")
+
+
+def _glob_literal_len(pattern: str) -> int:
+    """Count literal (non-wildcard) characters; `[...]` groups count as 0 literal chars."""
+    stripped = _BRACKET_GROUP_RE.sub("", pattern)
+    return sum(1 for ch in stripped if ch not in ("*", "?"))
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectTaxonomy:
     """Resolved taxonomy options + criteria descriptions for `rook_classify_and_tag`."""
@@ -71,6 +85,36 @@ class ProjectTaxonomy:
     categories: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_CATEGORIES))
     warnings: tuple[str, ...] = ()
     role_defaults: dict[str, dict[str, str]] = field(default_factory=dict)
+    layer_hints: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def resolve_layer_hint(self, layer_path: str) -> dict[str, str] | None:
+        """Resolve advisory layer hint: exact full path > exact leaf > longest-literal glob."""
+        if not self.layer_hints:
+            return None
+        raw = str(layer_path or "").strip()
+        if not raw:
+            return None
+        full_cf = raw.casefold()
+        leaf_cf = raw.split("::")[-1].strip().casefold()
+
+        exact_full = self.layer_hints.get(full_cf)
+        if exact_full is not None:
+            return dict(exact_full)
+        exact_leaf = self.layer_hints.get(leaf_cf)
+        if exact_leaf is not None:
+            return dict(exact_leaf)
+
+        best_key: tuple[int, int, str] | None = None
+        best_val: dict[str, str] | None = None
+        for pat_cf, val in self.layer_hints.items():
+            if not any(ch in pat_cf for ch in ("*", "?", "[")):
+                continue
+            if fnmatch.fnmatchcase(full_cf, pat_cf) or fnmatch.fnmatchcase(leaf_cf, pat_cf):
+                rank = (-_glob_literal_len(pat_cf), -len(pat_cf), pat_cf)
+                if best_key is None or rank < best_key:
+                    best_key = rank
+                    best_val = val
+        return dict(best_val) if best_val is not None else None
 
     @property
     def subsystem_options(self) -> tuple[str, ...]:
@@ -95,15 +139,72 @@ def _ensure_unclassified(mapping: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(opts)
 
 
+def _strip_yaml_comment(line: str) -> str:
+    """Strip `#` comments only outside single- or double-quoted YAML strings."""
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if in_quote is not None:
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch == "#":
+            return line[:idx].rstrip()
+    return line.rstrip()
+
+
+def _split_yaml_mapping_line(stripped: str) -> tuple[str, str] | None:
+    """Split `key: rest` respecting quoted keys (including Rhino `::` layer paths)."""
+    if not stripped:
+        return None
+    if stripped[0] in ('"', "'"):
+        q = stripped[0]
+        i = 1
+        while i < len(stripped):
+            if q == '"' and stripped[i] == "\\" and i + 1 < len(stripped):
+                i += 2
+                continue
+            if stripped[i] == q:
+                key_c = stripped[1:i]
+                after = stripped[i + 1 :]
+                if after.startswith(":"):
+                    return key_c, after[1:].strip()
+                return None
+            i += 1
+        return None
+    if ":" in stripped:
+        key, rest = stripped.split(":", 1)
+        return key.strip().strip('"').strip("'"), rest.strip()
+    return None
+
+
+def _unquote_yaml_scalar(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        inner = s[1:-1]
+        if s[0] == '"':
+            return inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner.replace("''", "'")
+    return s
+
+
 def _minimal_yaml_fallback(text: str) -> tuple[dict[str, Any], list[str]]:
-    """Minimal safe subset YAML loader when PyYAML is absent; warns loudly on unsupported forms."""
+    """Minimal safe subset YAML loader (block YAML only) when PyYAML is absent; warns loudly."""
     warnings: list[str] = ["PyYAML unavailable; parsed .rook/conventions.yaml with minimal stdlib fallback."]
     root: dict[str, Any] = {}
     # Stack tuple: (indent, container, parent_dict, parent_key)
     stack: list[tuple[int, Any, dict[str, Any] | None, str | None]] = [(-1, root, None, None)]
 
     for raw_line in text.splitlines():
-        no_comment = raw_line.split("#", 1)[0].rstrip()
+        no_comment = _strip_yaml_comment(raw_line)
         if not no_comment.strip():
             continue
         indent = len(no_comment) - len(no_comment.lstrip(" "))
@@ -129,11 +230,11 @@ def _minimal_yaml_fallback(text: str) -> tuple[dict[str, Any], list[str]]:
                 stack[-1] = (top_indent, upgraded, p_dict, p_key)
                 parent = upgraded
 
-            val = stripped[2:].strip().strip('"').strip("'")
+            val = _unquote_yaml_scalar(stripped[2:])
             if isinstance(parent, list):
-                if ":" in val and not val.endswith(":"):
-                    k, v = val.split(":", 1)
-                    d: dict[str, Any] = {k.strip().strip('"').strip("'"): v.strip().strip('"').strip("'")}
+                kv = _split_yaml_mapping_line(stripped[2:].strip()) if not (len(stripped[2:].strip()) >= 2 and stripped[2:].strip()[0] == stripped[2:].strip()[-1] and stripped[2:].strip()[0] in ('"', "'")) else None
+                if kv is not None and not stripped[2:].strip().endswith(":"):
+                    d: dict[str, Any] = {kv[0]: _unquote_yaml_scalar(kv[1])}
                     parent.append(d)
                     stack.append((indent, d, None, None))
                 else:
@@ -143,16 +244,15 @@ def _minimal_yaml_fallback(text: str) -> tuple[dict[str, Any], list[str]]:
         while len(stack) > 1 and indent <= stack[-1][0]:
             stack.pop()
         parent = stack[-1][1]
-        if ":" in stripped and isinstance(parent, dict):
-            key, rest = stripped.split(":", 1)
-            key_c = key.strip().strip('"').strip("'")
-            rest_c = rest.strip()
+        kv = _split_yaml_mapping_line(stripped)
+        if kv is not None and isinstance(parent, dict):
+            key_c, rest_c = kv
             if not rest_c:
                 nxt: dict[str, Any] = {}
                 parent[key_c] = nxt
                 stack.append((indent, nxt, parent, key_c))
             else:
-                parent[key_c] = rest_c.strip('"').strip("'")
+                parent[key_c] = _unquote_yaml_scalar(rest_c)
     return root, warnings
 
 
@@ -228,6 +328,77 @@ def _normalize_role_defaults(
             entry["material_intent"] = mat_val
         if entry:
             out[role_key] = entry
+    return out, warnings
+
+
+def _normalize_layer_hints(
+    raw: Any,
+    valid_roles: Mapping[str, str],
+    valid_subsystems: Mapping[str, str],
+) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """Parse optional `taxonomy.layer_hints` (`pattern -> str | {meaning, role_hint?, subsystem_hint?}`)."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, Mapping):
+        return {}, ["taxonomy.layer_hints must be a YAML mapping; ignored."]
+    out: dict[str, dict[str, str]] = {}
+    warnings: list[str] = []
+    for raw_pat, raw_spec in raw.items():
+        if len(out) >= _MAX_LAYER_HINTS:
+            warnings.append(f"taxonomy.layer_hints exceeded cap of {_MAX_LAYER_HINTS}; remaining entries ignored.")
+            break
+        if not isinstance(raw_pat, str):
+            warnings.append(f"layer_hints ignored non-string pattern {raw_pat!r}.")
+            continue
+        pat = raw_pat.strip()
+        if not pat:
+            warnings.append("layer_hints ignored empty pattern.")
+            continue
+        if len(pat) > _MAX_LAYER_HINT_PATTERN_LEN:
+            warnings.append(f"layer_hints ignored oversized pattern ({len(pat)} > {_MAX_LAYER_HINT_PATTERN_LEN}).")
+            continue
+        pat_cf = pat.casefold()
+        if pat_cf in out:
+            warnings.append(f"layer_hints ignored duplicate case-folded pattern {pat!r}.")
+            continue
+
+        if isinstance(raw_spec, str):
+            raw_meaning: Any = raw_spec
+            role_hint_raw: Any = None
+            sub_hint_raw: Any = None
+        elif isinstance(raw_spec, Mapping):
+            raw_meaning = raw_spec.get("meaning")
+            role_hint_raw = raw_spec.get("role_hint")
+            sub_hint_raw = raw_spec.get("subsystem_hint")
+        else:
+            warnings.append(f"layer_hints[{pat!r}] must be a string or mapping; ignored.")
+            continue
+
+        if not isinstance(raw_meaning, str):
+            warnings.append(f"layer_hints[{pat!r}].meaning must be a non-empty string; ignored.")
+            continue
+        meaning = _CONTROL_CHARS_RE.sub(" ", raw_meaning).strip()
+        if not meaning:
+            warnings.append(f"layer_hints[{pat!r}].meaning is empty; ignored.")
+            continue
+        if len(meaning) > _MAX_LAYER_HINT_MEANING_LEN:
+            meaning = meaning[:_MAX_LAYER_HINT_MEANING_LEN].rstrip()
+            warnings.append(f"layer_hints[{pat!r}].meaning truncated to {_MAX_LAYER_HINT_MEANING_LEN} chars.")
+
+        entry: dict[str, str] = {"meaning": meaning}
+        if role_hint_raw is not None:
+            if isinstance(role_hint_raw, str) and role_hint_raw.strip() in valid_roles:
+                entry["role_hint"] = role_hint_raw.strip()
+            else:
+                warnings.append(f"layer_hints[{pat!r}].role_hint references unknown role {role_hint_raw!r}; dropped.")
+        if sub_hint_raw is not None:
+            if isinstance(sub_hint_raw, str) and sub_hint_raw.strip() in valid_subsystems:
+                entry["subsystem_hint"] = sub_hint_raw.strip()
+            else:
+                warnings.append(
+                    f"layer_hints[{pat!r}].subsystem_hint references unknown subsystem {sub_hint_raw!r}; dropped."
+                )
+        out[pat_cf] = entry
     return out, warnings
 
 
@@ -340,6 +511,13 @@ def load_project_conventions(
     )
     warnings.extend(role_default_warnings)
 
+    layer_hints, layer_hint_warnings = _normalize_layer_hints(
+        tax.get("layer_hints"),
+        roles,
+        subsystems,
+    )
+    warnings.extend(layer_hint_warnings)
+
     return ProjectTaxonomy(
         source_path=str(resolved),
         source_name=source_name,
@@ -350,4 +528,5 @@ def load_project_conventions(
         categories=categories,
         warnings=tuple(warnings),
         role_defaults=role_defaults,
+        layer_hints=layer_hints,
     )

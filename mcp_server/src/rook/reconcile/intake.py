@@ -31,6 +31,7 @@ from rook.decisions import (
     render_plan_zone_highlight_png,
     render_three_view_diff_png,
 )
+from rook.decisions.calibration import _validate_threshold_override
 from rook.speckle.paths import SpecklePathError, assert_contained_path
 
 from .baseline import load_local_snapshot, save_local_snapshot
@@ -930,6 +931,7 @@ def _compute_array_yaw_span_deg(members: Sequence[CanonicalSnapshotRecord]) -> f
 
 _COINCIDENT_TOL_M = 0.005
 _COINCIDENT_CELL_M = 0.02
+_DUPLICATE_CLUSTER_RATIO_MIN = 0.50
 
 
 def _build_unlocked_spatial_index(
@@ -1018,6 +1020,7 @@ def _build_cluster_base_state(
     *,
     geo_features: Mapping[str, Any] | None = None,
     duplicate_stats: tuple[int, float] | None = None,
+    taxonomy: ProjectTaxonomy | None = None,
 ) -> dict[str, Any]:
     rep = cluster.representative
     sh = rep.shape
@@ -1090,8 +1093,10 @@ def _build_cluster_base_state(
     is_block_instance = rep.geometry_type == "InstanceReference" or bool(rep.block_name)
     parsed_block = parse_revit_block_name(rep.block_name) if (is_block_instance and rep.block_name) else None
     is_periodic_array = bool(cluster.array_pattern)
+    is_duplicate_cluster = bool(dup_ratio >= _DUPLICATE_CLUSTER_RATIO_MIN)
     is_uncapped_3d_shell = bool(
-        rep.is_solid is False
+        not is_block_instance
+        and rep.is_solid is False
         and rep.is_closed is False
         and rep.curved_face_ratio is not None
         and rep.curved_face_ratio == 0.0
@@ -1099,7 +1104,8 @@ def _build_cluster_base_state(
         and eff_dims[0] >= 0.05
     )
     is_isolated_flat_sheet = bool(
-        rep.is_solid is False
+        not is_block_instance
+        and rep.is_solid is False
         and rep.is_closed is False
         and eff_dims is not None
         and eff_dims[0] <= 0.01
@@ -1133,6 +1139,7 @@ def _build_cluster_base_state(
         "is_periodic_array": is_periodic_array,
         "is_uncapped_3d_shell": is_uncapped_3d_shell,
         "is_isolated_flat_sheet": is_isolated_flat_sheet,
+        "is_duplicate_cluster": is_duplicate_cluster,
         "coincident_duplicate_count": dup_count,
         "coincident_duplicate_ratio": dup_ratio,
         "member_length_range_m": member_length_range_m,
@@ -1159,6 +1166,10 @@ def _build_cluster_base_state(
         "z_band": cluster.z_band_datum,
         "revit_datum_offsets_m": z_offsets,
     }
+    if taxonomy is not None:
+        hint = taxonomy.resolve_layer_hint(rep.layer_path)
+        if hint is not None:
+            state_obj["layer_hint"] = hint
     return state_obj
 
 
@@ -1267,21 +1278,19 @@ _STAGE1_KEYS = (
     "is_block_instance",
     "block_family",
     "block_type",
-    "block_family_key",
     "is_solid",
     "is_closed",
     "curved_face_ratio",
     "is_open_planar_shell",
-    "is_non_3d_curve",
     "is_non_3d_noise",
     "is_reference_layer",
     "is_periodic_array",
     "is_uncapped_3d_shell",
     "is_isolated_flat_sheet",
+    "is_duplicate_cluster",
     "array_pattern",
     "neighbor_roles",
     "fill_ratio",
-    "coincident_duplicate_count",
     "coincident_duplicate_ratio",
     "dims_m",
     "exact_contact",
@@ -1291,12 +1300,12 @@ _STAGE2_ROLE_KEYS = (
     "cluster_id",
     "member_count",
     "layer_path",
+    "layer_hint",
     "geometry_type",
     "block_name",
     "is_block_instance",
     "block_family",
     "block_type",
-    "block_family_key",
     "orientation_class",
     "obb_pitch_deg",
     "obb_normal_pitch_deg",
@@ -1310,9 +1319,7 @@ _STAGE2_ROLE_KEYS = (
     "extent_ratios",
     "fill_ratio",
     "dims_m",
-    "obb_volume_m3",
     "true_volume_m3",
-    "true_area_m2",
     "scene_shape_class",
     "is_vertical",
     "is_horizontal",
@@ -1321,8 +1328,6 @@ _STAGE2_ROLE_KEYS = (
     "neighbor_roles",
     "z_band",
 )
-
-_STAGE1_AND_ROLE_KEYS = tuple(dict.fromkeys((*_STAGE1_KEYS, *_STAGE2_ROLE_KEYS)))
 
 
 def _find_stage_answer(
@@ -1341,6 +1346,7 @@ _STAGE3_SUBSYSTEM_KEYS = (
     "cluster_id",
     "member_count",
     "layer_path",
+    "layer_hint",
     "geometry_type",
     "orientation_class",
     "obb_pitch_deg",
@@ -1367,8 +1373,8 @@ def _build_scene_zone_summary(
     target_ctx: MicroDecisionItemContext,
     all_contexts: Sequence[MicroDecisionItemContext],
     *,
-    max_items: int = 32,
-    max_bytes: int = 4000,
+    max_items: int = 12,
+    max_bytes: int = 1500,
 ) -> list[dict[str, Any]]:
     """Build compact <4 KiB surviving-cluster spatial summary conditioned on Stage-2 roles."""
     target_cluster: IntakeCluster = target_ctx.payload["cluster"]
@@ -1420,15 +1426,16 @@ def _build_intake_micro_stages(
     include_images: bool,
     intake_tau_yes: float | None = None,
 ) -> tuple[MicroDecisionStage, ...]:
-    """Build the Companion-Noul batched intake Micro-Decision DAG (`screen_and_role` -> `subsystem` -> `metadata_fallback`)."""
+    """Build the atomic 4-stage intake Micro-Decision DAG (`is_architectural_element` -> `role` -> `subsystem` -> `metadata_fallback`)."""
 
-    def _build_screen_and_role(
+    def _build_stage1(
         ctx: MicroDecisionItemContext,
         _all: Sequence[MicroDecisionItemContext],
-    ) -> tuple[DecisionState, tuple[NoulQuestion, ChoiceQuestion]]:
+    ) -> tuple[DecisionState, NoulQuestion]:
         cluster: IntakeCluster = ctx.payload["cluster"]
         base = ctx.payload["base_state"]
-        st = _project_state(base, _STAGE1_AND_ROLE_KEYS)
+        # Pure geometry/topology/defect signals ONLY — never mix semantic layer_hint into Stage 1.
+        st = _project_state(base, _STAGE1_KEYS)
         # Only attach axis-aligned 3-view PNG when native Tier-1 OBB is absent; axis-aligned AABBs
         # visually contradict rotated/inclined OBB geometry and degrade confidence.
         attach_three_view = include_images and cluster.representative.obb_extents is None
@@ -1440,44 +1447,25 @@ def _build_intake_micro_stages(
                 "rather than CAD debris, modeling defects, or helper lines?"
             ),
             true_criteria=(
-                "Valid building geometry: closed solid framing/columns/beams/braces/slabs/walls/ribs; "
+                "Valid building geometry: closed solid structural/envelope/interior/site elements; "
                 "curved 3D architectural panels or SubDs (curved_face_ratio > 0 with dims_m[0] > 0.01); "
-                "InstanceReference BIM/Revit blocks (is_block_instance=true — null is_solid, is_closed, "
-                "curved_face_ratio, and fill_ratio are NORMAL for blocks and must NOT be penalized); "
+                "InstanceReference BIM/Revit blocks (is_block_instance=true — false or null is_solid, is_closed, "
+                "curved_face_ratio, and fill_ratio are NORMAL for blocks because composite blocks may contain "
+                "open panes or 2D swing curves alongside 3D solids); "
                 "or flat planar glazing/louver sheets in a periodic array (is_periodic_array=true) "
                 "or touching structural neighbor_roles."
             ),
             false_criteria=(
                 "CAD modeling defects, non-3D annotations, or debris: 2D construction curves/points/helpers "
-                "(is_non_3d_noise=true or is_reference_layer=true), coincident duplicate geometry "
-                "(coincident_duplicate_ratio > 0), uncapped hollow planar 3D extrusions "
+                "(is_non_3d_noise=true or is_reference_layer=true), majority-duplicated CAD clusters "
+                "(is_duplicate_cluster=true), uncapped hollow planar 3D extrusions "
                 "(is_uncapped_3d_shell=true, even if arrayed), or isolated floating flat construction patches "
                 "(is_isolated_flat_sheet=true)."
             ),
         )
-        role_q = ChoiceQuestion(
-            id="role",
-            instructions=(
-                "Assign the physical BIM element role matching dims_m (true OBB extents), "
-                "orientation_class + obb_pitch_deg (vertical/<=20 deg for columns & vertical louvers; "
-                "inclined 20..70 deg with square/slender section for sloped diagonal braces even in structural grids; "
-                "horizontal/>=70 deg for beams), cross-section proportions (square/compact vs thin blade vs thin plate), "
-                "block_family/block_type when present, is_solid/fill_ratio, curved_face_ratio/geometry_type "
-                "(curved ribs, open NURBS panels, SubD soffits), and periodic array geometry "
-                "(vertical thin rectangular blades with array_pattern / array_yaw_span_deg > 0 / "
-                "varying member_length_range_m indicate vertical solar louvers or fins). "
-                "Scope of exact_contact: distinguish touching connections ('touch') from unattached 50mm decoys ('decoy') "
-                "ONLY for compact plates/brackets (dims_m[2] <= 1.0m); status=='isolated' on taller elements (>1.0m) "
-                "or periodic vertical arrays is normal and must NOT be classified as UnassignedBracket."
-            ),
-            options=taxonomy.role_options,
-            criteria=taxonomy.roles,
-            escape_options=("UNCLASSIFIED",),
-            require_escape=True,
-        )
-        return DecisionState(state=st, images=(img,) if img else (), state_id=ctx.item_id), (noul_q, role_q)
+        return DecisionState(state=st, images=(img,) if img else (), state_id=ctx.item_id), noul_q
 
-    def _on_screen_and_role(
+    def _on_stage1(
         ctx: MicroDecisionItemContext,
         answers: Mapping[str, DecisionAnswer],
         profile: ProviderCalibrationProfile,
@@ -1492,6 +1480,32 @@ def _build_intake_micro_stages(
             ctx.halted = True
             ctx.halt_stage_id = "is_architectural_element"
             ctx.halt_reason = "stage1_non_architectural_short_circuit"
+
+    def _build_stage2(
+        ctx: MicroDecisionItemContext,
+        _all: Sequence[MicroDecisionItemContext],
+    ) -> tuple[DecisionState, ChoiceQuestion]:
+        base = ctx.payload["base_state"]
+        # Pure shape/orientation/block/advisory-layer_hint signals ONLY — zero CAD defect-flag clutter.
+        st = _project_state(base, _STAGE2_ROLE_KEYS)
+        role_q = ChoiceQuestion(
+            id="role",
+            instructions=(
+                "Assign the BIM element role matching taxonomy.roles criteria using dims_m (true OBB extents), "
+                "orientation_class + obb_pitch_deg (for slender/linear members: vertical <=20 deg, inclined 20..70 deg, "
+                "horizontal >=70 deg; planar elements use obb_normal_pitch_deg), cross-section proportions, "
+                "is_solid/fill_ratio, curved_face_ratio/geometry_type, array_pattern (periodic arrays/blades), "
+                "block_family/block_type, and layer_path (plus layer_hint when present, advisory only — geometry "
+                "governs on mixed layers). Use exact_contact ('touch' vs 'decoy') only for compact elements "
+                "(dims_m[2] <= 1.0m); status=='isolated' on taller elements or periodic arrays is normal. "
+                "Return UNCLASSIFIED when ambiguous."
+            ),
+            options=taxonomy.role_options,
+            criteria=taxonomy.roles,
+            escape_options=("UNCLASSIFIED",),
+            require_escape=True,
+        )
+        return DecisionState(state=st, images=(), state_id=ctx.item_id), role_q
 
     def _build_stage3(
         ctx: MicroDecisionItemContext,
@@ -1538,11 +1552,11 @@ def _build_intake_micro_stages(
         q = ChoiceQuestion(
             id="subsystem",
             instructions=(
-                "Assign the macro architectural subsystem matching the taxonomy criteria, conditioned on "
-                "stage2_role, obb_pitch_deg, obb_yaw_deg, array_yaw_span_deg, curved_face_ratio, array_pattern, z_band, "
-                "and surrounding scene_clusters_summary layout. Note: exact_contact ('touch' vs 'decoy') applies ONLY when "
-                "stage2_role is a connection or bracket role; primary framing (columns, beams, braces), canopy elements, "
-                "and louvers belong to their respective subsystem even when status is 'isolated' or when plates touch them."
+                "Assign the architectural subsystem matching taxonomy.subsystems criteria, conditioned on "
+                "stage2_role, layer_path (plus layer_hint when present, advisory only), OBB orientation/proportions, "
+                "curved_face_ratio, array_pattern, z_band, and surrounding scene_clusters_summary layout. "
+                "Use exact_contact ('touch' vs 'decoy') only for compact connection/bracket roles; primary elements "
+                "belong to their subsystem even when status is 'isolated'."
             ),
             options=taxonomy.subsystem_options,
             criteria=taxonomy.subsystems,
@@ -1607,14 +1621,17 @@ def _build_intake_micro_stages(
             "stage2_role": selected_role,
             "stage3_subsystem": sub_ans.selected if sub_ans else None,
         }
+        if "layer_hint" in base:
+            st["layer_hint"] = base["layer_hint"]
         return DecisionState(state=st, images=(), state_id=ctx.item_id), tuple(missing_qs)
 
     return (
         MicroDecisionStage(
-            stage_id="screen_and_role",
-            build_item=_build_screen_and_role,
-            on_answer=_on_screen_and_role,
+            stage_id="is_architectural_element",
+            build_item=_build_stage1,
+            on_answer=_on_stage1,
         ),
+        MicroDecisionStage(stage_id="role", build_item=_build_stage2),
         MicroDecisionStage(stage_id="subsystem", build_item=_build_stage3),
         MicroDecisionStage(stage_id="metadata_fallback", build_item=_build_stage4),
     )
@@ -1836,16 +1853,20 @@ async def run_classify_and_tag(
     unclassified: list[dict[str, Any]] = list(noise_clusters)
     cluster_by_id = {c.cluster_id: c for c in clusters}
     proposed_tags_by_cluster: dict[str, dict[str, str]] = {}
-    intake_tau_auto = (
-        max(0.82, round(float(prof.tau_auto) - 0.06, 4))
-        if prof.calibrated
-        else None
-    )
-    intake_delta_auto = (
-        max(0.70, round(float(prof.delta_auto) - 0.10, 4))
-        if prof.calibrated
-        else None
-    )
+    if prof.calibrated:
+        if prof.intake_tau_auto is None:
+            intake_tau_auto: float | None = max(0.82, round(float(prof.tau_auto) - 0.06, 4))
+        else:
+            valid_tau = _validate_threshold_override(prof.intake_tau_auto)
+            intake_tau_auto = valid_tau if valid_tau is not None else 1.01
+        if prof.intake_delta_auto is None:
+            intake_delta_auto: float | None = max(0.70, round(float(prof.delta_auto) - 0.10, 4))
+        else:
+            valid_delta = _validate_threshold_override(prof.intake_delta_auto)
+            intake_delta_auto = valid_delta if valid_delta is not None else 1.01
+    else:
+        intake_tau_auto = None
+        intake_delta_auto = None
 
     total_wall_ms = 0.0
     total_latency_ms = 0.0
@@ -1872,6 +1893,7 @@ async def run_classify_and_tag(
 
     spatial_index = _build_unlocked_spatial_index(live)
     graph_items: list[tuple[str, dict[str, Any]]] = []
+    minor_overlap_clusters = 0
     for c in clusters:
         dup_stats = _compute_coincident_duplicate_stats(c, live, spatial_index=spatial_index)
         base_state = _build_cluster_base_state(
@@ -1879,8 +1901,17 @@ async def run_classify_and_tag(
             live,
             geo_features=geo_features_by_id.get(c.representative.rhino_object_guid),
             duplicate_stats=dup_stats,
+            taxonomy=taxonomy,
         )
+        dup_ratio = float(base_state.get("coincident_duplicate_ratio") or 0.0)
+        if 0.0 < dup_ratio < _DUPLICATE_CLUSTER_RATIO_MIN:
+            minor_overlap_clusters += 1
         graph_items.append((c.cluster_id, {"cluster": c, "base_state": base_state}))
+    if minor_overlap_clusters > 0:
+        warnings.append(
+            f"Minor coincident overlaps (<50%) detected in {minor_overlap_clusters} cluster(s); "
+            "inspect before final cleanup if needed."
+        )
 
     stage1_gate_counts: dict[str, int] = {"confident_yes": 0, "borderline": 0, "confident_no": 0}
     decision_telemetry: dict[str, Any] = {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import math
 import random
 import threading
@@ -542,13 +543,8 @@ def default_profile_with_override(
     prof = get_calibration_profile(provider_id)
     if model_id is None and include_images is None:
         return prof
-    return type(prof)(
-        provider_id=prof.provider_id,
+    return dataclasses.replace(
+        prof,
         model_id=model_id or prof.model_id,
-        calibrated=prof.calibrated,
-        tau_auto=prof.tau_auto,
-        tau_review=prof.tau_review,
-        delta_auto=prof.delta_auto,
         include_images_default=prof.include_images_default if include_images is None else bool(include_images),
-        profile_version=prof.profile_version,
     )
