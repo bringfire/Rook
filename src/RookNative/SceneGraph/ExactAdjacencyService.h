@@ -46,7 +46,8 @@ public:
     // call). It is DISTINCT from opts.tolerance (broad-phase, model units) — see plan issue-5.
     occt::ExactAdjacencyCore Compute(const std::string& objectId,
                                      const CandidateQueryOptions& opts,
-                                     double fuzzMm = occt::kDefaultFuzzMm);
+                                     double fuzzMm = occt::kDefaultFuzzMm,
+                                     int budgetMs = occt::kDefaultBudgetMs);
 
 private:
     ExactAdjacencyService() = default;
@@ -56,7 +57,8 @@ private:
     int m_lastSeenSequence = -1;
 
     static std::string CacheKey(const std::string& objectId, int graphSequence,
-                                double tolerance, double fuzzMm, int maxCandidates, int engineVersion);
+                                double tolerance, double fuzzMm, int maxCandidates,
+                                int engineVersion, int budgetMs);
 };
 
 } // namespace Rook

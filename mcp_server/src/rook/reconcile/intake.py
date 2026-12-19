@@ -431,7 +431,11 @@ def _select_connection_candidates(
         if not neighs:
             continue
         eff = _effective_dims_m(rec)
+        # Match prompt scope: exact_contact only applies to compact elements (dims_m[2] <= 1.0 m).
+        # Skipping giant multi-story Revit walls/slabs prevents cold-start OCCT bottlenecks on intake.
         is_compact = eff is not None and eff[2] <= 1.0
+        if not is_compact:
+            continue
         has_locked_close = any(
             (bool(n.get("neighbor_is_locked")) or str(n.get("neighbor_id") or "") in live.locked_object_ids)
             and (
@@ -445,16 +449,12 @@ def _select_connection_candidates(
             or (n.get("dist_m") is not None and float(n["dist_m"]) <= 0.15)
             for n in neighs
         )
-        if is_compact and has_locked_close:
+        if has_locked_close:
             prio = 0
-        elif is_compact and has_unlocked_close:
-            prio = 1
-        elif has_locked_close:
-            prio = 2
         elif has_unlocked_close:
-            prio = 3
+            prio = 1
         else:
-            prio = 4
+            continue
         scored.append((prio, -len(neighs), rec.rhino_object_guid))
     scored.sort()
     return [gid for _, _, gid in scored[: max(0, max_probe)]]
@@ -1757,7 +1757,12 @@ async def run_classify_and_tag(
 
         async def _probe_one(oid: str) -> tuple[str, dict[str, Any] | None]:
             async with sem:
-                res = await fetch_exact_adjacency_async(call_rhino, oid, unit_scale=live.unit_scale)
+                res = await fetch_exact_adjacency_async(
+                    call_rhino,
+                    oid,
+                    unit_scale=live.unit_scale,
+                    max_candidates=16,
+                )
                 return oid, res
 
         probe_results = await asyncio.gather(*(_probe_one(oid) for oid in probe_ids), return_exceptions=True)

@@ -52,6 +52,7 @@
 #include "SceneGraph/OnBrepToOcct.h"
 #include "SceneGraph/OnBrepToOcct_internal.h"
 #include "SceneGraph/OcctExecutor.h"   // Task 6b: dedicated serialized OCCT thread
+#include <chrono>
 
 // ── openNURBS (only ON_Brep is touched, through the converter). Declared import
 //    for the same LNK2005 reason documented in OnBrepToOcct.cpp. ──
@@ -108,7 +109,8 @@ Capability CapabilityFromConversion(const OcctFaceSet& fs) {
 ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
     const ObjectBrepPayload& source,
     const std::vector<ObjectBrepPayload>& candidates,
-    double toleranceModelUnits) const
+    double toleranceModelUnits,
+    int budgetMs) const
 {
     // Task 6b: run the entire evaluate body on the dedicated OCCT worker thread.
     // One worker == serial (the v1 serialization) AND it is the only thread with
@@ -122,6 +124,14 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
     core.objectId = source.objectId;
 
     const double tol = toleranceModelUnits > 0.0 ? toleranceModelUnits : 0.0;
+    const auto tStart = std::chrono::steady_clock::now();
+    auto isBudgetExceeded = [&]() -> bool {
+        if (budgetMs <= 0)
+            return false;
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - tStart).count();
+        return elapsedMs >= budgetMs;
+    };
 
     // ── Source unsupported / failed at extraction: nothing to evaluate. ──
     if (!source.brep) {
@@ -130,6 +140,17 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
             core.diagnostics.push_back("source:" + d);
         return core;
     }
+
+    // ── Source face-count ceiling (before any OCCT conversion). ──
+    const int sourceFaces = source.brep->m_F.Count();
+    if (sourceFaces > kMaxBrepFaces) {
+        core.sourceCapability = Capability::FailedWithDiagnostics;
+        core.diagnostics.push_back("source:face_limit_exceeded:" + std::to_string(sourceFaces));
+        return core;
+    }
+
+    bool hadPartialSkip = false;
+    bool budgetExceeded = false;
 
     // ── OUTER CRASH BOUNDARY ──────────────────────────────────────────────
     // Every OCCT call below is individually guarded (ConvertBrepFaces guards
@@ -158,11 +179,18 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
 
     // ── Per-candidate evaluation. ──
     for (const ObjectBrepPayload& cand : candidates) {
-        const Capability combined = CombineCapability(core.sourceCapability, cand.capability);
-        core.candidates.push_back(ExactCandidate{cand.objectId, combined});
+        if (isBudgetExceeded()) {
+            budgetExceeded = true;
+            hadPartialSkip = true;
+            core.capped = true;
+            core.diagnostics.push_back("engine:budget_exceeded_ms:" + std::to_string(budgetMs));
+            break;
+        }
 
         // Candidate unsupported / failed at extraction: record reason, no edge.
         if (!cand.brep) {
+            const Capability combined = CombineCapability(core.sourceCapability, cand.capability);
+            core.candidates.push_back(ExactCandidate{cand.objectId, combined});
             if (cand.diagnostics.empty()) {
                 core.diagnostics.push_back(
                     "cand:" + cand.objectId + ":" + CapabilityToString(cand.capability));
@@ -172,6 +200,20 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
             }
             continue;
         }
+
+        // Candidate face-count ceiling (before ConvertBrepFaces and before pushing ExactCandidate).
+        const int candFaces = cand.brep->m_F.Count();
+        if (candFaces > kMaxBrepFaces) {
+            core.candidates.push_back(ExactCandidate{cand.objectId, Capability::FailedWithDiagnostics});
+            core.diagnostics.push_back(
+                "cand:" + cand.objectId + ":face_limit_exceeded:" + std::to_string(candFaces));
+            hadPartialSkip = true;
+            continue;
+        }
+
+        const Capability combined = CombineCapability(core.sourceCapability, cand.capability);
+        core.candidates.push_back(ExactCandidate{cand.objectId, combined});
+        const size_t candIdx = core.candidates.size() - 1;
 
         OcctFaceSet candFs = ConvertBrepFaces(*cand.brep);
         for (int fi : candFs.failedFaceIndices())
@@ -190,9 +232,17 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
         std::vector<FacePair> facePairs;
 
         const double pad = tol + 1e-5;
-        for (int si = 0; si < srcCount; ++si) {
+        for (int si = 0; si < srcCount && !budgetExceeded; ++si) {
+            if (isBudgetExceeded()) {
+                budgetExceeded = true;
+                break;
+            }
             const ON_BoundingBox& sb = srcFaceBoxes[static_cast<size_t>(si)];
             for (int ci = 0; ci < candCount; ++ci) {
+                if (isBudgetExceeded()) {
+                    budgetExceeded = true;
+                    break;
+                }
                 // Pure openNURBS per-face AABB overlap prefilter (zero OCCT BRepBndLib calls).
                 const ON_BoundingBox& cb = candFaceBoxes[static_cast<size_t>(ci)];
                 if (sb.IsValid() && cb.IsValid()) {
@@ -221,6 +271,13 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
             }
         }
 
+        if (budgetExceeded) {
+            hadPartialSkip = true;
+            core.capped = true;
+            core.candidates[candIdx].capability = Capability::PartialExactBrep;
+            core.diagnostics.push_back("engine:budget_exceeded_ms:" + std::to_string(budgetMs));
+        }
+
         if (edgeArea > kAreaTol) {
             ExactEdge edge;
             edge.sourceId = source.objectId;
@@ -230,6 +287,8 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
             edge.facePairs = std::move(facePairs);
             core.edges.push_back(std::move(edge));
         }
+        if (budgetExceeded)
+            break;
         // No-edge on an ExactBrep source with a non-touching candidate is NOT an
         // error — emit no diagnostic.
     }
@@ -244,6 +303,9 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
     } catch (...) {
         core.diagnostics.push_back("engine:evaluate_caught:unknown");
     }
+
+    if (hadPartialSkip && core.sourceCapability == Capability::ExactBrep)
+        core.sourceCapability = Capability::PartialExactBrep;
 
     return core;
 

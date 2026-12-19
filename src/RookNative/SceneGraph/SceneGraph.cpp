@@ -40,6 +40,8 @@ inline bool HaveObbOrTopoChanges(const ObjectEvent& ev, const SceneNode& existin
         ev.topology.isLocked != existing.topology.isLocked ||
         ev.topology.isSolid != existing.topology.isSolid ||
         ev.topology.isClosed != existing.topology.isClosed ||
+        ev.topology.idefTruncated != existing.topology.idefTruncated ||
+        ev.obb.idefTruncated != existing.obb.idefTruncated ||
         ev.obb.valid != existing.obb.valid)
     {
         return true;
@@ -253,7 +255,7 @@ ReconcileData CSceneGraph::CaptureReconcileData(CRhinoDoc& doc)
 
     for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
     {
-        if (!CSceneGraphWatcher::IsTrackableType(obj->ObjectType()))
+        if (!CSceneGraphWatcher::IsTrackableObject(*obj))
             continue;
 
         ObjectEvent ev;

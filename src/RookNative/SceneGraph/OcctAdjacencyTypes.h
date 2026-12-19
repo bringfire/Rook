@@ -74,18 +74,23 @@ struct ExactAdjacencyCore {                // CACHED + serialized (plain data on
 };
 
 // Engine constants (covered by kEngineVersion; bump when math/tol/contract changes).
-constexpr double kAreaTol      = 1e-6;     // numerical noise floor, model-units^2 (NOT a graze policy)
-constexpr double kDefaultFuzzMm = 1e-2;    // default fuzzy in mm; converted to model units per call
-constexpr int    kEngineVersion = 2;       // was 1 (Clipper planar); bumped for OCCT contract
+constexpr double kAreaTol         = 1e-6;     // numerical noise floor, model-units^2 (NOT a graze policy)
+constexpr double kDefaultFuzzMm   = 1e-2;     // default fuzzy in mm; converted to model units per call
+constexpr int    kDefaultBudgetMs = 250;      // default wall-clock budget per exact-adjacency probe (ms)
+constexpr int    kMaxBudgetMs     = 30000;    // hard upper clamp for caller-supplied budgetMs (ms)
+constexpr int    kMaxBrepFaces    = 256;      // per-Brep face-count ceiling inside the OCCT engine
+constexpr int    kEngineVersion   = 3;        // bumped from 2 for budget/face-limit contract
 
 class IExactAdjacencyEngine {
 public:
     virtual ~IExactAdjacencyEngine() = default;
     // toleranceModelUnits = fuzzMm / modelUnitsToMillimeters (computed by the service).
+    // budgetMs <= 0 disables wall-clock budget enforcement (used only by offline unit tests).
     virtual ExactAdjacencyCore Evaluate(
         const ObjectBrepPayload& source,
         const std::vector<ObjectBrepPayload>& candidates,
-        double toleranceModelUnits) const = 0;
+        double toleranceModelUnits,
+        int budgetMs = kDefaultBudgetMs) const = 0;
 };
 
 } // namespace occt

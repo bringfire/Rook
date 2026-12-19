@@ -1727,8 +1727,23 @@ def test_wave2_orthogonal_clustering_contact_split_and_rhythmic_array_merge(tmp_
         scene_neighbors={**extra_neigh, **scene_neighbors},
     )
     selected = _select_connection_candidates([*extra_cols, flush_plate, decoy_plate], live_big, max_probe=64)
-    assert len(selected) == 64
-    assert flush_plate.rhino_object_guid in selected and decoy_plate.rhino_object_guid in selected
+    # Wave 5B: non-compact columns (3.6m) are skipped; only compact plates (<= 1.0m) are probed.
+    assert set(selected) == {flush_plate.rhino_object_guid, decoy_plate.rhino_object_guid}
+
+    # Verify budget_ms forwarding & clamping in fetch_exact_adjacency_async
+    from rook.reconcile.live_bridge import fetch_exact_adjacency_async
+
+    seen_adj_payloads: list[dict[str, Any]] = []
+
+    async def _mock_adj_rhino(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        assert endpoint == "/scene/graph/adjacency/exact" and method == "POST"
+        seen_adj_payloads.append(dict(data or {}))
+        return {"success": True, "data": {"edges": [], "sourceCapability": "exact_brep"}}
+
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=250))
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=1))
+    assert seen_adj_payloads[0]["maxCandidates"] == 16 and seen_adj_payloads[0]["budgetMs"] == 250
+    assert seen_adj_payloads[1]["budgetMs"] == 10
 
 
 def test_wave2_scene_graph_geometry_features_schema_and_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:

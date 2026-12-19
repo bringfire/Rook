@@ -93,7 +93,8 @@ json SerializeNodeFull(const SceneNode& n)
             {"pitchDeg", n.obb.pitchDeg},
             {"normalPitchDeg", n.obb.normalPitchDeg},
             {"yawDeg", n.obb.yawDeg},
-            {"volume", n.obb.volume}
+            {"volume", n.obb.volume},
+            {"idefTruncated", n.obb.idefTruncated}
         };
     }
     if (n.topology.valid)
@@ -106,6 +107,7 @@ json SerializeNodeFull(const SceneNode& n)
             {"isSubD", n.topology.isSubD},
             {"isLocked", n.topology.isLocked},
             {"sampled", n.topology.sampled},
+            {"idefTruncated", n.topology.idefTruncated},
             {"faceCount", n.topology.faceCount},
             {"facePlanarityKnown", n.topology.facePlanarityKnown},
             {"planarFaceCount", n.topology.planarFaceCount},
@@ -713,6 +715,7 @@ void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Respon
     std::string objectId;
     CandidateQueryOptions opts;          // defaults: maxCandidates=64, tolerance=1e-3 (broad-phase)
     double fuzzMm = ro::kDefaultFuzzMm;  // OCCT coincidence fuzzy (mm); DISTINCT from opts.tolerance
+    int budgetMs = ro::kDefaultBudgetMs; // wall-clock budget per probe (ms)
     bool includeCoarse = false;
     try {
         auto body = json::parse(req.body);
@@ -728,6 +731,16 @@ void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Respon
             opts.tolerance = body["tolerance"].get<double>();
         if (body.contains("fuzzMm") && body["fuzzMm"].is_number())
             fuzzMm = body["fuzzMm"].get<double>();
+        if (body.contains("budgetMs"))
+        {
+            if (!body["budgetMs"].is_number_integer())
+            {
+                CRookServer::SendError(res, "Invalid 'budgetMs' (expected integer)");
+                return;
+            }
+            const int64_t rawBudget = body["budgetMs"].get<int64_t>();
+            budgetMs = static_cast<int>((std::max)(int64_t{10}, (std::min)(rawBudget, int64_t{ro::kMaxBudgetMs})));
+        }
         if (body.contains("includeCoarse") && body["includeCoarse"].is_boolean())
             includeCoarse = body["includeCoarse"].get<bool>();
     } catch (const std::exception& e) {
@@ -736,7 +749,7 @@ void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Respon
     }
 
     // 2) Compute exact CORE (worker thread; safe to block).
-    ro::ExactAdjacencyCore core = ExactAdjacencyService::Instance().Compute(objectId, opts, fuzzMm);
+    ro::ExactAdjacencyCore core = ExactAdjacencyService::Instance().Compute(objectId, opts, fuzzMm, budgetMs);
 
     // 3) Optional coarse decoration — AFTER compute, from the LIVE snapshot,
     //    NEVER cached. Look up the existing bbox relationship between objectId
