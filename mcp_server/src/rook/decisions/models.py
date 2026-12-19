@@ -198,12 +198,20 @@ class NoulQuestion:
 
     id: str
     instructions: str
+    true_criteria: str | None = None
+    false_criteria: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("Question.id must be a non-empty string.")
         if not isinstance(self.instructions, str) or not self.instructions.strip():
             raise ValueError("NoulQuestion.instructions must be non-empty.")
+        if self.true_criteria is not None:
+            if not isinstance(self.true_criteria, str) or not self.true_criteria.strip():
+                raise ValueError("NoulQuestion.true_criteria must be a non-empty string when provided.")
+        if self.false_criteria is not None:
+            if not isinstance(self.false_criteria, str) or not self.false_criteria.strip():
+                raise ValueError("NoulQuestion.false_criteria must be a non-empty string when provided.")
 
     @property
     def question_type(self) -> Literal["noul"]:

@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 import httpx
 
 from ._adapter_utils import (
-    build_hardened_http_client,
+    ThreadLocalHttpClientPool,
     build_questions_wire_payload,
     default_profile_with_override,
     encode_image_base64,
@@ -61,12 +61,21 @@ class TypeSafeJevProvider:
             model_id=self._model,
             include_images=include_images,
         )
+        self._max_concurrency = max(1, min(16, int(max_concurrency)))
         self._include_images = self._profile.include_images_default
-        self._client = build_hardened_http_client(
+        self._client_pool = ThreadLocalHttpClientPool(
             timeout_seconds=timeout_seconds,
-            max_concurrency=max_concurrency,
+            max_concurrency=self._max_concurrency,
             transport=transport,
         )
+
+    @property
+    def _client(self) -> httpx.Client:
+        return self._client_pool.get()
+
+    @property
+    def max_concurrency(self) -> int:
+        return self._max_concurrency
 
     @property
     def model_id(self) -> str:
@@ -145,13 +154,13 @@ class TypeSafeJevProvider:
         payload: dict[str, Any] = {
             "model": self._model,
             "state": state_obj,
-            "questions": build_questions_wire_payload(supported_qs),
+            "questions": build_questions_wire_payload(supported_qs, noul_criteria_format="typesafe"),
         }
         if assets_obj:
             payload["assets"] = assets_obj
 
         raw, latency_ms, _status, err = post_json_with_retry(
-            self._client,
+            self._client_pool.get(),
             f"{self._base_url}/v1/systemone",
             headers=headers,
             payload=payload,
@@ -216,16 +225,17 @@ class TypeSafeJevProvider:
         self,
         items: Sequence[tuple[DecisionState, Sequence[DecisionQuestion]]],
         *,
-        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+        max_concurrency: int | None = None,
     ) -> list[DecisionBatchResult]:
+        eff_conc = self._max_concurrency if max_concurrency is None else max(1, int(max_concurrency))
         return run_bounded_batch(
             lambda pair: self.evaluate(pair[0], pair[1]),
             items,
-            max_concurrency=max_concurrency,
+            max_concurrency=eff_conc,
         )
 
     def close(self) -> None:
-        self._client.close()
+        self._client_pool.close()
 
     def __enter__(self) -> TypeSafeJevProvider:
         return self

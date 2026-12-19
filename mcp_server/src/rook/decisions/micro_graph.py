@@ -105,7 +105,7 @@ class MicroDecisionStage:
     stage_id: str
     build_item: BuildItemFn
     on_answer: OnAnswerFn | None = None
-    max_concurrency: int = DEFAULT_MAX_CONCURRENCY
+    max_concurrency: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,9 +234,15 @@ class MicroDecisionGraphRunner:
                 results: list[Any] = []
                 batch_error: str | None = None
                 try:
+                    raw_conc = getattr(provider, "max_concurrency", None)
+                    eff_concurrency = (
+                        stage.max_concurrency
+                        if stage.max_concurrency is not None
+                        else (int(raw_conc) if raw_conc is not None else DEFAULT_MAX_CONCURRENCY)
+                    )
                     raw_results = provider.evaluate_many(
                         batch_inputs,
-                        max_concurrency=stage.max_concurrency,
+                        max_concurrency=max(1, eff_concurrency),
                     )
                     results = list(raw_results) if raw_results is not None else []
                 except Exception as exc:

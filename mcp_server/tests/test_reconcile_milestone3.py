@@ -1768,6 +1768,272 @@ def test_wave2_scene_graph_geometry_features_schema_and_dispatch(monkeypatch: py
     asyncio.run(_run())
 
 
+def test_wave5a_revit_block_parsing_family_clustering_arrays_and_noise_prefilter(tmp_path: Path) -> None:
+    from rook.decisions import DecisionAnswer, DecisionBatchResult
+    from rook.decisions.calibration import get_calibration_profile
+    from rook.reconcile.intake import (
+        _block_cluster_key,
+        cluster_intake_objects,
+        parse_revit_block_name,
+        partition_deterministic_noise,
+        run_classify_and_tag,
+    )
+    from rook.reconcile.live_bridge import LiveSceneSnapshot
+    from rook.reconcile.models import CanonicalSnapshotRecord, ShapeMetrics
+
+    # 1. Conservative parser table test (including real Nordic names)
+    p1 = parse_revit_block_name("Rectangular Mullion - 50 x 150 mm-3634960-TEMP_ROOK_SOAK_SLICE")
+    assert p1 is not None
+    assert (p1.family, p1.type_name, p1.element_id, p1.family_key) == (
+        "Rectangular Mullion",
+        "50 x 150 mm",
+        "3634960",
+        "Rectangular Mullion - 50 x 150 mm",
+    )
+    p2 = parse_revit_block_name("LEX Exit Sign - EURO - Ceiling Mounted - OPA-2-3646818-TEMP_ROOK_SOAK_SLICE")
+    assert p2 is not None and p2.element_id == "3646818" and p2.family == "LEX Exit Sign"
+    p3 = parse_revit_block_name("Puu-alumiini-ikkuna A - IKK-1_16x25-2505759")
+    assert p3 is not None and p3.element_id == "2505759" and p3.view_name is None
+    assert parse_revit_block_name("CW_Mullion_Bay") is None
+    assert parse_revit_block_name("123456-789012") is None
+    assert parse_revit_block_name("Beam - W12-12345-Level 1 - Plan") is None  # '-' in view name -> conservative None
+
+    # 2. Revit family+type collapses distinct ElementIds with matching OBB, keeps distinct lengths separate
+    m1 = "81000000-0000-4000-8000-000000000001"
+    m2 = "81000000-0000-4000-8000-000000000002"
+    m3 = "81000000-0000-4000-8000-000000000003"
+    sb1 = "82000000-0000-4000-8000-000000000001"
+    ann1 = "82000000-0000-4000-8000-000000000002"
+    cv1 = "82000000-0000-4000-8000-000000000003"
+
+    def _blk(uid: str, bname: str, bbox_max: tuple[float, float, float], pitch: float = 0.0, obb_ext=(0.05, 0.15, 3.0)):
+        return CanonicalSnapshotRecord(
+            canonical_id=uid,
+            rhino_object_guid=uid,
+            geometry_type="InstanceReference",
+            layer_path="A3USLASI",
+            shape=ShapeMetrics((0.0, 0.0, 0.0), bbox_max),
+            block_name=bname,
+            obb_extents=obb_ext,
+            obb_pitch_deg=pitch,
+            obb_normal_pitch_deg=90.0 - pitch,
+        )
+
+    r1 = _blk(m1, "Rectangular Mullion - 50 x 150 mm-3634960-VIEW", (0.05, 0.15, 3.0))
+    r2 = _blk(m2, "Rectangular Mullion - 50 x 150 mm-3634961-VIEW", (0.05, 0.15, 3.2), obb_ext=(0.05, 0.15, 3.2))
+    r3 = _blk(m3, "Rectangular Mullion - 50 x 150 mm-3634962-VIEW", (0.8, 0.15, 0.05), pitch=90.0, obb_ext=(0.05, 0.15, 0.8))
+    assert _block_cluster_key(r1) == _block_cluster_key(r2) == ("revit_family", "Rectangular Mullion - 50 x 150 mm")
+
+    live = LiveSceneSnapshot(
+        document_serial_number=1,
+        host_generation_id="g1",
+        document_name="N.3dm",
+        document_path="",
+        units="Meters",
+        unit_scale=1.0,
+        records=[r1, r2, r3],
+    )
+    clusters, _, _ = cluster_intake_objects(live)
+    assert len(clusters) == 2
+    assert sorted(len(c.member_records) for c in clusters) == [1, 2]
+    # Raw block_name preserved untouched
+    assert {m.block_name for c in clusters for m in c.member_records} == {r1.block_name, r2.block_name, r3.block_name}
+
+    # 3. Deterministic noise pre-filter handles nested helper layers + annotation types, skips generic curves
+    noise_recs = [
+        CanonicalSnapshotRecord(sb1, sb1, "Curve", "Revit::Section Boxes", ShapeMetrics((0, 0, 0), (1, 1, 1))),
+        CanonicalSnapshotRecord(ann1, ann1, "Annotation", "A3USLASI", ShapeMetrics((0, 0, 0), (0.5, 0.5, 0.0))),
+        CanonicalSnapshotRecord(cv1, cv1, "Curve", "A3USLASI", ShapeMetrics((0, 0, 0), (2, 0, 0))),
+    ]
+    kept, noise_clusters = partition_deterministic_noise(noise_recs)
+    assert [r.rhino_object_guid for r in kept] == [cv1]
+    assert len(noise_clusters) == 2
+    assert all(nc["reason"] == "deterministic_non_3d_noise" for nc in noise_clusters)
+
+    # 4. Early return when layer filter matches ONLY Section Boxes MUST still emit unclassified noise
+    async def only_noise_rhino(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 5, "hostGenerationId": "g5", "units": "Meters", "name": "N.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 1,
+                    "objects": [{"id": sb1, "type": "Curve", "layer": "Section Boxes", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}}],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    early = asyncio.run(run_classify_and_tag(only_noise_rhino, {"dry_run": True, "layer": "Section Boxes"}))["data"]
+    assert early["cluster_count"] == 0
+    assert early["deterministic_noise_cluster_count"] == 1
+    assert early["deterministic_noise_object_count"] == 1
+    assert len(early["unclassified"]) == 1
+    assert early["unclassified"][0]["reason"] == "deterministic_non_3d_noise"
+
+    # 5. Live run_classify_and_tag surfaces advisory revit_element_ids, never stamps onto UserStrings, and populates Stage 1 block flags
+    written_us: list[dict[str, Any]] = []
+    seen_s1_state: list[dict[str, Any]] = []
+    seen_s1_true_crit: list[str] = []
+
+    async def mixed_rhino(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 6, "hostGenerationId": "g6", "units": "Meters", "name": "N.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 3,
+                    "objects": [
+                        {"id": m1, "type": "InstanceReference", "blockName": r1.block_name, "layer": "A3USLASI", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [0.05, 0.15, 3.0]}, "userStrings": {}},
+                        {"id": m2, "type": "InstanceReference", "blockName": r2.block_name, "layer": "A3USLASI", "mode": "normal", "layerLocked": False, "bbox": {"min": [1, 0, 0], "max": [1.05, 0.15, 3.2]}, "userStrings": {}},
+                        {"id": sb1, "type": "Curve", "layer": "Section Boxes", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {
+                "success": True,
+                "data": {
+                    "nodes": [
+                        {"id": m1, "obb": {"valid": True, "extents": [0.05, 0.15, 3.0], "pitchDeg": 0.0, "normalPitchDeg": 90.0, "yawDeg": 0.0, "volume": 0.0225}},
+                        {"id": m2, "obb": {"valid": True, "extents": [0.05, 0.15, 3.2], "pitchDeg": 0.0, "normalPitchDeg": 90.0, "yawDeg": 0.0, "volume": 0.024}},
+                    ],
+                    "edges": [],
+                },
+            }
+        if endpoint == "/scene/graph/geometry/features":
+            return {"success": False, "data": {"errorCode": "unsupported"}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/usertext/object-set-batch":
+            written_us.append(dict(data or {}))
+            return {
+                "success": True,
+                "data": {"updatedCount": 2, "updatedIds": [m1, m2], "skippedLockedIds": []},
+            }
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    class _JevStub:
+        provider_id = "typesafe_jev"
+        model_id = "jev-latest"
+        calibrated = True
+        max_concurrency = 8
+        calibration_profile = get_calibration_profile("typesafe_jev")
+
+        def evaluate_many(self, items, *, max_concurrency=None):
+            out = []
+            for st, qs in items:
+                q_ids = [q.id for q in qs]
+                if q_ids == ["is_architectural_element", "role"]:
+                    seen_s1_state.append(dict(st.state))
+                    seen_s1_true_crit.append(qs[0].true_criteria or "")
+                    # TypeSafe tau_yes=0.89 -> p_yes=0.90 MUST pass as confident_yes!
+                    out.append(
+                        DecisionBatchResult(
+                            answers={
+                                "is_architectural_element": DecisionAnswer("is_architectural_element", "noul", True, 0.90, 0.80, distribution={"true": 0.90, "false": 0.10}, calibrated=True, provider_id="typesafe_jev"),
+                                "role": DecisionAnswer("role", "choice", "CurtainMullion", 0.95, 0.90, distribution={"CurtainMullion": 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="typesafe_jev"),
+                            },
+                            provider_id="typesafe_jev",
+                            model_id="jev-latest",
+                            calibrated=True,
+                        )
+                    )
+                else:
+                    ans_map = {
+                        q.id: DecisionAnswer(q.id, "choice", q.options[0], 0.95, 0.90, distribution={q.options[0]: 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="typesafe_jev")
+                        for q in qs
+                    }
+                    out.append(DecisionBatchResult(answers=ans_map, provider_id="typesafe_jev", model_id="jev-latest", calibrated=True))
+            return out
+
+        def close(self):
+            pass
+
+    conv_dir = tmp_path / ".rook"
+    conv_dir.mkdir()
+    (conv_dir / "conventions.yaml").write_text(
+        """schema_version: 1
+name: "W5A"
+taxonomy:
+  subsystems:
+    Enclosure: "Curtain wall"
+  roles:
+    CurtainMullion: "Mullion"
+  categories:
+    CurtainPanels: "Panels"
+  material_intents:
+    Aluminum: "Aluminum"
+  role_defaults:
+    CurtainMullion:
+      category: CurtainPanels
+      material_intent: Aluminum
+""",
+        encoding="utf-8",
+    )
+    res_w5 = asyncio.run(
+        run_classify_and_tag(mixed_rhino, {"dry_run": False, "project_root": str(tmp_path)}, provider=_JevStub())
+    )["data"]
+    assert res_w5["cluster_count"] == 1 and res_w5["object_count"] == 2
+    assert res_w5["deterministic_noise_cluster_count"] == 1 and res_w5["deterministic_noise_object_count"] == 1
+    assert len(res_w5["auto_tagged"]) == 1
+    assert res_w5["auto_tagged"][0]["revit_element_ids"] == ["3634960", "3634961"]
+    assert res_w5["auto_tagged"][0]["revit_element_id_count"] == 2
+    assert seen_s1_state[0]["is_block_instance"] is True
+    assert seen_s1_state[0]["block_family"] == "Rectangular Mullion"
+    assert "NORMAL for blocks" in seen_s1_true_crit[0]
+    # Hard invariant: NEVER stamp revit_element_id onto Rhino UserStrings!
+    assert len(written_us) == 1
+    for batch in written_us:
+        for item in batch.get("items") or []:
+            assert not any("revit" in k.lower() for k in (item.get("userStrings") or {}))
+
+    # Verify rhythmic array merging across distinct Revit ElementIds of matching family_key
+    from rook.reconcile.intake import IntakeCluster, _merge_rhythmic_arrays
+
+    arr_recs = [
+        _blk(
+            f"83000000-0000-4000-8000-00000000000{i}",
+            f"Rectangular Mullion - 50 x 150 mm-363497{i}-VIEW",
+            (i * 1.5 + 0.05, 0.15, 3.0 if i < 2 else 5.0),
+            obb_ext=(0.05, 0.15, 3.0 if i < 2 else 5.0),
+        )
+        for i in range(3)
+    ]
+    arr_recs = [
+        CanonicalSnapshotRecord(
+            canonical_id=r.rhino_object_guid,
+            rhino_object_guid=r.rhino_object_guid,
+            geometry_type=r.geometry_type,
+            layer_path=r.layer_path,
+            shape=ShapeMetrics((i * 1.5, 0.0, -(1.5 if i < 2 else 2.5)), (i * 1.5 + 0.05, 0.15, (1.5 if i < 2 else 2.5))),
+            block_name=r.block_name,
+            obb_extents=r.obb_extents,
+            obb_pitch_deg=0.0,
+            obb_normal_pitch_deg=90.0,
+        )
+        for i, r in enumerate(arr_recs)
+    ]
+    live_arr = LiveSceneSnapshot(1, "g1", "N.3dm", "", "Meters", 1.0, records=arr_recs)
+    merged = _merge_rhythmic_arrays(
+        [
+            IntakeCluster("c_a", arr_recs[0], (arr_recs[0], arr_recs[1]), (), None),
+            IntakeCluster("c_b", arr_recs[2], (arr_recs[2],), (), None),
+        ],
+        live_arr,
+        None,
+        {r.rhino_object_guid: r for r in arr_recs},
+    )
+    assert len(merged) == 1 and len(merged[0].member_records) == 3
+    assert merged[0].array_pattern is not None
+
+
+
 
 
 

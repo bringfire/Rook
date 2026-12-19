@@ -1157,3 +1157,88 @@ def test_diff_renderer_skips_context_inside_panel_border_margin() -> None:
     )
     assert png is not None and len(png.data) > 500
 
+
+def test_wave5a_noul_criteria_wire_formats_thread_pool_and_concurrency() -> None:
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from rook.decisions import StructuredFallbackProvider
+    from rook.decisions._adapter_utils import ThreadLocalHttpClientPool, build_questions_wire_payload
+    from rook.decisions.provider import DEFAULT_MAX_CONCURRENCY
+
+    assert DEFAULT_MAX_CONCURRENCY == 8
+
+    # Validation rejects blank criteria strings
+    with pytest.raises(ValueError):
+        NoulQuestion(id="q", instructions="Ok?", true_criteria="   ")
+    with pytest.raises(ValueError):
+        NoulQuestion(id="q", instructions="Ok?", false_criteria="")
+
+    q_full = NoulQuestion(id="arch", instructions="Valid?", true_criteria="Solid", false_criteria="Debris")
+    q_half = NoulQuestion(id="half", instructions="Half?", true_criteria="Yes rule")
+    q_plain = NoulQuestion(id="plain", instructions="Plain?")
+
+    ts_wire = build_questions_wire_payload([q_full, q_half, q_plain], noul_criteria_format="typesafe")
+    assert ts_wire["arch"]["criteria"] == {"true": "Solid", "false": "Debris"}
+    assert ts_wire["half"]["criteria"] == {"true": "Yes rule"}
+    assert "criteria" not in ts_wire["plain"]
+
+    gm_wire = build_questions_wire_payload([q_full, q_half, q_plain], noul_criteria_format="gemini")
+    assert gm_wire["arch"]["criteria"] == {"true_description": "Solid", "false_description": "Debris"}
+    assert gm_wire["half"]["criteria"] == {"true_description": "Yes rule"}
+    assert "criteria" not in gm_wire["plain"]
+
+    with pytest.raises(ValueError, match="Unsupported noul_criteria_format"):
+        build_questions_wire_payload([q_full], noul_criteria_format="unknown")  # type: ignore[arg-type]
+
+    # StructuredFallbackProvider emits criteria in prompt and honors max_concurrency
+    seen_prompt: list[str] = []
+
+    def fake_completion(**kwargs):
+        seen_prompt.append(kwargs["messages"][0]["content"][0]["text"])
+        return {
+            "choices": [{"message": {"content": json.dumps({"arch": {"selected": True, "probability_yes": 0.9}})}}],
+        }
+
+    fb = StructuredFallbackProvider(
+        model="gemini/gemini-2.5-flash-lite",
+        api_key="AIzaFallback",
+        max_concurrency=6,
+        completion_fn=fake_completion,
+    )
+    assert fb.max_concurrency == 6
+    fb.evaluate(DecisionState(state={"x": 1}), [q_full])
+    assert '"criteria":{"false":"Debris","true":"Solid"}' in seen_prompt[0]
+
+    # ThreadLocalHttpClientPool: distinct clients across threads when transport=None, all closed on close()
+    pool = ThreadLocalHttpClientPool(timeout_seconds=5.0, max_concurrency=8, transport=None)
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        c_ids = list(ex.map(lambda _: id(pool.get()), range(2)))
+    assert len(set(c_ids)) == 2
+    tracked = list(pool._clients)
+    pool.close()
+    assert all(c.is_closed for c in tracked)
+    with pytest.raises(RuntimeError, match="closed"):
+        pool.get()
+
+    # Custom MockTransport shares one client instance
+    mock_transport = httpx.MockTransport(lambda req: httpx.Response(200, json={}))
+    shared_pool = ThreadLocalHttpClientPool(timeout_seconds=5.0, max_concurrency=4, transport=mock_transport)
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        s_ids = list(ex.map(lambda _: id(shared_pool.get()), range(2)))
+    assert len(set(s_ids)) == 1
+    shared_pool.close()
+
+    # ROOK_DECISION_MAX_CONCURRENCY propagates through create_decision_provider -> FallbackDecisionProvider
+    prov = create_decision_provider(
+        env={
+            "ROOK_DECISION_PROVIDER": "auto",
+            "GEMINI_API_KEY": "AIzaEnvKey1234567890",
+            "ROOK_DECISION_MAX_CONCURRENCY": "6",
+        }
+    )
+    assert prov is not None
+    assert prov.max_concurrency == 6
+    prov.close()
+
+

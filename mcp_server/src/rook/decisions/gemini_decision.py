@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 import httpx
 
 from ._adapter_utils import (
-    build_hardened_http_client,
+    ThreadLocalHttpClientPool,
     build_questions_wire_payload,
     default_profile_with_override,
     encode_image_base64,
@@ -57,11 +57,20 @@ class GeminiDecisionProvider:
         self._profile = default_profile_with_override(
             self.provider_id, model_id=self._model, include_images=True
         )
-        self._client = build_hardened_http_client(
+        self._max_concurrency = max(1, min(16, int(max_concurrency)))
+        self._client_pool = ThreadLocalHttpClientPool(
             timeout_seconds=timeout_seconds,
-            max_concurrency=max_concurrency,
+            max_concurrency=self._max_concurrency,
             transport=transport,
         )
+
+    @property
+    def _client(self) -> httpx.Client:
+        return self._client_pool.get()
+
+    @property
+    def max_concurrency(self) -> int:
+        return self._max_concurrency
 
     @property
     def model_id(self) -> str:
@@ -102,14 +111,14 @@ class GeminiDecisionProvider:
         payload = {
             "model": self._model,
             "input": input_blocks,
-            "questions": build_questions_wire_payload(questions),
+            "questions": build_questions_wire_payload(questions, noul_criteria_format="gemini"),
         }
         headers = {
             "x-goog-api-key": self._api_key,
             "Content-Type": "application/json",
         }
         raw, latency_ms, _status, err = post_json_with_retry(
-            self._client,
+            self._client_pool.get(),
             f"{self._base_url}/v1beta/decisions",
             headers=headers,
             payload=payload,
@@ -173,16 +182,17 @@ class GeminiDecisionProvider:
         self,
         items: Sequence[tuple[DecisionState, Sequence[DecisionQuestion]]],
         *,
-        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+        max_concurrency: int | None = None,
     ) -> list[DecisionBatchResult]:
+        eff_conc = self._max_concurrency if max_concurrency is None else max(1, int(max_concurrency))
         return run_bounded_batch(
             lambda pair: self.evaluate(pair[0], pair[1]),
             items,
-            max_concurrency=max_concurrency,
+            max_concurrency=eff_conc,
         )
 
     def close(self) -> None:
-        self._client.close()
+        self._client_pool.close()
 
     def __enter__(self) -> GeminiDecisionProvider:
         return self

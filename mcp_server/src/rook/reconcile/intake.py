@@ -6,11 +6,12 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import statistics
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import AbstractSet, Any, Mapping, Sequence
 
 from rook.decisions import (
     ChoiceQuestion,
@@ -63,6 +64,157 @@ class IntakeCluster:
     z_band_datum: str | None
     exact_contact: dict[str, Any] | None = None
     array_pattern: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedRevitBlockName:
+    family: str
+    type_name: str
+    element_id: str
+    view_name: str | None
+    family_key: str
+
+
+_REVIT_BLOCK_WITH_VIEW_RE = re.compile(r"^(?P<base>.+?)-(?P<eid>[0-9]{5,9})-(?P<view>[^-]+)$")
+_REVIT_BLOCK_NO_VIEW_RE = re.compile(r"^(?P<base>.+?)-(?P<eid>[0-9]{5,9})$")
+
+_DETERMINISTIC_NON_3D_TYPES: frozenset[str] = frozenset({
+    "Annotation",
+    "AnnotationDot",
+    "TextDot",
+    "Hatch",
+    "ClippingPlane",
+    "Light",
+    "TextEntity",
+    "DimLinear",
+    "DimAligned",
+    "Leader",
+})
+_HELPER_LAYER_LEAVES: frozenset[str] = frozenset({
+    "section boxes",
+    "defpoints",
+    "guides",
+})
+_GENERIC_NON_3D_TYPES: frozenset[str] = frozenset({
+    "Curve",
+    "Point",
+    "PointSet",
+})
+
+
+def parse_revit_block_name(block_name: str) -> ParsedRevitBlockName | None:
+    """Conservatively parse Revit DWG export block names (`<Family> - <Type>-<ElementId>[-<ViewName>]`)."""
+    raw = str(block_name or "").strip()
+    if not raw:
+        return None
+    m = _REVIT_BLOCK_WITH_VIEW_RE.match(raw)
+    view_name: str | None = None
+    if m is not None:
+        base = m.group("base").strip()
+        eid = m.group("eid")
+        view_raw = m.group("view").strip()
+        view_name = view_raw if view_raw else None
+    else:
+        m = _REVIT_BLOCK_NO_VIEW_RE.match(raw)
+        if m is None:
+            return None
+        base = m.group("base").strip()
+        eid = m.group("eid")
+    if not base:
+        return None
+    if " - " in base:
+        fam_raw, type_raw = base.split(" - ", 1)
+        family = fam_raw.strip()
+        type_name = type_raw.strip()
+    else:
+        family = base
+        type_name = ""
+    if not family or not any(ch.isalpha() for ch in family):
+        return None
+    family_key = f"{family} - {type_name}" if type_name else family
+    return ParsedRevitBlockName(
+        family=family,
+        type_name=type_name,
+        element_id=eid,
+        view_name=view_name,
+        family_key=family_key,
+    )
+
+
+def _block_cluster_key(rec: CanonicalSnapshotRecord) -> Any:
+    """Return `('revit_family', family_key)` for Revit `InstanceReference` blocks, else raw `block_name`."""
+    if rec.geometry_type == "InstanceReference" and rec.block_name:
+        parsed = parse_revit_block_name(rec.block_name)
+        if parsed is not None:
+            return ("revit_family", parsed.family_key)
+    return rec.block_name
+
+
+def _is_revit_family_block(rec: CanonicalSnapshotRecord) -> bool:
+    return isinstance(_block_cluster_key(rec), tuple)
+
+
+def _cluster_revit_telemetry(cluster: IntakeCluster) -> dict[str, Any]:
+    """Extract strictly advisory Revit ElementId telemetry from block names (never written to UserStrings)."""
+    eids: set[str] = set()
+    for m in cluster.member_records:
+        if m.geometry_type == "InstanceReference" and m.block_name:
+            parsed = parse_revit_block_name(m.block_name)
+            if parsed is not None:
+                eids.add(parsed.element_id)
+    if not eids:
+        return {}
+    sorted_eids = sorted(eids)
+    return {
+        "revit_element_ids": sorted_eids[:64],
+        "revit_element_id_count": len(sorted_eids),
+    }
+
+
+def _is_helper_layer(layer_path: str) -> bool:
+    leaf = str(layer_path or "").split("::")[-1].strip().lower()
+    return leaf in _HELPER_LAYER_LEAVES
+
+
+def _is_deterministic_non_3d_noise(rec: CanonicalSnapshotRecord) -> bool:
+    if rec.geometry_type in _DETERMINISTIC_NON_3D_TYPES:
+        return True
+    if rec.geometry_type in _GENERIC_NON_3D_TYPES and _is_helper_layer(rec.layer_path):
+        return True
+    return False
+
+
+def partition_deterministic_noise(
+    records: Sequence[CanonicalSnapshotRecord],
+) -> tuple[list[CanonicalSnapshotRecord], list[dict[str, Any]]]:
+    """Split unambiguous non-3D helper records into transparent `unclassified` entries (0 API calls)."""
+    kept: list[CanonicalSnapshotRecord] = []
+    noise_groups: dict[tuple[str, str], list[CanonicalSnapshotRecord]] = {}
+    for rec in records:
+        if _is_deterministic_non_3d_noise(rec):
+            noise_groups.setdefault((rec.layer_path, rec.geometry_type), []).append(rec)
+        else:
+            kept.append(rec)
+
+    noise_clusters: list[dict[str, Any]] = []
+    for layer_path, geom_type in sorted(noise_groups.keys()):
+        members = sorted(noise_groups[(layer_path, geom_type)], key=lambda r: r.rhino_object_guid)
+        raw_id = f"noise|{layer_path}|{geom_type}|" + "|".join(r.rhino_object_guid for r in members)
+        cid = "cls_noise_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:10]
+        noise_clusters.append(
+            {
+                "cluster_id": cid,
+                "member_count": len(members),
+                "object_ids": [r.rhino_object_guid for r in members],
+                "layer_path": layer_path,
+                "geometry_type": geom_type,
+                "proposed_tags": {},
+                "axes": {},
+                "reason": "deterministic_non_3d_noise",
+                "source": "deterministic_pre_filter",
+            }
+        )
+    return kept, noise_clusters
 
 
 def _quantize_dims(sh: ShapeMetrics | None, step_m: float = 0.02) -> tuple[int, int, int]:
@@ -362,8 +514,15 @@ def _tree_bfs_diameter(
 
 
 def _dims_section_compatible(a: CanonicalSnapshotRecord, b: CanonicalSnapshotRecord) -> bool:
-    if a.block_name or b.block_name:
-        return a.block_name == b.block_name
+    key_a = _block_cluster_key(a)
+    key_b = _block_cluster_key(b)
+    if key_a or key_b:
+        if key_a != key_b:
+            return False
+        # Non-Revit exact blocks remain matched by raw block_name alone; Revit family-keyed blocks
+        # also require compatible orientation and OBB dimensions so distinct assemblies never merge.
+        if not (isinstance(key_a, tuple) and isinstance(key_b, tuple)):
+            return True
     oa = _orientation_class_v2(a)
     ob = _orientation_class_v2(b)
     if oa != ob:
@@ -407,7 +566,7 @@ def _merge_rhythmic_arrays(
         skey = (
             rep.layer_path,
             rep.geometry_type,
-            rep.block_name,
+            _block_cluster_key(rep),
             _topology_bucket(rep),
             _curved_bucket(rep),
             _member_contact_signature(rep, live, exact_adjacency_by_id),
@@ -615,6 +774,7 @@ def cluster_intake_objects(
     only_untagged: bool = True,
     max_clusters: int = 50,
     exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    exclude_object_ids: AbstractSet[str] | None = None,
 ) -> tuple[list[IntakeCluster], list[str], int]:
     """Deterministically group untagged unlocked objects into coherent Wave-2 clusters."""
     want_ids: set[str] | None = None
@@ -628,6 +788,8 @@ def cluster_intake_objects(
         if gid in live.locked_object_ids:
             if want_ids is not None and gid in want_ids:
                 skipped_locked.append(gid)
+            continue
+        if exclude_object_ids and gid in exclude_object_ids:
             continue
         if want_ids is not None:
             if gid not in want_ids:
@@ -658,20 +820,24 @@ def cluster_intake_objects(
         z_band = _nearest_datum_name(rec.shape, live.revit_datums)
         topo_b = _topology_bucket(rec)
         curved_b = _curved_bucket(rec)
-        orient = "block" if rec.block_name else _orientation_class_v2(rec)
+        block_key = _block_cluster_key(rec)
+        is_revit_family = isinstance(block_key, tuple)
         eff_dims = _effective_dims_m(rec)
         contact_key = _member_contact_signature(rec, live, exact_adjacency_by_id)
-        if rec.block_name:
+        if rec.block_name and not is_revit_family:
+            orient = "block"
             dim_key: tuple[Any, ...] = ("block", rec.block_name)
-        elif _is_slender_dims(eff_dims) and eff_dims is not None:
-            d_min, d_mid, _ = eff_dims
-            dim_key = ("slender", int(round(d_min / 0.02)), int(round(d_mid / 0.02)))
         else:
-            dim_key = ("rigid", *_quantize_dims_tuple(eff_dims))
+            orient = _orientation_class_v2(rec)
+            if _is_slender_dims(eff_dims) and eff_dims is not None:
+                d_min, d_mid, _ = eff_dims
+                dim_key = ("slender", int(round(d_min / 0.02)), int(round(d_mid / 0.02)))
+            else:
+                dim_key = ("rigid", *_quantize_dims_tuple(eff_dims))
         key = (
             rec.layer_path,
             rec.geometry_type,
-            rec.block_name,
+            block_key,
             topo_b,
             curved_b,
             orient,
@@ -916,7 +1082,11 @@ def _build_cluster_base_state(
     is_open_planar_shell = bool(
         rep.is_solid is False and rep.curved_face_ratio is not None and rep.curved_face_ratio == 0.0
     )
-    is_non_3d_curve = rep.geometry_type in ("Curve", "Point", "PointSet")
+    is_non_3d_curve = rep.geometry_type in _GENERIC_NON_3D_TYPES
+    is_non_3d_noise = is_non_3d_curve or rep.geometry_type in _DETERMINISTIC_NON_3D_TYPES
+    is_reference_layer = _is_helper_layer(rep.layer_path)
+    is_block_instance = rep.geometry_type == "InstanceReference" or bool(rep.block_name)
+    parsed_block = parse_revit_block_name(rep.block_name) if (is_block_instance and rep.block_name) else None
     is_periodic_array = bool(cluster.array_pattern)
     is_uncapped_3d_shell = bool(
         rep.is_solid is False
@@ -942,6 +1112,10 @@ def _build_cluster_base_state(
         "layer_path": rep.layer_path,
         "geometry_type": rep.geometry_type,
         "block_name": rep.block_name or None,
+        "is_block_instance": is_block_instance,
+        "block_family": parsed_block.family if parsed_block is not None else None,
+        "block_type": (parsed_block.type_name or None) if parsed_block is not None else None,
+        "block_family_key": parsed_block.family_key if parsed_block is not None else None,
         "orientation_class": orient_cls,
         "obb_pitch_deg": round(rep.obb_pitch_deg, 2) if rep.obb_pitch_deg is not None else None,
         "obb_normal_pitch_deg": round(rep.obb_normal_pitch_deg, 2) if rep.obb_normal_pitch_deg is not None else None,
@@ -952,6 +1126,8 @@ def _build_cluster_base_state(
         "curved_face_ratio": round(rep.curved_face_ratio, 4) if rep.curved_face_ratio is not None else None,
         "is_open_planar_shell": is_open_planar_shell,
         "is_non_3d_curve": is_non_3d_curve,
+        "is_non_3d_noise": is_non_3d_noise,
+        "is_reference_layer": is_reference_layer,
         "is_periodic_array": is_periodic_array,
         "is_uncapped_3d_shell": is_uncapped_3d_shell,
         "is_isolated_flat_sheet": is_isolated_flat_sheet,
@@ -1086,11 +1262,17 @@ _STAGE1_KEYS = (
     "layer_path",
     "geometry_type",
     "block_name",
+    "is_block_instance",
+    "block_family",
+    "block_type",
+    "block_family_key",
     "is_solid",
     "is_closed",
     "curved_face_ratio",
     "is_open_planar_shell",
     "is_non_3d_curve",
+    "is_non_3d_noise",
+    "is_reference_layer",
     "is_periodic_array",
     "is_uncapped_3d_shell",
     "is_isolated_flat_sheet",
@@ -1109,6 +1291,10 @@ _STAGE2_ROLE_KEYS = (
     "layer_path",
     "geometry_type",
     "block_name",
+    "is_block_instance",
+    "block_family",
+    "block_type",
+    "block_family_key",
     "orientation_class",
     "obb_pitch_deg",
     "obb_normal_pitch_deg",
@@ -1133,6 +1319,21 @@ _STAGE2_ROLE_KEYS = (
     "neighbor_roles",
     "z_band",
 )
+
+_STAGE1_AND_ROLE_KEYS = tuple(dict.fromkeys((*_STAGE1_KEYS, *_STAGE2_ROLE_KEYS)))
+
+
+def _find_stage_answer(
+    ctx: MicroDecisionItemContext,
+    legacy_stage_id: str,
+    question_id: str,
+) -> tuple[DecisionAnswer | None, float | None]:
+    """Lookup `(answer, entropy_bits)` explicitly by `question_id` (safe for multi-question stages)."""
+    for st_id in ("screen_and_role", legacy_stage_id):
+        rec = ctx.stage_answers.get(st_id)
+        if rec is not None and question_id in rec.answers:
+            return rec.answers.get(question_id), rec.entropies_bits.get(question_id)
+    return None, None
 
 _STAGE3_SUBSYSTEM_KEYS = (
     "cluster_id",
@@ -1188,8 +1389,7 @@ def _build_scene_zone_summary(
             dist_xy = float("inf") if t_valid else 0.0
             xy = None
 
-        role_rec = other.stage_answers.get("role")
-        role_ans = role_rec.answer if role_rec is not None else None
+        role_ans, _ = _find_stage_answer(other, "role", "role")
         role_sel = str(role_ans.selected) if (role_ans and role_ans.selected is not None) else "UNCLASSIFIED"
         role_p = round(float(role_ans.probability), 3) if role_ans else 0.0
         entry = {
@@ -1216,67 +1416,53 @@ def _build_intake_micro_stages(
     taxonomy: ProjectTaxonomy,
     *,
     include_images: bool,
+    intake_tau_yes: float | None = None,
 ) -> tuple[MicroDecisionStage, ...]:
-    """Build the 3-stage (+ conditional Stage 4 fallback) composable intake Micro-Decision DAG."""
+    """Build the Companion-Noul batched intake Micro-Decision DAG (`screen_and_role` -> `subsystem` -> `metadata_fallback`)."""
 
-    def _build_stage1(
+    def _build_screen_and_role(
         ctx: MicroDecisionItemContext,
         _all: Sequence[MicroDecisionItemContext],
-    ) -> tuple[DecisionState, NoulQuestion]:
-        base = ctx.payload["base_state"]
-        st = _project_state(base, _STAGE1_KEYS)
-        q = NoulQuestion(
-            id="is_architectural_element",
-            instructions=(
-                "Is this cluster valid architectural or structural building geometry? "
-                "Answer TRUE for closed solid framing/plates/columns/beams/braces/ribs, "
-                "curved 3D architectural panels or SubDs (curved_face_ratio > 0 with dims_m[0] > 0.01), "
-                "valid BIM blocks, or flat planar glazing/louver sheets in a periodic array (is_periodic_array=true) "
-                "or touching structural neighbor_roles. "
-                "Answer FALSE for CAD modeling defects or debris: 2D construction curves/points (is_non_3d_curve=true), "
-                "coincident duplicate geometry (coincident_duplicate_ratio > 0), "
-                "uncapped hollow planar 3D extrusions (is_uncapped_3d_shell=true, even if arrayed), "
-                "or isolated floating flat construction patches (is_isolated_flat_sheet=true)."
-            ),
-        )
-        return DecisionState(state=st, images=(), state_id=ctx.item_id), q
-
-    def _on_stage1(
-        ctx: MicroDecisionItemContext,
-        answers: Mapping[str, DecisionAnswer],
-        profile: ProviderCalibrationProfile,
-    ) -> None:
-        ans = answers.get("is_architectural_element")
-        if ans is None:
-            ctx.flags["stage1_gate"] = "borderline"
-            return
-        gate = evaluate_noul_gate(ans, profile)
-        ctx.flags["stage1_gate"] = gate
-        if gate == "confident_no":
-            ctx.halted = True
-            ctx.halt_stage_id = "is_architectural_element"
-            ctx.halt_reason = "stage1_non_architectural_short_circuit"
-
-    def _build_stage2(
-        ctx: MicroDecisionItemContext,
-        _all: Sequence[MicroDecisionItemContext],
-    ) -> tuple[DecisionState, ChoiceQuestion]:
+    ) -> tuple[DecisionState, tuple[NoulQuestion, ChoiceQuestion]]:
         cluster: IntakeCluster = ctx.payload["cluster"]
         base = ctx.payload["base_state"]
-        st = _project_state(base, _STAGE2_ROLE_KEYS)
+        st = _project_state(base, _STAGE1_AND_ROLE_KEYS)
         # Only attach axis-aligned 3-view PNG when native Tier-1 OBB is absent; axis-aligned AABBs
         # visually contradict rotated/inclined OBB geometry and degrade confidence.
         attach_three_view = include_images and cluster.representative.obb_extents is None
         img = _render_cluster_three_view(cluster, live) if attach_three_view else None
-        q = ChoiceQuestion(
+        noul_q = NoulQuestion(
+            id="is_architectural_element",
+            instructions=(
+                "Is this cluster valid architectural or structural building geometry "
+                "rather than CAD debris, modeling defects, or helper lines?"
+            ),
+            true_criteria=(
+                "Valid building geometry: closed solid framing/columns/beams/braces/slabs/walls/ribs; "
+                "curved 3D architectural panels or SubDs (curved_face_ratio > 0 with dims_m[0] > 0.01); "
+                "InstanceReference BIM/Revit blocks (is_block_instance=true — null is_solid, is_closed, "
+                "curved_face_ratio, and fill_ratio are NORMAL for blocks and must NOT be penalized); "
+                "or flat planar glazing/louver sheets in a periodic array (is_periodic_array=true) "
+                "or touching structural neighbor_roles."
+            ),
+            false_criteria=(
+                "CAD modeling defects, non-3D annotations, or debris: 2D construction curves/points/helpers "
+                "(is_non_3d_noise=true or is_reference_layer=true), coincident duplicate geometry "
+                "(coincident_duplicate_ratio > 0), uncapped hollow planar 3D extrusions "
+                "(is_uncapped_3d_shell=true, even if arrayed), or isolated floating flat construction patches "
+                "(is_isolated_flat_sheet=true)."
+            ),
+        )
+        role_q = ChoiceQuestion(
             id="role",
             instructions=(
                 "Assign the physical BIM element role matching dims_m (true OBB extents), "
                 "orientation_class + obb_pitch_deg (vertical/<=20 deg for columns & vertical louvers; "
                 "inclined 20..70 deg with square/slender section for sloped diagonal braces even in structural grids; "
                 "horizontal/>=70 deg for beams), cross-section proportions (square/compact vs thin blade vs thin plate), "
-                "is_solid/fill_ratio, curved_face_ratio/geometry_type (curved ribs, open NURBS panels, SubD soffits), "
-                "and periodic array geometry (vertical thin rectangular blades with array_pattern / array_yaw_span_deg > 0 / "
+                "block_family/block_type when present, is_solid/fill_ratio, curved_face_ratio/geometry_type "
+                "(curved ribs, open NURBS panels, SubD soffits), and periodic array geometry "
+                "(vertical thin rectangular blades with array_pattern / array_yaw_span_deg > 0 / "
                 "varying member_length_range_m indicate vertical solar louvers or fins). "
                 "Scope of exact_contact: distinguish touching connections ('touch') from unattached 50mm decoys ('decoy') "
                 "ONLY for compact plates/brackets (dims_m[2] <= 1.0m); status=='isolated' on taller elements (>1.0m) "
@@ -1287,7 +1473,23 @@ def _build_intake_micro_stages(
             escape_options=("UNCLASSIFIED",),
             require_escape=True,
         )
-        return DecisionState(state=st, images=(img,) if img else (), state_id=ctx.item_id), q
+        return DecisionState(state=st, images=(img,) if img else (), state_id=ctx.item_id), (noul_q, role_q)
+
+    def _on_screen_and_role(
+        ctx: MicroDecisionItemContext,
+        answers: Mapping[str, DecisionAnswer],
+        profile: ProviderCalibrationProfile,
+    ) -> None:
+        ans = answers.get("is_architectural_element")
+        if ans is None:
+            ctx.flags["stage1_gate"] = "borderline"
+            return
+        gate = evaluate_noul_gate(ans, profile, tau_yes=intake_tau_yes)
+        ctx.flags["stage1_gate"] = gate
+        if gate == "confident_no":
+            ctx.halted = True
+            ctx.halt_stage_id = "is_architectural_element"
+            ctx.halt_reason = "stage1_non_architectural_short_circuit"
 
     def _build_stage3(
         ctx: MicroDecisionItemContext,
@@ -1296,8 +1498,7 @@ def _build_intake_micro_stages(
         cluster: IntakeCluster = ctx.payload["cluster"]
         base = ctx.payload["base_state"]
         st = _project_state(base, _STAGE3_SUBSYSTEM_KEYS)
-        role_rec = ctx.stage_answers.get("role")
-        role_ans = role_rec.answer if role_rec is not None else None
+        role_ans, _ = _find_stage_answer(ctx, "role", "role")
         st["stage2_role"] = {
             "selected": role_ans.selected if role_ans else None,
             "probability": round(float(role_ans.probability), 4) if role_ans else 0.0,
@@ -1320,8 +1521,7 @@ def _build_intake_micro_stages(
                 if other.halted or other.item_id == ctx.item_id:
                     continue
                 oc: IntakeCluster = other.payload["cluster"]
-                or_rec = other.stage_answers.get("role")
-                or_ans = or_rec.answer if or_rec is not None else None
+                or_ans, _ = _find_stage_answer(other, "role", "role")
                 lbl = str(or_ans.selected) if (or_ans and or_ans.selected) else "UNK"
                 osh = [m.shape for m in oc.member_records if m.shape is not None and m.shape.is_valid]
                 if osh:
@@ -1353,8 +1553,7 @@ def _build_intake_micro_stages(
         ctx: MicroDecisionItemContext,
         _all: Sequence[MicroDecisionItemContext],
     ) -> tuple[DecisionState, Sequence[ChoiceQuestion]] | None:
-        role_rec = ctx.stage_answers.get("role")
-        role_ans = role_rec.answer if role_rec is not None else None
+        role_ans, _ = _find_stage_answer(ctx, "role", "role")
         selected_role = str(role_ans.selected) if (role_ans and role_ans.selected is not None) else ""
         if not selected_role or selected_role == "UNCLASSIFIED":
             return None
@@ -1410,11 +1609,10 @@ def _build_intake_micro_stages(
 
     return (
         MicroDecisionStage(
-            stage_id="is_architectural_element",
-            build_item=_build_stage1,
-            on_answer=_on_stage1,
+            stage_id="screen_and_role",
+            build_item=_build_screen_and_role,
+            on_answer=_on_screen_and_role,
         ),
-        MicroDecisionStage(stage_id="role", build_item=_build_stage2),
         MicroDecisionStage(stage_id="subsystem", build_item=_build_stage3),
         MicroDecisionStage(stage_id="metadata_fallback", build_item=_build_stage4),
     )
@@ -1545,6 +1743,13 @@ async def run_classify_and_tag(
                 continue
         probe_pool.append(rec)
 
+    probe_pool, noise_clusters = partition_deterministic_noise(probe_pool)
+    noise_object_ids = {
+        oid for nc in noise_clusters for oid in (nc.get("object_ids") or ())
+    }
+    deterministic_noise_cluster_count = len(noise_clusters)
+    deterministic_noise_object_count = len(noise_object_ids)
+
     exact_adj_by_id: dict[str, dict[str, Any]] = {}
     probe_ids = _select_connection_candidates(probe_pool, live, max_probe=64)
     if probe_ids:
@@ -1567,6 +1772,7 @@ async def run_classify_and_tag(
         only_untagged=only_untagged,
         max_clusters=max_clusters,
         exact_adjacency_by_id=exact_adj_by_id if exact_adj_by_id else None,
+        exclude_object_ids=noise_object_ids if noise_object_ids else None,
     )
 
     warnings = [*live.warnings, *taxonomy.warnings]
@@ -1579,7 +1785,12 @@ async def run_classify_and_tag(
             "success": True,
             "data": {
                 "dry_run": dry_run,
-                "message": "No untagged unlocked objects matched the selection.",
+                "message": (
+                    f"Filtered {deterministic_noise_object_count} non-3D helper object(s) into "
+                    f"{deterministic_noise_cluster_count} unclassified noise group(s); no architectural objects matched."
+                    if deterministic_noise_object_count
+                    else "No untagged unlocked objects matched the selection."
+                ),
                 "nextAction": "Check locked layers or widen your selection if you expected objects here.",
                 "document_serial_number": live.document_serial_number,
                 "host_generation_id": live.host_generation_id,
@@ -1587,9 +1798,11 @@ async def run_classify_and_tag(
                 "conventions_source": taxonomy.source_path or taxonomy.source_name,
                 "cluster_count": 0,
                 "object_count": 0,
+                "deterministic_noise_cluster_count": deterministic_noise_cluster_count,
+                "deterministic_noise_object_count": deterministic_noise_object_count,
                 "auto_tagged": [],
                 "needs_confirmation": [],
-                "unclassified": [],
+                "unclassified": list(noise_clusters),
                 "skipped_locked_ids": skipped_locked,
                 "deferred_clusters": deferred_clusters,
                 "warnings": warnings,
@@ -1613,9 +1826,19 @@ async def run_classify_and_tag(
 
     auto_tagged: list[dict[str, Any]] = []
     needs_confirmation: list[dict[str, Any]] = []
-    unclassified: list[dict[str, Any]] = []
+    unclassified: list[dict[str, Any]] = list(noise_clusters)
     cluster_by_id = {c.cluster_id: c for c in clusters}
     proposed_tags_by_cluster: dict[str, dict[str, str]] = {}
+    intake_tau_auto = (
+        max(0.82, round(float(prof.tau_auto) - 0.06, 4))
+        if prof.calibrated
+        else None
+    )
+    intake_delta_auto = (
+        max(0.70, round(float(prof.delta_auto) - 0.10, 4))
+        if prof.calibrated
+        else None
+    )
 
     total_wall_ms = 0.0
     total_latency_ms = 0.0
@@ -1666,27 +1889,32 @@ async def run_classify_and_tag(
     run_result = None
     try:
         if eff_provider is not None:
-            stages = _build_intake_micro_stages(live, taxonomy, include_images=use_imgs)
+            stages = _build_intake_micro_stages(
+                live,
+                taxonomy,
+                include_images=use_imgs,
+                intake_tau_yes=intake_tau_auto,
+            )
             runner = MicroDecisionGraphRunner()
-            run_result = runner.run(eff_provider, graph_items, stages)
+            run_result = await asyncio.to_thread(runner.run, eff_provider, graph_items, stages)
     finally:
         if owns_provider and eff_provider is not None:
             eff_provider.close()
 
     if run_result is None:
         for cluster in clusters:
-            needs_confirmation.append(
-                {
-                    "cluster_id": cluster.cluster_id,
-                    "member_count": len(cluster.member_records),
-                    "object_ids": [r.rhino_object_guid for r in cluster.member_records],
-                    "layer_path": cluster.representative.layer_path,
-                    "geometry_type": cluster.representative.geometry_type,
-                    "proposed_tags": {},
-                    "reason": "decision_provider_unconfigured",
-                    "message": "No decision model is configured, so this group was routed for manual review.",
-                }
-            )
+            entry: dict[str, Any] = {
+                "cluster_id": cluster.cluster_id,
+                "member_count": len(cluster.member_records),
+                "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                "layer_path": cluster.representative.layer_path,
+                "geometry_type": cluster.representative.geometry_type,
+                "proposed_tags": {},
+                "reason": "decision_provider_unconfigured",
+                "message": "No decision model is configured, so this group was routed for manual review.",
+            }
+            entry.update(_cluster_revit_telemetry(cluster))
+            needs_confirmation.append(entry)
             proposed_tags_by_cluster[cluster.cluster_id] = {}
     else:
         total_wall_ms = float(run_result.total_wall_latency_ms)
@@ -1699,8 +1927,8 @@ async def run_classify_and_tag(
         for ctx in run_result.contexts:
             cluster = ctx.payload["cluster"]
             cid = cluster.cluster_id
-            s1_rec = ctx.stage_answers.get("is_architectural_element")
-            s1_ans = s1_rec.answer if s1_rec is not None else None
+            revit_tel = _cluster_revit_telemetry(cluster)
+            s1_ans, s1_entropy = _find_stage_answer(ctx, "is_architectural_element", "is_architectural_element")
             stage1_gate = str(ctx.flags.get("stage1_gate") or "borderline")
             stage1_gate_counts[stage1_gate] = stage1_gate_counts.get(stage1_gate, 0) + 1
 
@@ -1713,7 +1941,7 @@ async def run_classify_and_tag(
                         if (s1_ans and s1_ans.runner_up_margin is not None)
                         else None
                     ),
-                    "entropy_bits": s1_rec.entropy_bits if s1_rec is not None else None,
+                    "entropy_bits": s1_entropy,
                     "gate": stage1_gate,
                     "calibrated": s1_ans.calibrated if s1_ans else False,
                     "source": "micro_decision",
@@ -1732,36 +1960,26 @@ async def run_classify_and_tag(
                         "source": "short_circuited",
                     }
                 proposed_tags_by_cluster[cid] = {}
-                unclassified.append(
-                    {
-                        "cluster_id": cid,
-                        "member_count": len(cluster.member_records),
-                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
-                        "layer_path": cluster.representative.layer_path,
-                        "geometry_type": cluster.representative.geometry_type,
-                        "proposed_tags": {},
-                        "axes": scores,
-                        "reason": ctx.halt_reason or "stage1_non_architectural_short_circuit",
-                    }
-                )
+                halt_entry: dict[str, Any] = {
+                    "cluster_id": cid,
+                    "member_count": len(cluster.member_records),
+                    "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                    "layer_path": cluster.representative.layer_path,
+                    "geometry_type": cluster.representative.geometry_type,
+                    "proposed_tags": {},
+                    "axes": scores,
+                    "reason": ctx.halt_reason or "stage1_non_architectural_short_circuit",
+                }
+                halt_entry.update(revit_tel)
+                unclassified.append(halt_entry)
                 continue
 
             dispositions: dict[str, str] = {}
             proposed: dict[str, str] = {}
-            intake_tau_auto = (
-                max(0.82, round(float(prof.tau_auto) - 0.06, 4))
-                if prof.calibrated
-                else None
-            )
-            intake_delta_auto = (
-                max(0.70, round(float(prof.delta_auto) - 0.10, 4))
-                if prof.calibrated
-                else None
-            )
 
             for st_key in ("role", "subsystem"):
-                st_rec = ctx.stage_answers.get(st_key)
-                ans = (st_rec.answer if st_rec is not None else None) or DecisionAnswer(
+                ans_found, ent_found = _find_stage_answer(ctx, st_key, st_key)
+                ans = ans_found or DecisionAnswer(
                     question_id=st_key,
                     question_type="choice",
                     selected=None,
@@ -1782,7 +2000,7 @@ async def run_classify_and_tag(
                     "selected": ans.selected,
                     "probability": round(float(ans.probability), 4),
                     "margin": round(float(ans.runner_up_margin), 4) if ans.runner_up_margin is not None else None,
-                    "entropy_bits": st_rec.entropy_bits if st_rec is not None else None,
+                    "entropy_bits": ent_found,
                     "disposition": disp,
                     "calibrated": ans.calibrated,
                     "source": "micro_decision",
@@ -1847,30 +2065,30 @@ async def run_classify_and_tag(
                     if scores[ax]["source"] != "role_default" and dispositions[ax] != "tag_auto":
                         proposed.pop(ax, None)
                 proposed_tags_by_cluster[cid] = dict(proposed)
-                auto_tagged.append(
-                    {
-                        "cluster_id": cid,
-                        "member_count": len(cluster.member_records),
-                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
-                        "layer_path": cluster.representative.layer_path,
-                        "geometry_type": cluster.representative.geometry_type,
-                        "proposed_tags": proposed,
-                        "axes": scores,
-                    }
-                )
+                auto_entry: dict[str, Any] = {
+                    "cluster_id": cid,
+                    "member_count": len(cluster.member_records),
+                    "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                    "layer_path": cluster.representative.layer_path,
+                    "geometry_type": cluster.representative.geometry_type,
+                    "proposed_tags": proposed,
+                    "axes": scores,
+                }
+                auto_entry.update(revit_tel)
+                auto_tagged.append(auto_entry)
             elif dispositions["role"] == "unclassified" and dispositions["subsystem"] == "unclassified":
                 proposed_tags_by_cluster[cid] = dict(proposed)
-                unclassified.append(
-                    {
-                        "cluster_id": cid,
-                        "member_count": len(cluster.member_records),
-                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
-                        "layer_path": cluster.representative.layer_path,
-                        "geometry_type": cluster.representative.geometry_type,
-                        "proposed_tags": proposed,
-                        "axes": scores,
-                    }
-                )
+                uncl_entry: dict[str, Any] = {
+                    "cluster_id": cid,
+                    "member_count": len(cluster.member_records),
+                    "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                    "layer_path": cluster.representative.layer_path,
+                    "geometry_type": cluster.representative.geometry_type,
+                    "proposed_tags": proposed,
+                    "axes": scores,
+                }
+                uncl_entry.update(revit_tel)
+                unclassified.append(uncl_entry)
             else:
                 reason = (
                     "uncalibrated_provider_requires_batch_approval"
@@ -1882,18 +2100,18 @@ async def run_classify_and_tag(
                     )
                 )
                 proposed_tags_by_cluster[cid] = dict(proposed)
-                needs_confirmation.append(
-                    {
-                        "cluster_id": cid,
-                        "member_count": len(cluster.member_records),
-                        "object_ids": [r.rhino_object_guid for r in cluster.member_records],
-                        "layer_path": cluster.representative.layer_path,
-                        "geometry_type": cluster.representative.geometry_type,
-                        "proposed_tags": proposed,
-                        "axes": scores,
-                        "reason": reason,
-                    }
-                )
+                conf_entry: dict[str, Any] = {
+                    "cluster_id": cid,
+                    "member_count": len(cluster.member_records),
+                    "object_ids": [r.rhino_object_guid for r in cluster.member_records],
+                    "layer_path": cluster.representative.layer_path,
+                    "geometry_type": cluster.representative.geometry_type,
+                    "proposed_tags": proposed,
+                    "axes": scores,
+                    "reason": reason,
+                }
+                conf_entry.update(revit_tel)
+                needs_confirmation.append(conf_entry)
 
         decision_telemetry = run_result.to_telemetry_dict()
         decision_telemetry["stage1_gate_counts"] = dict(stage1_gate_counts)
@@ -2072,6 +2290,8 @@ async def run_classify_and_tag(
             "degraded_calls": degraded_calls,
             "cluster_count": len(clusters),
             "object_count": sum(len(c.member_records) for c in clusters),
+            "deterministic_noise_cluster_count": deterministic_noise_cluster_count,
+            "deterministic_noise_object_count": deterministic_noise_object_count,
             "auto_tagged": auto_tagged,
             "needs_confirmation": remaining_confirmation,
             "unclassified": unclassified,
