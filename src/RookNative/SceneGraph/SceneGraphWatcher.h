@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <unordered_map>
+
 #include "SceneGraph/SceneGraphModels.h"
 
 namespace Rook { class CSceneGraph; }
@@ -52,5 +54,5 @@ private:
                                            Rook::ObjectEvent::Type eventType);
 
     Rook::CSceneGraph& m_owner;
-    int m_openDepth = 0; // Main-thread-only nesting guard for OnBeginOpenDocument/OnEndOpenDocument
+    std::unordered_map<unsigned int, int> m_openDepthByDoc; // Main-thread-only per-doc nesting guard
 };

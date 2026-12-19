@@ -251,7 +251,15 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objec
     evaluated.lengthUnit = ex.lengthUnit.empty() ? "unknown" : ex.lengthUnit;
     evaluated.areaUnit = evaluated.lengthUnit + "^2";
 
-    {
+    bool hitBudgetTimeout = false;
+    for (const std::string& d : evaluated.diagnostics) {
+        if (d.rfind("engine:budget_exceeded_ms:", 0) == 0) {
+            hitBudgetTimeout = true;
+            break;
+        }
+    }
+
+    if (!hitBudgetTimeout) {
         std::lock_guard<std::mutex> lk(m_cacheMutex);
         // re-check sequence (could have advanced while extracting); only cache if current.
         if (q.graphSequence == m_lastSeenSequence) {

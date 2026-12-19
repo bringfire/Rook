@@ -1025,6 +1025,7 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
         // (import_ACAD.rhp) ignores ModeFlag::BatchMode and blocks in GetStringProxy when
         // OptionsDictionary() is empty.
         bool readOk = false;
+        pDoc->ClearReadFileResult();
         if (is3dm)
         {
             CRhinoFileReadOptions fro = CRhinoFileReadOptions::ImportModelDefaults;
@@ -1073,9 +1074,10 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
             return wr;
         }
 
-        // Tolerance-drift guardrail: warn when >10% drift; restore only if explicitly opted in.
-        const bool tolDrifted = (tolBefore > 0.0 && tolAfter > 0.0 &&
-            (std::fabs(tolAfter - tolBefore) / tolBefore) > 0.10);
+        // Tolerance-drift guardrail: warn when >10% drift or non-positive/non-finite; restore only if opted in.
+        const bool tolDrifted = (tolBefore > 0.0 &&
+            (!std::isfinite(tolAfter) || tolAfter <= 0.0 ||
+             (std::fabs(tolAfter - tolBefore) / tolBefore) > 0.10));
         bool tolRestored = false;
         nlohmann::json warnings = nlohmann::json::array();
         if (tolDrifted)

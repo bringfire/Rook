@@ -274,7 +274,8 @@ ExactAdjacencyCore OcctAdjacencyEngine::Evaluate(
         if (budgetExceeded) {
             hadPartialSkip = true;
             core.capped = true;
-            core.candidates[candIdx].capability = Capability::PartialExactBrep;
+            if (candCount > 0 && CapRank(core.candidates[candIdx].capability) < CapRank(Capability::PartialExactBrep))
+                core.candidates[candIdx].capability = Capability::PartialExactBrep;
             core.diagnostics.push_back("engine:budget_exceeded_ms:" + std::to_string(budgetMs));
         }
 

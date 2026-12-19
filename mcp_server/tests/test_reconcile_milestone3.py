@@ -1742,8 +1742,46 @@ def test_wave2_orthogonal_clustering_contact_split_and_rhythmic_array_merge(tmp_
 
     asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=250))
     asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=1))
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=99999))
+    asyncio.run(fetch_exact_adjacency_async(_mock_adj_rhino, flush_plate.rhino_object_guid, max_candidates=16, budget_ms=None))
     assert seen_adj_payloads[0]["maxCandidates"] == 16 and seen_adj_payloads[0]["budgetMs"] == 250
     assert seen_adj_payloads[1]["budgetMs"] == 10
+    assert seen_adj_payloads[2]["budgetMs"] == 30000
+    assert "budgetMs" not in seen_adj_payloads[3]
+
+    # Wave 5B Astra #1: partial_exact_brep or capped=True with empty edges must NOT infer "decoy"
+    from rook.reconcile.intake import _member_contact_signature
+
+    sig_partial, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {decoy_plate.rhino_object_guid: {"source_capability": "partial_exact_brep", "capped": False, "edges": []}},
+    )
+    sig_capped, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {decoy_plate.rhino_object_guid: {"source_capability": "exact_brep", "capped": True, "edges": []}},
+    )
+    sig_complete, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {decoy_plate.rhino_object_guid: {"source_capability": "exact_brep", "capped": False, "edges": []}},
+    )
+    sig_partial_touch, _ = _member_contact_signature(
+        decoy_plate,
+        live_big,
+        {
+            decoy_plate.rhino_object_guid: {
+                "source_capability": "partial_exact_brep",
+                "capped": True,
+                "edges": [{"target_id": u_locked, "shared_area_m2": 0.05}],
+            }
+        },
+    )
+    assert sig_partial != "decoy"
+    assert sig_capped != "decoy"
+    assert sig_complete == "decoy"
+    assert sig_partial_touch == "touch"
 
 
 def test_wave2_scene_graph_geometry_features_schema_and_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:

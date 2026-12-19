@@ -346,9 +346,11 @@ def _member_contact_signature(
                 for e in touch_edges
             )
             return ("touch", touches_locked)
-        if live.scene_neighbors.get(rec.rhino_object_guid):
-            return ("decoy", False)
-        return ("isolated", False)
+        # Only infer negative contact ("decoy" / "isolated") when the exact query was complete.
+        if source_cap in ("", "exact_brep") and not bool(adj.get("capped")):
+            if live.scene_neighbors.get(rec.rhino_object_guid):
+                return ("decoy", False)
+            return ("isolated", False)
 
     coarse = live.scene_neighbors.get(rec.rhino_object_guid, ())
     rel_hits = [
