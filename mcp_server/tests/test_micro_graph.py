@@ -830,6 +830,7 @@ def test_wave6a_block_flags_duplicates_layer_hint_and_summary_caps(tmp_path) -> 
     st_sheet = _build_cluster_base_state(IntakeCluster("s1", sheet, (sheet,), (), None), live, duplicate_stats=(0, 1.0), taxonomy=tax)
 
     assert st_blk["is_isolated_flat_sheet"] is False
+    assert st_blk["is_open_planar_shell"] is False
     assert st_blk_thick["is_uncapped_3d_shell"] is False
     assert st_sheet["is_isolated_flat_sheet"] is True
     assert st_blk["is_duplicate_cluster"] is False
@@ -923,10 +924,15 @@ def test_wave6a_block_flags_duplicates_layer_hint_and_summary_caps(tmp_path) -> 
         return {"success": True, "data": {}}
 
     bad_prof = ProviderCalibrationProfile("bad", "m", True, 0.90, 0.50, 0.80, intake_tau_auto=0.0)
+    bad_delta_prof = ProviderCalibrationProfile("bad_d", "m", True, 0.90, 0.50, 0.80, intake_tau_auto=0.82, intake_delta_auto=0.0)
     none_prof = ProviderCalibrationProfile("none_tau", "m", True, 0.90, 0.50, 0.80, intake_tau_auto=None, intake_delta_auto=None)
 
     res_bad = asyncio.run(run_classify_and_tag(_mock_minor_dup, {"dry_run": True}, provider=_IntakeOkStub(bad_prof)))["data"]
     assert res_bad["auto_tagged"] == []  # invalid 0.0 forced fail-closed to 1.01
+    assert any("Invalid intake_tau_auto" in w for w in res_bad["warnings"])
+    res_bad_d = asyncio.run(run_classify_and_tag(_mock_minor_dup, {"dry_run": True}, provider=_IntakeOkStub(bad_delta_prof)))["data"]
+    assert res_bad_d["auto_tagged"] == []  # invalid delta 0.0 forced fail-closed to 1.01
+    assert any("Invalid intake_delta_auto" in w for w in res_bad_d["warnings"])
     res_none = asyncio.run(run_classify_and_tag(_mock_minor_dup, {"dry_run": True}, provider=_IntakeOkStub(none_prof)))["data"]
     assert res_none["degraded_calls"] == 0
     assert len(res_none["auto_tagged"]) == 1  # derived tau=0.84 accepts p=0.86

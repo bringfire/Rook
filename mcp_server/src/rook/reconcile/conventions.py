@@ -139,8 +139,25 @@ def _ensure_unclassified(mapping: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(opts)
 
 
+def _unescape_double_quoted(inner: str) -> str:
+    """Decode common YAML double-quoted escapes (`\\\\`, `\\\"`, `\\n`, `\\r`, `\\t`)."""
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    esc_map = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n and inner[i + 1] in esc_map:
+            out.append(esc_map[inner[i + 1]])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _strip_yaml_comment(line: str) -> str:
-    """Strip `#` comments only outside single- or double-quoted YAML strings."""
+    """Strip `#` comments only outside quotes and when at start-of-line or after whitespace."""
     in_quote: str | None = None
     escaped = False
     for idx, ch in enumerate(line):
@@ -156,13 +173,13 @@ def _strip_yaml_comment(line: str) -> str:
             continue
         if ch in ('"', "'"):
             in_quote = ch
-        elif ch == "#":
+        elif ch == "#" and (idx == 0 or line[idx - 1].isspace()):
             return line[:idx].rstrip()
     return line.rstrip()
 
 
 def _split_yaml_mapping_line(stripped: str) -> tuple[str, str] | None:
-    """Split `key: rest` respecting quoted keys (including Rhino `::` layer paths)."""
+    """Split `key: rest` respecting quoted keys and unquoted Rhino `::` layer paths."""
     if not stripped:
         return None
     if stripped[0] in ('"', "'"):
@@ -173,16 +190,19 @@ def _split_yaml_mapping_line(stripped: str) -> tuple[str, str] | None:
                 i += 2
                 continue
             if stripped[i] == q:
-                key_c = stripped[1:i]
+                raw_key = stripped[1:i]
+                key_c = _unescape_double_quoted(raw_key) if q == '"' else raw_key.replace("''", "'")
                 after = stripped[i + 1 :]
-                if after.startswith(":"):
+                if after.startswith(":") and (len(after) == 1 or after[1].isspace()):
                     return key_c, after[1:].strip()
                 return None
             i += 1
         return None
-    if ":" in stripped:
-        key, rest = stripped.split(":", 1)
-        return key.strip().strip('"').strip("'"), rest.strip()
+    m = re.search(r":(?:\s|$)", stripped)
+    if m is not None:
+        key = stripped[: m.start()].strip()
+        rest = stripped[m.end() :].strip()
+        return key, rest
     return None
 
 
@@ -191,7 +211,7 @@ def _unquote_yaml_scalar(val: str) -> str:
     if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
         inner = s[1:-1]
         if s[0] == '"':
-            return inner.replace('\\"', '"').replace("\\\\", "\\")
+            return _unescape_double_quoted(inner)
         return inner.replace("''", "'")
     return s
 
@@ -230,15 +250,15 @@ def _minimal_yaml_fallback(text: str) -> tuple[dict[str, Any], list[str]]:
                 stack[-1] = (top_indent, upgraded, p_dict, p_key)
                 parent = upgraded
 
-            val = _unquote_yaml_scalar(stripped[2:])
+            item_text = stripped[2:].strip()
             if isinstance(parent, list):
-                kv = _split_yaml_mapping_line(stripped[2:].strip()) if not (len(stripped[2:].strip()) >= 2 and stripped[2:].strip()[0] == stripped[2:].strip()[-1] and stripped[2:].strip()[0] in ('"', "'")) else None
-                if kv is not None and not stripped[2:].strip().endswith(":"):
+                kv = _split_yaml_mapping_line(item_text)
+                if kv is not None and not item_text.endswith(":"):
                     d: dict[str, Any] = {kv[0]: _unquote_yaml_scalar(kv[1])}
                     parent.append(d)
                     stack.append((indent, d, None, None))
                 else:
-                    parent.append(val)
+                    parent.append(_unquote_yaml_scalar(item_text))
             continue
 
         while len(stack) > 1 and indent <= stack[-1][0]:

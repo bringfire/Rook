@@ -2192,13 +2192,17 @@ taxonomy:
     assert "non-empty string" in warn_blob
     assert "NotARole" in warn_blob
 
-    # Stdlib fallback parity for quoted Rhino `::` keys and `#` inside quoted values
-    fb_doc, _fb_warns = _minimal_yaml_fallback(yaml_text)
+    # Stdlib fallback parity for quoted/unquoted Rhino `::` keys, `#` inside tokens, and `\n` escapes
+    fb_doc, _fb_warns = _minimal_yaml_fallback(
+        yaml_text + '    02-OTHER::A-DOOR: Door#1\n'
+    )
     fb_hints = fb_doc["taxonomy"]["layer_hints"]
     assert fb_hints["01-ARCH::A-WALL"]["meaning"] == "Scoped exterior wall #1"
     assert fb_hints["01-ARCH::A-WALL"]["role_hint"] == "Wall"
     assert fb_hints["A-WALL"] == "Generic wall layer"
+    assert fb_hints["*-GLAZ*"]["meaning"] == "Glazing layer\nwith newline"
     assert fb_hints["*-GLAZ*"]["role_hint"] == "Glazing"
+    assert fb_hints["02-OTHER::A-DOOR"] == "Door#1"
 
     # Cap enforcement (> 256 entries)
     big_map = {f"L{i:03d}": f"Layer {i}" for i in range(270)}

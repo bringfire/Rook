@@ -1084,13 +1084,16 @@ def _build_cluster_base_state(
         if duplicate_stats is not None
         else _compute_coincident_duplicate_stats(cluster, live)
     )
+    is_block_instance = rep.geometry_type == "InstanceReference" or bool(rep.block_name)
     is_open_planar_shell = bool(
-        rep.is_solid is False and rep.curved_face_ratio is not None and rep.curved_face_ratio == 0.0
+        not is_block_instance
+        and rep.is_solid is False
+        and rep.curved_face_ratio is not None
+        and rep.curved_face_ratio == 0.0
     )
     is_non_3d_curve = rep.geometry_type in _GENERIC_NON_3D_TYPES
     is_non_3d_noise = is_non_3d_curve or rep.geometry_type in _DETERMINISTIC_NON_3D_TYPES
     is_reference_layer = _is_helper_layer(rep.layer_path)
-    is_block_instance = rep.geometry_type == "InstanceReference" or bool(rep.block_name)
     parsed_block = parse_revit_block_name(rep.block_name) if (is_block_instance and rep.block_name) else None
     is_periodic_array = bool(cluster.array_pattern)
     is_duplicate_cluster = bool(dup_ratio >= _DUPLICATE_CLUSTER_RATIO_MIN)
@@ -1336,7 +1339,7 @@ def _find_stage_answer(
     question_id: str,
 ) -> tuple[DecisionAnswer | None, float | None]:
     """Lookup `(answer, entropy_bits)` explicitly by `question_id` (safe for multi-question stages)."""
-    for st_id in ("screen_and_role", legacy_stage_id):
+    for st_id in (legacy_stage_id, "screen_and_role"):
         rec = ctx.stage_answers.get(st_id)
         if rec is not None and question_id in rec.answers:
             return rec.answers.get(question_id), rec.entropies_bits.get(question_id)
@@ -1376,7 +1379,7 @@ def _build_scene_zone_summary(
     max_items: int = 12,
     max_bytes: int = 1500,
 ) -> list[dict[str, Any]]:
-    """Build compact <4 KiB surviving-cluster spatial summary conditioned on Stage-2 roles."""
+    """Build compact <1.5 KiB surviving-cluster spatial summary conditioned on Stage-2 roles."""
     target_cluster: IntakeCluster = target_ctx.payload["cluster"]
     t_sh = target_cluster.representative.shape
     t_valid = t_sh is not None and t_sh.is_valid
@@ -1858,12 +1861,26 @@ async def run_classify_and_tag(
             intake_tau_auto: float | None = max(0.82, round(float(prof.tau_auto) - 0.06, 4))
         else:
             valid_tau = _validate_threshold_override(prof.intake_tau_auto)
-            intake_tau_auto = valid_tau if valid_tau is not None else 1.01
+            if valid_tau is None:
+                warnings.append(
+                    f"Invalid intake_tau_auto={prof.intake_tau_auto!r} on profile {prof.provider_id!r}; "
+                    "failing closed (1.01)."
+                )
+                intake_tau_auto = 1.01
+            else:
+                intake_tau_auto = valid_tau
         if prof.intake_delta_auto is None:
             intake_delta_auto: float | None = max(0.70, round(float(prof.delta_auto) - 0.10, 4))
         else:
             valid_delta = _validate_threshold_override(prof.intake_delta_auto)
-            intake_delta_auto = valid_delta if valid_delta is not None else 1.01
+            if valid_delta is None:
+                warnings.append(
+                    f"Invalid intake_delta_auto={prof.intake_delta_auto!r} on profile {prof.provider_id!r}; "
+                    "failing closed (1.01)."
+                )
+                intake_delta_auto = 1.01
+            else:
+                intake_delta_auto = valid_delta
     else:
         intake_tau_auto = None
         intake_delta_auto = None
