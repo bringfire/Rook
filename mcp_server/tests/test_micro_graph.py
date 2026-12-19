@@ -404,25 +404,28 @@ taxonomy:
     def dag_batch_fn(items, _call_idx):
         out = []
         for st, qs in items:
-            q0 = qs[0]
-            recorded_stages.append((q0.id, st.state_id, len(st.images), st.state))
-            if q0.id == "is_architectural_element":
-                # Verify image-free Stage 1 & coincident duplicate ratio on dup boxes
+            q_ids = [q.id for q in qs]
+            recorded_stages.append((",".join(q_ids), st.state_id, len(st.images), st.state))
+            if q_ids == ["is_architectural_element", "role"]:
+                # Companion-Noul batched stage: image-free when Tier-1 OBB exists (all 3 clusters here)
                 assert len(st.images) == 0
                 if st.state["coincident_duplicate_ratio"] == 1.0:
-                    ans = DecisionAnswer(q0.id, "noul", False, 0.90, 0.80, distribution={"true": 0.10, "false": 0.90}, calibrated=True, provider_id="gemini_decision")
+                    s1_ans = DecisionAnswer("is_architectural_element", "noul", False, 0.90, 0.80, distribution={"true": 0.10, "false": 0.90}, calibrated=True, provider_id="gemini_decision")
                 elif "curved_face_ratio" in st.state and st.state["curved_face_ratio"] == 0.7:
-                    ans = DecisionAnswer(q0.id, "noul", True, 0.70, 0.40, distribution={"true": 0.70, "false": 0.30}, calibrated=True, provider_id="gemini_decision")
+                    s1_ans = DecisionAnswer("is_architectural_element", "noul", True, 0.70, 0.40, distribution={"true": 0.70, "false": 0.30}, calibrated=True, provider_id="gemini_decision")
                 else:
-                    ans = DecisionAnswer(q0.id, "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="gemini_decision")
-                out.append(DecisionBatchResult(answers={q0.id: ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
-            elif q0.id == "role":
-                # Native Tier-1 OBB present on col1 & rib1 -> zero axis-aligned AABB image contradiction
-                assert len(st.images) == 0
+                    s1_ans = DecisionAnswer("is_architectural_element", "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="gemini_decision")
                 sel = "Column" if st.state["dims_m"][2] == 4.0 else "VaultRib"
-                ans = DecisionAnswer("role", "choice", sel, 0.95, 0.90, distribution={sel: 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
-                out.append(DecisionBatchResult(answers={"role": ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
-            elif q0.id == "subsystem":
+                role_ans = DecisionAnswer("role", "choice", sel, 0.95, 0.90, distribution={sel: 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
+                out.append(
+                    DecisionBatchResult(
+                        answers={"is_architectural_element": s1_ans, "role": role_ans},
+                        provider_id="gemini_decision",
+                        model_id="gemini-decision-2",
+                        calibrated=True,
+                    )
+                )
+            elif q_ids == ["subsystem"]:
                 assert len(st.images) == 1 and st.images[0].label == "plan_zone_img"
                 assert "stage2_role" in st.state and "scene_clusters_summary" in st.state
                 sel = "PrimaryStructure" if st.state["stage2_role"]["selected"] == "Column" else "ArrivalCanopy"
@@ -466,10 +469,13 @@ taxonomy:
 
     tel = res["decision_telemetry"]
     assert tel["stage1_gate_counts"] == {"confident_yes": 1, "borderline": 1, "confident_no": 1}
-    assert [s["stage_id"] for s in tel["stages"]] == ["is_architectural_element", "role", "subsystem", "metadata_fallback"]
+    assert [s["stage_id"] for s in tel["stages"]] == ["screen_and_role", "subsystem", "metadata_fallback"]
     assert tel["stages"][0]["items_evaluated"] == 3 and tel["stages"][0]["items_halted"] == 1
     assert tel["stages"][1]["items_evaluated"] == 2 and tel["stages"][1]["items_short_circuited"] == 1
-    assert tel["stages"][3]["items_evaluated"] == 1  # col1 skipped via role_defaults!
+    assert tel["stages"][2]["items_evaluated"] == 1  # col1 skipped via role_defaults!
+    # Verify downstream lookup read "role" (string), NOT boolean is_architectural_element
+    assert res["auto_tagged"][0]["axes"]["role"]["selected"] == "Column"
+    assert res["needs_confirmation"][0]["axes"]["role"]["selected"] == "VaultRib"
 
     # Now test non-hallucination invariant: confident Stage 1 + auto role/subsystem, NO role_defaults, low-conf material -> still auto_tagged WITHOUT low-conf material_intent!
     (conv_dir / "conventions.yaml").write_text(
@@ -492,17 +498,16 @@ taxonomy:
     def no_defaults_batch_fn(items, _idx):
         out = []
         for st, qs in items:
-            q0 = qs[0]
-            if q0.id == "is_architectural_element":
-                ans = DecisionAnswer("is_architectural_element", "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="gemini_decision")
-                out.append(DecisionBatchResult(answers={q0.id: ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
-            elif q0.id in ("role", "subsystem"):
-                if q0.id == "role":
-                    # single_col_rhino has no native Tier-1 OBB -> 3-view diff_img attached cleanly
-                    assert len(st.images) == 1 and st.images[0].label == "diff_img"
-                val = "Column" if q0.id == "role" else "PrimaryStructure"
-                ans = DecisionAnswer(q0.id, "choice", val, 0.95, 0.90, distribution={val: 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
-                out.append(DecisionBatchResult(answers={q0.id: ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
+            q_ids = [q.id for q in qs]
+            if q_ids == ["is_architectural_element", "role"]:
+                # single_col_rhino has no native Tier-1 OBB -> 3-view diff_img attached cleanly
+                assert len(st.images) == 1 and st.images[0].label == "diff_img"
+                s1_ans = DecisionAnswer("is_architectural_element", "noul", True, 0.96, 0.92, distribution={"true": 0.96, "false": 0.04}, calibrated=True, provider_id="gemini_decision")
+                role_ans = DecisionAnswer("role", "choice", "Column", 0.95, 0.90, distribution={"Column": 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
+                out.append(DecisionBatchResult(answers={"is_architectural_element": s1_ans, "role": role_ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
+            elif q_ids == ["subsystem"]:
+                ans = DecisionAnswer("subsystem", "choice", "PrimaryStructure", 0.95, 0.90, distribution={"PrimaryStructure": 0.95, "UNCLASSIFIED": 0.05}, calibrated=True, provider_id="gemini_decision")
+                out.append(DecisionBatchResult(answers={"subsystem": ans}, provider_id="gemini_decision", model_id="gemini-decision-2", calibrated=True))
             else:
                 ans_map = {
                     "category": DecisionAnswer("category", "choice", "StructuralColumns", 0.91, 0.82, distribution={"StructuralColumns": 0.91, "UNCLASSIFIED": 0.09}, calibrated=True, provider_id="gemini_decision"),
@@ -689,3 +694,58 @@ def test_evaluate_tagging_policy_multiclass_overrides_and_array_yaw_span() -> No
     wrap = (_rec("00000000-0000-4000-8000-000000000031", 175.0), _rec("00000000-0000-4000-8000-000000000032", 5.0))
     st_wrap = _build_cluster_base_state(IntakeCluster("w", wrap[0], wrap, (), None), live, duplicate_stats=(0, 0.0))
     assert st_wrap["array_yaw_span_deg"] == pytest.approx(10.0)
+
+
+def test_wave5a_noul_tau_yes_validation_and_stage_concurrency_inheritance() -> None:
+    jev = get_calibration_profile("typesafe_jev")     # tau_auto=0.95
+    gem = get_calibration_profile("gemini_decision")  # tau_auto=0.88
+    fb = get_calibration_profile("structured_fallback")
+
+    a_90 = DecisionAnswer("q", "noul", True, 0.90, distribution={"true": 0.90, "false": 0.10}, calibrated=True)
+    a_82 = DecisionAnswer("q", "noul", True, 0.82, distribution={"true": 0.82, "false": 0.18}, calibrated=True)
+    assert evaluate_noul_gate(a_90, jev) == "borderline"
+    assert evaluate_noul_gate(a_90, jev, tau_yes=0.89) == "confident_yes"
+    assert evaluate_noul_gate(a_82, gem) == "borderline"
+    assert evaluate_noul_gate(a_82, gem, tau_yes=0.82) == "confident_yes"
+    # Uncalibrated provider MUST stay borderline even with tau_yes override
+    assert evaluate_noul_gate(a_90, fb, tau_yes=0.50) == "borderline"
+    # Invalid overrides fail closed to borderline (never fail open)
+    for bad in (False, True, 0.0, -0.5, 1.01, float("nan"), float("inf")):
+        assert evaluate_noul_gate(a_90, jev, tau_yes=bad) == "borderline"  # type: ignore[arg-type]
+        assert evaluate_noul_gate(a_90, jev, tau_no=bad) == "borderline"  # type: ignore[arg-type]
+
+    seen_conc: list[int | None] = []
+
+    class _ConcStub(_StubProvider):
+        max_concurrency = 11
+
+        def evaluate_many(self, items, *, max_concurrency: int | None = None):
+            seen_conc.append(max_concurrency)
+            return [
+                DecisionBatchResult(
+                    answers={q.id: DecisionAnswer(q.id, "noul", True, 0.95, calibrated=True) for q in qs},
+                    provider_id="gemini_decision",
+                    model_id="gemini-decision-2",
+                    calibrated=True,
+                )
+                for _st, qs in items
+            ]
+
+    runner = MicroDecisionGraphRunner()
+    runner.run(
+        _ConcStub(),
+        [("i1", {})],
+        (
+            MicroDecisionStage(
+                stage_id="inherit",
+                build_item=lambda ctx, _all: (DecisionState(state={"k": 1}), NoulQuestion("q", "ok?")),
+            ),
+            MicroDecisionStage(
+                stage_id="override",
+                max_concurrency=3,
+                build_item=lambda ctx, _all: (DecisionState(state={"k": 2}), NoulQuestion("q", "ok?")),
+            ),
+        ),
+    )
+    assert seen_conc == [11, 3]
+

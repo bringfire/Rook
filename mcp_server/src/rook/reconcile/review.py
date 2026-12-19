@@ -329,52 +329,105 @@ def _truncate_utf8(text: str, max_bytes: int = MAX_BADGE_UTF8_BYTES) -> str:
     return f"{clipped}..."
 
 
-def build_overlay_payload(
+def build_overlay_payload_with_meta(
     item: Mapping[str, Any],
     *,
     document_serial_number: int,
     unit_scale: float,
     frame_camera: bool = True,
-) -> dict[str, Any]:
-    """Build doc-unit `POST /reconcile/overlay/show` payload for a single review item."""
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build doc-unit `POST /reconcile/overlay/show` payload + omitted far-candidate metadata."""
     boxes: list[dict[str, Any]] = []
     lines: list[dict[str, Any]] = []
     badges: list[dict[str, Any]] = []
+    omitted_far_candidates: list[dict[str, Any]] = []
 
     after_bounds = item.get("after_bounds_m")
     after_centroid_m: tuple[float, float, float] | None = None
     target_bounds_doc: dict[str, list[float]] | None = None
+    target_z_max_m: float | None = None
+    local_radius_m: float | None = None
     if isinstance(after_bounds, Mapping):
         amin = after_bounds.get("min")
         amax = after_bounds.get("max")
         if isinstance(amin, Sequence) and isinstance(amax, Sequence) and len(amin) == 3 and len(amax) == 3:
+            target_z_max_m = float(amax[2])
             after_centroid_m = (
                 0.5 * (float(amin[0]) + float(amax[0])),
                 0.5 * (float(amin[1]) + float(amax[1])),
                 0.5 * (float(amin[2]) + float(amax[2])),
             )
+            dx = float(amax[0]) - float(amin[0])
+            dy = float(amax[1]) - float(amin[1])
+            dz = float(amax[2]) - float(amin[2])
+            target_diag_m = math.sqrt(dx * dx + dy * dy + dz * dz)
+            local_radius_m = min(10.0, max(5.0, 1.5 * target_diag_m))
             target_bounds_doc = {
                 "min": meters_to_doc_units(amin, unit_scale),
                 "max": meters_to_doc_units(amax, unit_scale),
             }
-            badges.append(
-                {
-                    "position": meters_to_doc_units(
-                        (after_centroid_m[0], after_centroid_m[1], float(amax[2]) + 0.65),
-                        unit_scale,
-                    ),
-                    "text": _truncate_utf8(f"T1 ({item['item_id']})"),
-                    "color": [31, 119, 180],
-                }
-            )
 
     proposed_cid = item.get("proposed_canonical_id")
-    for c_idx, cand in enumerate((item.get("candidates") or [])[:32]):
+    raw_cands = list((item.get("candidates") or [])[:32])
+
+    # Precompute valid candidate centroids & distances to pick a deterministic primary candidate.
+    cand_entries: list[tuple[int, Mapping[str, Any], tuple[float, float, float], float | None]] = []
+    for c_idx, cand in enumerate(raw_cands):
         bmin = cand.get("bbox_min_m")
         bmax = cand.get("bbox_max_m")
         if not (isinstance(bmin, Sequence) and isinstance(bmax, Sequence) and len(bmin) == 3 and len(bmax) == 3):
             continue
+        cc_m = (
+            0.5 * (float(bmin[0]) + float(bmax[0])),
+            0.5 * (float(bmin[1]) + float(bmax[1])),
+            0.5 * (float(bmin[2]) + float(bmax[2])),
+        )
+        dist_m: float | None = None
+        if after_centroid_m is not None:
+            dist_m = math.sqrt(
+                (after_centroid_m[0] - cc_m[0]) ** 2
+                + (after_centroid_m[1] - cc_m[1]) ** 2
+                + (after_centroid_m[2] - cc_m[2]) ** 2
+            )
+        cand_entries.append((c_idx, cand, cc_m, dist_m))
+
+    primary_idx: int | None = None
+    if proposed_cid:
+        for c_idx, cand, _cc, _d in cand_entries:
+            if cand.get("canonical_id") == proposed_cid:
+                primary_idx = c_idx
+                break
+    if primary_idx is None and cand_entries:
+        with_dist = [(d, c_idx) for c_idx, _c, _cc, d in cand_entries if d is not None]
+        if with_dist:
+            with_dist.sort(key=lambda pair: (pair[0], pair[1]))
+            primary_idx = with_dist[0][1]
+        else:
+            primary_idx = cand_entries[0][0]
+
+    included_idx = 0
+    for c_idx, cand, cc_m, dist_m in cand_entries:
+        bmin = cand["bbox_min_m"]
+        bmax = cand["bbox_max_m"]
         is_proposed = bool(proposed_cid and cand.get("canonical_id") == proposed_cid)
+        is_primary = c_idx == primary_idx
+        raw_lbl = str(cand.get("label") or "C?")
+
+        if (
+            not is_primary
+            and local_radius_m is not None
+            and dist_m is not None
+            and dist_m > local_radius_m
+        ):
+            omitted_far_candidates.append(
+                {
+                    "label": raw_lbl,
+                    "canonical_id": str(cand.get("canonical_id") or ""),
+                    "dist_m": round(dist_m, 2),
+                }
+            )
+            continue
+
         has_fn = bool(cand.get("has_field_note"))
         corners_m = build_ghost_box_corners_m(
             bmin,
@@ -392,42 +445,32 @@ def build_overlay_payload(
                 "thickness": 3 if is_proposed else 2,
             }
         )
-        base_lbl = str(cand.get("label") or "C?")
-        if is_proposed:
-            base_lbl = f"{base_lbl}*"
+        base_lbl = f"{raw_lbl}*" if is_proposed else raw_lbl
         lbl_parts = [base_lbl]
         if has_fn:
             lbl_parts.append("[FIELD NOTE]")
-        cc_m = (
-            0.5 * (float(bmin[0]) + float(bmax[0])),
-            0.5 * (float(bmin[1]) + float(bmax[1])),
-            0.5 * (float(bmin[2]) + float(bmax[2])),
-        )
         badges.append(
             {
                 "position": meters_to_doc_units(
-                    (cc_m[0], cc_m[1], float(bmin[2]) - 0.18 - 0.28 * c_idx),
+                    (cc_m[0], cc_m[1], float(bmin[2]) - 0.18 - 0.28 * included_idx),
                     unit_scale,
                 ),
                 "text": _truncate_utf8(" ".join(lbl_parts)),
                 "color": color,
             }
         )
-        if after_centroid_m is not None:
-            dist_m = math.sqrt(
-                (after_centroid_m[0] - cc_m[0]) ** 2
-                + (after_centroid_m[1] - cc_m[1]) ** 2
-                + (after_centroid_m[2] - cc_m[2]) ** 2
+        included_idx += 1
+
+        if after_centroid_m is not None and dist_m is not None and dist_m > 1e-4 and len(lines) < 64:
+            lines.append(
+                {
+                    "from": meters_to_doc_units(cc_m, unit_scale),
+                    "to": meters_to_doc_units(after_centroid_m, unit_scale),
+                    "color": [245, 158, 11],
+                    "thickness": 2,
+                }
             )
-            if dist_m > 1e-4 and len(lines) < 64:
-                lines.append(
-                    {
-                        "from": meters_to_doc_units(cc_m, unit_scale),
-                        "to": meters_to_doc_units(after_centroid_m, unit_scale),
-                        "color": [245, 158, 11],
-                        "thickness": 2,
-                    }
-                )
+            if is_primary and dist_m >= 0.50:
                 mid_m = (
                     0.5 * (cc_m[0] + after_centroid_m[0]),
                     0.5 * (cc_m[1] + after_centroid_m[1]),
@@ -441,6 +484,23 @@ def build_overlay_payload(
                     }
                 )
 
+    # Append T1 badge AFTER candidate loop so (+N far) reflects omitted candidates cleanly.
+    if after_centroid_m is not None and target_z_max_m is not None:
+        t1_text = f"T1 ({item['item_id']})"
+        if omitted_far_candidates:
+            t1_text = f"{t1_text} (+{len(omitted_far_candidates)} far)"
+        badges.insert(
+            0,
+            {
+                "position": meters_to_doc_units(
+                    (after_centroid_m[0], after_centroid_m[1], target_z_max_m + 0.65),
+                    unit_scale,
+                ),
+                "text": _truncate_utf8(t1_text),
+                "color": [31, 119, 180],
+            },
+        )
+
     payload: dict[str, Any] = {
         "documentSerialNumber": int(document_serial_number),
         "itemId": str(item["item_id"]),
@@ -452,6 +512,23 @@ def build_overlay_payload(
     }
     if target_bounds_doc is not None:
         payload["targetBounds"] = target_bounds_doc
+    return payload, omitted_far_candidates
+
+
+def build_overlay_payload(
+    item: Mapping[str, Any],
+    *,
+    document_serial_number: int,
+    unit_scale: float,
+    frame_camera: bool = True,
+) -> dict[str, Any]:
+    """Build doc-unit `POST /reconcile/overlay/show` payload for a single review item."""
+    payload, _omitted = build_overlay_payload_with_meta(
+        item,
+        document_serial_number=document_serial_number,
+        unit_scale=unit_scale,
+        frame_camera=frame_camera,
+    )
     return payload
 
 
@@ -1000,7 +1077,7 @@ async def _focus_item(
         },
     )
 
-    overlay_payload = build_overlay_payload(
+    overlay_payload, omitted_far_candidates = build_overlay_payload_with_meta(
         item,
         document_serial_number=doc_sn,
         unit_scale=unit_scale,
@@ -1036,6 +1113,7 @@ async def _focus_item(
         "viewport_image_path": viewport_path,
         "camera_framed": camera_framed,
         "overlay_active": ov_resp.get("success") is True,
+        "omitted_far_candidates": omitted_far_candidates,
     }
 
 

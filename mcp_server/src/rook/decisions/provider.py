@@ -23,7 +23,7 @@ DEFAULT_GEMINI_DECISION_BASE_URL = "https://generativelanguage.googleapis.com"
 DEFAULT_TYPESAFE_JEV_BASE_URL = "https://api.typesafe.ai"
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_MAX_RETRIES = 1
-DEFAULT_MAX_CONCURRENCY = 4
+DEFAULT_MAX_CONCURRENCY = 8
 
 ProviderPreference = str  # "auto" | "gemini_decision" | "typesafe_jev" | "structured_fallback" | "disabled"
 
@@ -102,7 +102,7 @@ class DecisionProvider(Protocol):
         self,
         items: Sequence[tuple[DecisionState, Sequence[DecisionQuestion]]],
         *,
-        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+        max_concurrency: int | None = None,
     ) -> list[DecisionBatchResult]: ...
 
     def close(self) -> None: ...
@@ -351,6 +351,11 @@ class FallbackDecisionProvider:
     def calibration_profile(self) -> ProviderCalibrationProfile:
         return self._primary.calibration_profile
 
+    @property
+    def max_concurrency(self) -> int:
+        raw = getattr(self._primary, "max_concurrency", None)
+        return max(1, int(raw)) if raw is not None else DEFAULT_MAX_CONCURRENCY
+
     def evaluate(
         self,
         state: DecisionState,
@@ -453,12 +458,13 @@ class FallbackDecisionProvider:
         self,
         items: Sequence[tuple[DecisionState, Sequence[DecisionQuestion]]],
         *,
-        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+        max_concurrency: int | None = None,
     ) -> list[DecisionBatchResult]:
+        eff_conc = self.max_concurrency if max_concurrency is None else max(1, int(max_concurrency))
         return run_bounded_batch(
             lambda pair: self.evaluate(pair[0], pair[1]),
             items,
-            max_concurrency=max_concurrency,
+            max_concurrency=eff_conc,
         )
 
     def close(self) -> None:
@@ -510,6 +516,7 @@ def _build_single_provider(
             model=cfg.fallback_model,
             api_key=cfg.fallback_api_key,
             timeout_seconds=cfg.timeout_seconds,
+            max_concurrency=cfg.max_concurrency,
         )
     raise ValueError(f"Unsupported provider_id: {provider_id!r}")
 

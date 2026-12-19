@@ -991,3 +991,116 @@ def test_locked_human_items_unlock_retry_commit_no_duplicates(tmp_path: Path):
     assert c2["added_removed"]["new_elements"][0]["reason"] == "human_new_element"
     assert c2["speckle_handoff"]["ready_for_publish"] is True
     assert not rev_path.is_file()
+
+
+def test_wave5a_dense_overlay_framing_and_badge_declutter() -> None:
+    from rook.reconcile.review import build_overlay_payload_with_meta
+
+    c1_id = _uuid(10)
+    c2_id = _uuid(11)
+    # 1. T1 on Level_05, C1* at 3.29m (field note), C2 at 12.92m on Level_02 -> C2 omitted from 3D
+    item_far = {
+        "item_id": "ITEM-1",
+        "after_bounds_m": {"min": [0.0, 0.0, 15.0], "max": [1.0, 0.3, 18.0]},
+        "proposed_canonical_id": c1_id,
+        "candidates": [
+            {
+                "label": "C1",
+                "canonical_id": c1_id,
+                "bbox_min_m": [3.29, 0.0, 15.0],
+                "bbox_max_m": [4.29, 0.3, 18.0],
+                "has_field_note": True,
+            },
+            {
+                "label": "C2",
+                "canonical_id": c2_id,
+                "bbox_min_m": [0.0, 0.0, 2.08],
+                "bbox_max_m": [1.0, 0.3, 5.08],
+                "has_field_note": False,
+            },
+        ],
+    }
+    payload, omitted = build_overlay_payload_with_meta(
+        item_far,
+        document_serial_number=42,
+        unit_scale=0.001,
+        frame_camera=True,
+    )
+    assert len(payload["boxes"]) == 1
+    assert payload["boxes"][0]["label"] == "C1"
+    assert len(omitted) == 1 and omitted[0]["label"] == "C2" and omitted[0]["dist_m"] == pytest.approx(12.92, abs=0.05)
+    texts = [b["text"] for b in payload["badges"]]
+    assert any("T1 (ITEM-1) (+1 far)" in t for t in texts)
+    assert any("C1* [FIELD NOTE]" in t for t in texts)
+    assert any("Δ 3.29m" in t for t in texts)
+    assert not any("12.92" in t for t in texts)
+
+    # 2. Short shift (<0.50m): line kept, Δ pill suppressed
+    item_short = {
+        "item_id": "ITEM-2",
+        "after_bounds_m": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+        "proposed_canonical_id": c1_id,
+        "candidates": [
+            {
+                "label": "C1",
+                "canonical_id": c1_id,
+                "bbox_min_m": [0.30, 0.0, 0.0],
+                "bbox_max_m": [1.30, 1.0, 1.0],
+                "has_field_note": False,
+            }
+        ],
+    }
+    p_short, o_short = build_overlay_payload_with_meta(item_short, document_serial_number=42, unit_scale=0.001)
+    assert len(o_short) == 0
+    assert len(p_short["lines"]) == 1
+    assert not any("Δ" in b["text"] for b in p_short["badges"])
+
+    # 3. Single primary candidate far away (10.0m) -> NEVER omitted
+    item_primary_far = {
+        "item_id": "ITEM-3",
+        "after_bounds_m": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+        "proposed_canonical_id": c1_id,
+        "candidates": [
+            {
+                "label": "C1",
+                "canonical_id": c1_id,
+                "bbox_min_m": [10.0, 0.0, 0.0],
+                "bbox_max_m": [11.0, 1.0, 1.0],
+                "has_field_note": False,
+            }
+        ],
+    }
+    p_pf, o_pf = build_overlay_payload_with_meta(item_primary_far, document_serial_number=42, unit_scale=0.001)
+    assert len(o_pf) == 0 and len(p_pf["boxes"]) == 1
+    assert any("Δ 10.00m" in b["text"] for b in p_pf["badges"])
+
+    # 4. Local secondary candidate (2.5m <= 5.0m) -> box & line kept, secondary Δ pill suppressed
+    item_sec_local = {
+        "item_id": "ITEM-4",
+        "after_bounds_m": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+        "proposed_canonical_id": c1_id,
+        "candidates": [
+            {"label": "C1", "canonical_id": c1_id, "bbox_min_m": [1.0, 0.0, 0.0], "bbox_max_m": [2.0, 1.0, 1.0]},
+            {"label": "C2", "canonical_id": c2_id, "bbox_min_m": [2.5, 0.0, 0.0], "bbox_max_m": [3.5, 1.0, 1.0]},
+        ],
+    }
+    p_sl, o_sl = build_overlay_payload_with_meta(item_sec_local, document_serial_number=42, unit_scale=0.001)
+    assert len(o_sl) == 0 and len(p_sl["boxes"]) == 2 and len(p_sl["lines"]) == 2
+    delta_badges = [b["text"] for b in p_sl["badges"] if "Δ" in b["text"]]
+    assert delta_badges == ["Δ 1.00m"]
+
+    # 5. Real Nordic EC_Split_Wall size (6.54 x 0.05 x 1.61 m, diag=6.73m) with C2 at 12.92m -> 10.0m cap omits C2
+    item_nordic_wall = {
+        "item_id": "ITEM-1",
+        "after_bounds_m": {"min": [0.0, 0.0, 15.0], "max": [6.54, 0.05, 16.61]},
+        "proposed_canonical_id": c1_id,
+        "candidates": [
+            {"label": "C1", "canonical_id": c1_id, "bbox_min_m": [3.29, 0.0, 15.0], "bbox_max_m": [9.83, 0.05, 16.61], "has_field_note": True},
+            {"label": "C2", "canonical_id": c2_id, "bbox_min_m": [0.0, 0.0, 2.08], "bbox_max_m": [6.54, 0.05, 3.69], "has_field_note": False},
+        ],
+    }
+    p_nw, o_nw = build_overlay_payload_with_meta(item_nordic_wall, document_serial_number=42, unit_scale=0.001)
+    assert len(p_nw["boxes"]) == 1 and len(o_nw) == 1 and o_nw[0]["label"] == "C2"
+    assert any("(+1 far)" in b["text"] for b in p_nw["badges"])
+
+

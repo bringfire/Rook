@@ -109,6 +109,7 @@ class StructuredFallbackProvider:
         model: str,
         api_key: str = "",
         timeout_seconds: float = DEFAULT_TIMEOUT_S,
+        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
         completion_fn: Callable[..., Any] | None = None,
     ) -> None:
         if not model or not model.strip():
@@ -116,10 +117,15 @@ class StructuredFallbackProvider:
         self._model = model.strip()
         self._api_key = api_key.strip()
         self._timeout = float(timeout_seconds)
+        self._max_concurrency = max(1, min(16, int(max_concurrency)))
         self._completion_fn = completion_fn
         self._profile = default_profile_with_override(
             self.provider_id, model_id=self._model, include_images=True
         )
+
+    @property
+    def max_concurrency(self) -> int:
+        return self._max_concurrency
 
     @property
     def model_id(self) -> str:
@@ -162,6 +168,16 @@ class StructuredFallbackProvider:
                     "instructions": q.instructions,
                     "levels": list(q.levels),
                 }
+            elif isinstance(q, NoulQuestion):
+                entry: dict[str, Any] = {"type": "noul", "instructions": q.instructions}
+                criteria: dict[str, str] = {}
+                if q.true_criteria is not None and q.true_criteria.strip():
+                    criteria["true"] = q.true_criteria
+                if q.false_criteria is not None and q.false_criteria.strip():
+                    criteria["false"] = q.false_criteria
+                if criteria:
+                    entry["criteria"] = criteria
+                q_desc[q.id] = entry
             else:
                 q_desc[q.id] = {"type": q.question_type, "instructions": q.instructions}
 
@@ -365,12 +381,13 @@ class StructuredFallbackProvider:
         self,
         items: Sequence[tuple[DecisionState, Sequence[DecisionQuestion]]],
         *,
-        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+        max_concurrency: int | None = None,
     ) -> list[DecisionBatchResult]:
+        eff_conc = self._max_concurrency if max_concurrency is None else max(1, int(max_concurrency))
         return run_bounded_batch(
             lambda pair: self.evaluate(pair[0], pair[1]),
             items,
-            max_concurrency=max_concurrency,
+            max_concurrency=eff_conc,
         )
 
     def close(self) -> None:

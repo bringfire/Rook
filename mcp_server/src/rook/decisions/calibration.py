@@ -160,10 +160,21 @@ def extract_noul_p_yes(answer: DecisionAnswer) -> float | None:
     return clamped if answer.selected else (1.0 - clamped)
 
 
+def _validate_threshold_override(val: float) -> float | None:
+    """Return finite override in `(0.0, 1.0]`, or `None` to fail closed."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    if not math.isfinite(f) or f <= 0.0 or f > 1.0:
+        return None
+    return f
+
+
 def evaluate_noul_gate(
     answer: DecisionAnswer,
     profile: ProviderCalibrationProfile,
     *,
+    tau_yes: float | None = None,
     tau_no: float | None = None,
 ) -> NoulGateDisposition:
     """Gate binary Noul propositions into `"confident_yes" | "borderline" | "confident_no"`.
@@ -171,9 +182,10 @@ def evaluate_noul_gate(
     Precedence order:
     1. Error or invalid `p_yes` -> `"borderline"`.
     2. Uncalibrated (`not (answer.calibrated and profile.calibrated)`) -> `"borderline"`.
-    3. `p_yes >= profile.tau_auto` -> `"confident_yes"`.
-    4. `(1.0 - p_yes) >= eff_tau_no` -> `"confident_no"`, where default `eff_tau_no = max(profile.tau_review, 0.75)`.
-    5. Otherwise -> `"borderline"`.
+    3. Invalid `tau_yes` / `tau_no` override (`bool`, non-finite, `<= 0.0`, `> 1.0`) -> `"borderline"`.
+    4. `p_yes >= eff_tau_yes` -> `"confident_yes"`, where default `eff_tau_yes = profile.tau_auto`.
+    5. `(1.0 - p_yes) >= eff_tau_no` -> `"confident_no"`, where default `eff_tau_no = max(profile.tau_review, 0.75)`.
+    6. Otherwise -> `"borderline"`.
     """
     if answer.error:
         return "borderline"
@@ -182,10 +194,23 @@ def evaluate_noul_gate(
         return "borderline"
     if not (answer.calibrated and profile.calibrated):
         return "borderline"
-    if p_yes >= float(profile.tau_auto):
+    if tau_yes is None:
+        eff_tau_yes = float(profile.tau_auto)
+    else:
+        valid_yes = _validate_threshold_override(tau_yes)
+        if valid_yes is None:
+            return "borderline"
+        eff_tau_yes = valid_yes
+    if tau_no is None:
+        eff_tau_no = max(float(profile.tau_review), 0.75)
+    else:
+        valid_no = _validate_threshold_override(tau_no)
+        if valid_no is None:
+            return "borderline"
+        eff_tau_no = valid_no
+    if p_yes >= eff_tau_yes:
         return "confident_yes"
     p_no = 1.0 - p_yes
-    eff_tau_no = max(float(profile.tau_review), 0.75) if tau_no is None else float(tau_no)
     if p_no >= eff_tau_no:
         return "confident_no"
     return "borderline"
