@@ -134,12 +134,14 @@ def test_live_bridge_clears_topology_on_truncated_idef_and_handles_valid_false()
     assert r_trunc.is_closed is None
     assert r_trunc.planar_face_ratio is None
     assert r_trunc.curved_face_ratio is None
+    assert snap.scene_node_meta[g_trunc]["topology"] is None
 
     r_inv = by_id[g_invalid_trunc]
     assert r_inv.obb_idef_truncated is True
     assert r_inv.topo_idef_truncated is True
     assert r_inv.is_solid is None
     assert r_inv.is_closed is None
+    assert snap.scene_node_meta[g_invalid_trunc]["topology"] is None
 
     r_clean = by_id[g_clean]
     assert r_clean.obb_idef_truncated is False
@@ -148,6 +150,7 @@ def test_live_bridge_clears_topology_on_truncated_idef_and_handles_valid_false()
     assert r_clean.is_closed is True
     assert r_clean.planar_face_ratio == 1.0
     assert r_clean.curved_face_ratio == 0.0
+    assert snap.scene_node_meta[g_clean]["topology"] is not None
 
 
 def test_baseline_roundtrip_and_forged_topology_clearing(tmp_path: Path):
@@ -262,3 +265,77 @@ def test_intake_reports_idef_truncated_counts_and_warning_full_and_early_return(
     assert d_early["idef_truncated_obb_count"] == 1
     assert d_early["idef_truncated_topology_count"] == 1
     assert any("Instance-definition traversal hit cap" in w for w in d_early["warnings"])
+
+
+def test_asymmetric_obb_only_truncation_preserves_topology_and_accurate_warning():
+    g_obb = "00000000-0000-0000-0000-000000000031"
+    objects = [_wire_obj(g_obb, "InstanceReference")]
+    sg_nodes = [
+        {
+            "id": g_obb,
+            "obb": {"valid": True, "extents": [1.0, 1.0, 2.0], "volume": 2.0, "idefTruncated": True},
+            "topology": {
+                "valid": True,
+                "isSolid": True,
+                "isClosed": True,
+                "facePlanarityKnown": True,
+                "planarFaceRatio": 1.0,
+                "curvedFaceRatio": 0.0,
+                "idefTruncated": False,
+            },
+        }
+    ]
+    snap = asyncio.run(capture_live_rhino_snapshot(_make_mock_rhino(objects, sg_nodes)))
+    rec = snap.records[0]
+    assert rec.obb_idef_truncated is True
+    assert rec.topo_idef_truncated is False
+    assert rec.is_solid is True
+    assert rec.is_closed is True
+    assert rec.planar_face_ratio == 1.0
+    assert snap.scene_node_meta[g_obb]["topology"] is not None
+
+    res = asyncio.run(
+        run_classify_and_tag(
+            _make_mock_rhino(objects, sg_nodes),
+            {"dry_run": True, "use_decision_provider": False},
+        )
+    )
+    data = res["data"]
+    assert data["idef_truncated_obb_count"] == 1
+    assert data["idef_truncated_topology_count"] == 0
+    trunc_warns = [w for w in data["warnings"] if "Instance-definition traversal hit cap" in w]
+    assert len(trunc_warns) == 1
+    assert "partial traversal" in trunc_warns[0]
+    assert "cleared to unknown" not in trunc_warns[0]
+
+
+def test_baseline_save_strips_contradictory_topology_when_topo_truncated(tmp_path: Path):
+    snap_path = tmp_path / "contradictory_snapshot.json"
+    g_bad = "00000000-0000-0000-0000-000000000041"
+    sh = ShapeMetrics(bbox_min=(0.0, 0.0, 0.0), bbox_max=(1.0, 1.0, 2.0), area=10.0, volume=2.0)
+
+    save_local_snapshot(
+        snap_path,
+        [
+            CanonicalSnapshotRecord(
+                canonical_id=g_bad,
+                rhino_object_guid=g_bad,
+                geometry_type="InstanceReference",
+                shape=sh,
+                topo_idef_truncated=True,
+                is_solid=True,
+                is_closed=True,
+                planar_face_ratio=0.9,
+                curved_face_ratio=0.1,
+            )
+        ],
+        epoch=1,
+        document_serial=42,
+    )
+    raw = json.loads(snap_path.read_text(encoding="utf-8"))
+    row = raw["records"][0]
+    assert row["topoIdefTruncated"] is True
+    assert "isSolid" not in row
+    assert "isClosed" not in row
+    assert "planarFaceRatio" not in row
+    assert "curvedFaceRatio" not in row

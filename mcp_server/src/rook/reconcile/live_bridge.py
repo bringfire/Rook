@@ -496,7 +496,11 @@ async def capture_live_rhino_snapshot(
                             "elongation": m.get("elongation"),
                             "flatness": m.get("flatness"),
                             "obb": dict(obb) if has_valid_obb and obb is not None else None,
-                            "topology": dict(topo) if has_valid_topo and topo is not None else None,
+                            "topology": (
+                                None
+                                if topo_idef_truncated
+                                else (dict(topo) if has_valid_topo and topo is not None else None)
+                            ),
                         }
                     records = enriched
 

@@ -336,16 +336,22 @@ def save_local_snapshot(
             ("obbNormalPitchDeg", rec.obb_normal_pitch_deg),
             ("obbYawDeg", rec.obb_yaw_deg),
             ("obbVolume", rec.obb_volume),
-            ("planarFaceRatio", rec.planar_face_ratio),
-            ("curvedFaceRatio", rec.curved_face_ratio),
         ):
             fval = _as_float(val)
             if fval is not None:
                 item[json_key] = fval
-        if isinstance(rec.is_solid, bool):
-            item["isSolid"] = rec.is_solid
-        if isinstance(rec.is_closed, bool):
-            item["isClosed"] = rec.is_closed
+        if not rec.topo_idef_truncated:
+            for json_key, val in (
+                ("planarFaceRatio", rec.planar_face_ratio),
+                ("curvedFaceRatio", rec.curved_face_ratio),
+            ):
+                fval = _as_float(val)
+                if fval is not None:
+                    item[json_key] = fval
+            if isinstance(rec.is_solid, bool):
+                item["isSolid"] = rec.is_solid
+            if isinstance(rec.is_closed, bool):
+                item["isClosed"] = rec.is_closed
         if rec.obb_idef_truncated is True:
             item["obbIdefTruncated"] = True
         if rec.topo_idef_truncated is True:

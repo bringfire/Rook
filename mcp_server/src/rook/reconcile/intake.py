@@ -1805,11 +1805,16 @@ async def run_classify_and_tag(
     warnings = [*live.warnings, *taxonomy.warnings]
     idef_truncated_obb_count = sum(1 for r in live.records if r.obb_idef_truncated)
     idef_truncated_topology_count = sum(1 for r in live.records if r.topo_idef_truncated)
-    if idef_truncated_obb_count > 0 or idef_truncated_topology_count > 0:
+    if idef_truncated_topology_count > 0:
         warnings.append(
             f"Instance-definition traversal hit cap on {idef_truncated_topology_count} object(s) "
             f"(topology) and {idef_truncated_obb_count} object(s) (OBB); "
             "truncated topology fields were cleared to unknown."
+        )
+    elif idef_truncated_obb_count > 0:
+        warnings.append(
+            f"Instance-definition traversal hit cap on {idef_truncated_obb_count} object(s) (OBB); "
+            "OBB values are sampled from a partial traversal."
         )
     if skipped_locked:
         warnings.append(
