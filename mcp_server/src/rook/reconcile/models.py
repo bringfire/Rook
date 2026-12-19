@@ -133,6 +133,8 @@ class CanonicalSnapshotRecord:
     is_closed: bool | None = None
     planar_face_ratio: float | None = None
     curved_face_ratio: float | None = None
+    obb_idef_truncated: bool = False
+    topo_idef_truncated: bool = False
 
     @property
     def semantic_class_key(self) -> tuple[str, str, str]:

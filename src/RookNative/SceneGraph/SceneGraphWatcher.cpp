@@ -157,6 +157,11 @@ void CSceneGraphWatcher::OnModifyObjectAttributes(
 // Document Lifecycle
 // ================================================================
 
+void CSceneGraphWatcher::OnNewDocument(CRhinoDoc& doc)
+{
+    m_openDepthByDoc.erase(doc.RuntimeSerialNumber());
+}
+
 void CSceneGraphWatcher::OnBeginOpenDocument(
     CRhinoDoc& doc, const wchar_t* /*filename*/, BOOL /*bMerge*/, BOOL /*bReference*/)
 {
@@ -187,6 +192,24 @@ void CSceneGraphWatcher::OnCloseDocument(CRhinoDoc& doc)
     Rook::CReconcileOverlayConduit::Instance().ClearForDocument(sn);
     Rook::InvalidateIdefPcaCache(sn, -1);
     m_owner.ClearAsync();
+}
+
+void CSceneGraphWatcher::OnEndCommand(
+    const CRhinoCommand& /*command*/,
+    const CRhinoCommandContext& context,
+    CRhinoCommand::result /*rc*/)
+{
+    CRhinoDoc* pDoc = context.Document();
+    if (pDoc != nullptr && RhinoApp().InCommand(false) <= 1)
+    {
+        if (m_openDepthByDoc.erase(pDoc->RuntimeSerialNumber()) > 0)
+            m_owner.ReconcileAsync(*pDoc);
+    }
+}
+
+void CSceneGraphWatcher::ClearStaleOpenDepth(unsigned int docSerialNumber)
+{
+    m_openDepthByDoc.erase(docSerialNumber);
 }
 
 void CSceneGraphWatcher::InstanceDefinitionTableEvent(

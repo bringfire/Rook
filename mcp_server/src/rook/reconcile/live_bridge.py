@@ -395,6 +395,8 @@ async def capture_live_rhino_snapshot(
                         m = nd.get("metrics") if isinstance(nd.get("metrics"), Mapping) else {}
                         obb = nd.get("obb") if isinstance(nd.get("obb"), Mapping) else None
                         topo = nd.get("topology") if isinstance(nd.get("topology"), Mapping) else None
+                        obb_idef_truncated = bool(obb and obb.get("idefTruncated") is True)
+                        topo_idef_truncated = bool(topo and topo.get("idefTruncated") is True)
                         has_valid_obb = bool(obb and obb.get("valid"))
                         raw_vol = m.get("volume")
                         raw_area = m.get("floorArea")
@@ -451,17 +453,23 @@ async def capture_live_rhino_snapshot(
                                 obb_volume_m3 = float(raw_obb_vol) * (unit_scale ** 3)
 
                         has_valid_topo = bool(topo and topo.get("valid"))
-                        is_solid: bool | None = bool(topo.get("isSolid")) if has_valid_topo and topo is not None else None
-                        is_closed: bool | None = bool(topo.get("isClosed")) if has_valid_topo and topo is not None else None
-                        planar_ratio: float | None = None
-                        curved_ratio: float | None = None
-                        if has_valid_topo and topo is not None and topo.get("facePlanarityKnown"):
-                            pr = topo.get("planarFaceRatio")
-                            cr = topo.get("curvedFaceRatio")
-                            if isinstance(pr, (int, float)) and math.isfinite(float(pr)):
-                                planar_ratio = float(pr)
-                            if isinstance(cr, (int, float)) and math.isfinite(float(cr)):
-                                curved_ratio = float(cr)
+                        if topo_idef_truncated:
+                            is_solid: bool | None = None
+                            is_closed: bool | None = None
+                            planar_ratio: float | None = None
+                            curved_ratio: float | None = None
+                        else:
+                            is_solid = bool(topo.get("isSolid")) if has_valid_topo and topo is not None else None
+                            is_closed = bool(topo.get("isClosed")) if has_valid_topo and topo is not None else None
+                            planar_ratio = None
+                            curved_ratio = None
+                            if has_valid_topo and topo is not None and topo.get("facePlanarityKnown"):
+                                pr = topo.get("planarFaceRatio")
+                                cr = topo.get("curvedFaceRatio")
+                                if isinstance(pr, (int, float)) and math.isfinite(float(pr)):
+                                    planar_ratio = float(pr)
+                                if isinstance(cr, (int, float)) and math.isfinite(float(cr)):
+                                    curved_ratio = float(cr)
 
                         enriched.append(
                             replace(
@@ -476,6 +484,8 @@ async def capture_live_rhino_snapshot(
                                 is_closed=is_closed,
                                 planar_face_ratio=planar_ratio,
                                 curved_face_ratio=curved_ratio,
+                                obb_idef_truncated=obb_idef_truncated,
+                                topo_idef_truncated=topo_idef_truncated,
                             )
                         )
                         scene_node_meta[rec.rhino_object_guid] = {

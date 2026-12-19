@@ -103,6 +103,8 @@ def _extract_obb_and_topology_fields(source: Mapping[str, Any]) -> dict[str, Any
     """Decode optional Wave 4 OBB, topology, and block fields defensively."""
     raw_block = source.get("blockName")
     block_name = raw_block if isinstance(raw_block, str) else ""
+    obb_idef_truncated = _as_bool(source.get("obbIdefTruncated")) is True
+    topo_idef_truncated = _as_bool(source.get("topoIdefTruncated")) is True
     return {
         "block_name": block_name,
         "obb_extents": _parse_obb_extents(source.get("obbExtents")),
@@ -110,10 +112,12 @@ def _extract_obb_and_topology_fields(source: Mapping[str, Any]) -> dict[str, Any
         "obb_normal_pitch_deg": _as_float(source.get("obbNormalPitchDeg")),
         "obb_yaw_deg": _as_float(source.get("obbYawDeg")),
         "obb_volume": _as_float(source.get("obbVolume")),
-        "is_solid": _as_bool(source.get("isSolid")),
-        "is_closed": _as_bool(source.get("isClosed")),
-        "planar_face_ratio": _as_float(source.get("planarFaceRatio")),
-        "curved_face_ratio": _as_float(source.get("curvedFaceRatio")),
+        "is_solid": None if topo_idef_truncated else _as_bool(source.get("isSolid")),
+        "is_closed": None if topo_idef_truncated else _as_bool(source.get("isClosed")),
+        "planar_face_ratio": None if topo_idef_truncated else _as_float(source.get("planarFaceRatio")),
+        "curved_face_ratio": None if topo_idef_truncated else _as_float(source.get("curvedFaceRatio")),
+        "obb_idef_truncated": obb_idef_truncated,
+        "topo_idef_truncated": topo_idef_truncated,
     }
 
 
@@ -342,6 +346,10 @@ def save_local_snapshot(
             item["isSolid"] = rec.is_solid
         if isinstance(rec.is_closed, bool):
             item["isClosed"] = rec.is_closed
+        if rec.obb_idef_truncated is True:
+            item["obbIdefTruncated"] = True
+        if rec.topo_idef_truncated is True:
+            item["topoIdefTruncated"] = True
         serialized.append(item)
 
     payload: dict[str, Any] = {

@@ -101,13 +101,20 @@ private:
 
     // ─── Node operations (background thread only) ────────────
     SceneNode BuildNodeFromEvent(const ObjectEvent& ev);
-    std::vector<SceneEdge> UpdateNodeFromEvent(const ObjectEvent& ev);
+    void UpdateNodeFromEvent(const ObjectEvent& ev);
 
     // Batch node removal — O(|m_edges|) regardless of |ids|. Does a single
     // remove_if pass over m_edges with a set-membership predicate instead
     // of N passes, which is the algorithmic fix for the large-file close
     // hotspot identified in Rhino.DMP 2026-04-07.
     void RemoveNodesBulk(const std::vector<std::string>& ids);
+
+    // Batch edge removal for modified nodes — O(|m_edges| + sum deg(neighbors))
+    // regardless of |ids|. Keeps modified nodes in m_nodes and returns each
+    // modified node's removed edges once for TrackChange (shared edges between
+    // two modified nodes are not double-emitted).
+    std::unordered_map<std::string, std::vector<SceneEdge>>
+    RemoveEdgesForNodesBulk(const std::vector<std::string>& ids);
 
     // ─── Classification ──────────────────────────────────────
     // ComputeMetrics and DetermineShapeClass are now free functions

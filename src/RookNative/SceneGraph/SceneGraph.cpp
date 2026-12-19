@@ -286,9 +286,11 @@ ReconcileData CSceneGraph::CaptureReconcileData(CRhinoDoc& doc)
 int CSceneGraph::Reconcile()
 {
     // Step 1: Capture all objects on main thread via Dispatch
-    auto future = CMainThreadDispatcher::Instance().Dispatch([]() -> ReconcileData {
+    auto future = CMainThreadDispatcher::Instance().Dispatch([this]() -> ReconcileData {
         CRhinoDoc* pDoc = GetDocument();
         if (!pDoc) return {};
+        if (m_watcher && RhinoApp().InCommand(false) == 0)
+            m_watcher->ClearStaleOpenDepth(pDoc->RuntimeSerialNumber());
         return CaptureReconcileData(*pDoc);
     });
 
@@ -627,9 +629,9 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
     // Store IDs instead of raw pointers — unordered_map rehash invalidates pointers
     std::vector<std::string> createdIds;
 
-    // Modified nodes: store ID + old edges removed during update
-    struct ModifiedInfo { std::string id; std::vector<SceneEdge> oldEdges; };
-    std::vector<ModifiedInfo> modifiedInfos;
+    // Modified nodes: collect IDs here and scrub old edges in one bulk pass
+    // after Pass 1 so bulk modifications stay O(|m_edges| + sum deg(neighbors)).
+    std::vector<std::string> modifiedIds;
 
     // Deleted nodes are collected here and removed in one batch after the
     // pass — a delete-flood (from e.g. Select All + Delete, or the flood
@@ -714,8 +716,8 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
 
         if (existsInGraph)
         {
-            auto oldEdges = UpdateNodeFromEvent(entry.event);
-            modifiedInfos.push_back({ id, std::move(oldEdges) });
+            UpdateNodeFromEvent(entry.event);
+            modifiedIds.push_back(id);
             needsRTreeRebuild = true;
         }
         else
@@ -730,9 +732,15 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
 
     if (!m_running.load(std::memory_order_relaxed)) return;
 
-    // Apply the batched delete removal now that Pass 1 is complete.
+    // Apply the batched delete removal first so (modified, deleted) edges
+    // emit once on the deleted node's diff before scrubbing modified nodes.
     if (!deletedIds.empty())
         RemoveNodesBulk(deletedIds);
+
+    if (!m_running.load(std::memory_order_relaxed)) return;
+
+    // Scrub old edges for all modified nodes in a single pass over m_edges.
+    auto oldEdgesById = RemoveEdgesForNodesBulk(modifiedIds);
 
     if (!m_running.load(std::memory_order_relaxed)) return;
 
@@ -760,11 +768,11 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
                     newEdges.empty() ? nullptr : &newEdges, nullptr);
     }
 
-    for (auto& mod : modifiedInfos)
+    for (const auto& id : modifiedIds)
     {
         if (!m_running.load(std::memory_order_relaxed)) return;
 
-        auto it = m_nodes.find(mod.id);
+        auto it = m_nodes.find(id);
         if (it == m_nodes.end()) continue;
         const auto& node = it->second;
 
@@ -774,9 +782,12 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
         for (const auto& edge : newEdges)
             AddEdge(edge);
 
+        auto oeIt = oldEdgesById.find(id);
+        const std::vector<SceneEdge>* oldEdgesPtr =
+            (oeIt != oldEdgesById.end() && !oeIt->second.empty()) ? &oeIt->second : nullptr;
         TrackChange(nullptr, &node, nullptr,
                     newEdges.empty() ? nullptr : &newEdges,
-                    mod.oldEdges.empty() ? nullptr : &mod.oldEdges);
+                    oldEdgesPtr);
     }
 }
 
@@ -788,9 +799,9 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
     // Store IDs instead of raw pointers — unordered_map rehash invalidates pointers
     std::vector<std::string> newNodeIds;
 
-    // Modified nodes: store ID + old edges removed during update
-    struct ModifiedInfo { std::string id; std::vector<SceneEdge> oldEdges; };
-    std::vector<ModifiedInfo> modifiedInfos;
+    // Modified nodes: collect IDs here and scrub old edges in one bulk pass
+    // after Pass 1 so bulk modifications stay O(|m_edges| + sum deg(neighbors)).
+    std::vector<std::string> modifiedIds;
 
     // Pass 1: Insert new, update changed, track live IDs (NO relationship computation)
     //
@@ -826,8 +837,8 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
                 std::abs(ev.bboxMax[2] - existing.bboxMax[2]) > 0.001 ||
                 HaveObbOrTopoChanges(ev, existing))
             {
-                auto oldEdges = UpdateNodeFromEvent(ev);
-                modifiedInfos.push_back({ ev.id, std::move(oldEdges) });
+                UpdateNodeFromEvent(ev);
+                modifiedIds.push_back(ev.id);
                 changes++;
             }
         }
@@ -876,6 +887,11 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
 
     if (!m_running.load(std::memory_order_relaxed)) return changes;
 
+    // Scrub old edges for all modified nodes in a single pass over m_edges.
+    auto oldEdgesById = RemoveEdgesForNodesBulk(modifiedIds);
+
+    if (!m_running.load(std::memory_order_relaxed)) return changes;
+
     // Rebuild RTree
     if (changes > 0)
         RebuildRTree();
@@ -899,11 +915,11 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
                     newEdges.empty() ? nullptr : &newEdges, nullptr);
     }
 
-    for (auto& mod : modifiedInfos)
+    for (const auto& id : modifiedIds)
     {
         if (!m_running.load(std::memory_order_relaxed)) return changes;
 
-        auto it = m_nodes.find(mod.id);
+        auto it = m_nodes.find(id);
         if (it == m_nodes.end()) continue;
         const auto& node = it->second;
 
@@ -913,9 +929,12 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
         for (const auto& edge : newEdges)
             AddEdge(edge);
 
+        auto oeIt = oldEdgesById.find(id);
+        const std::vector<SceneEdge>* oldEdgesPtr =
+            (oeIt != oldEdgesById.end() && !oeIt->second.empty()) ? &oeIt->second : nullptr;
         TrackChange(nullptr, &node, nullptr,
                     newEdges.empty() ? nullptr : &newEdges,
-                    mod.oldEdges.empty() ? nullptr : &mod.oldEdges);
+                    oldEdgesPtr);
     }
 
     return changes;
@@ -940,10 +959,10 @@ SceneNode CSceneGraph::BuildNodeFromEvent(const ObjectEvent& ev)
     return node;
 }
 
-std::vector<SceneEdge> CSceneGraph::UpdateNodeFromEvent(const ObjectEvent& ev)
+void CSceneGraph::UpdateNodeFromEvent(const ObjectEvent& ev)
 {
     auto it = m_nodes.find(ev.id);
-    if (it == m_nodes.end()) return {};
+    if (it == m_nodes.end()) return;
 
     auto& existing = it->second;
 
@@ -961,20 +980,83 @@ std::vector<SceneEdge> CSceneGraph::UpdateNodeFromEvent(const ObjectEvent& ev)
     updated.sessionSequence = sessionSequence;
     Classify(updated);
 
-    // Remove old edges for this node
-    std::vector<SceneEdge> oldEdges;
-    auto edgeIt = m_edgesByNode.find(ev.id);
-    if (edgeIt != m_edgesByNode.end())
-        oldEdges = edgeIt->second;  // copy
-
-    for (const auto& edge : oldEdges)
-        RemoveEdge(edge.sourceId, edge.targetId, edge.relationship);
-
     m_nodes[ev.id] = std::move(updated);
+    // Old edge scrubbing, relationship computation, and TrackChange are performed
+    // in bulk by the caller (RemoveEdgesForNodesBulk + RTree rebuild + Pass 2).
+}
 
-    // Relationship computation and TrackChange are deferred to the caller
-    // (after RTree rebuild), so that ComputeRelationships uses up-to-date spatial index.
-    return oldEdges;
+std::unordered_map<std::string, std::vector<SceneEdge>>
+CSceneGraph::RemoveEdgesForNodesBulk(const std::vector<std::string>& ids)
+{
+    std::unordered_map<std::string, std::vector<SceneEdge>> oldEdgesById;
+    if (ids.empty()) return oldEdgesById;
+    if (!m_running.load(std::memory_order_relaxed)) return oldEdgesById;
+
+    std::unordered_set<std::string> idSet(ids.begin(), ids.end());
+    std::unordered_set<std::string> detached;
+    detached.reserve(idSet.size());
+    std::unordered_set<std::string> untouchedNeighbors;
+    bool anyDetachedEdges = false;
+
+    // Step 1: gather and detach per-node edges from m_edgesByNode without
+    // touching m_nodes. Track detached nodes so shared (A, B) edges between
+    // two modified nodes are only recorded once in oldEdgesById.
+    for (const auto& id : ids)
+    {
+        if (detached.count(id) > 0) continue;
+
+        auto edgeIt = m_edgesByNode.find(id);
+        if (edgeIt != m_edgesByNode.end())
+        {
+            std::vector<SceneEdge> nodeEdges = std::move(edgeIt->second);
+            m_edgesByNode.erase(edgeIt);
+            if (!nodeEdges.empty())
+            {
+                anyDetachedEdges = true;
+                for (const auto& edge : nodeEdges)
+                {
+                    const std::string& otherId =
+                        (edge.sourceId == id) ? edge.targetId : edge.sourceId;
+                    if (idSet.find(otherId) == idSet.end())
+                        untouchedNeighbors.insert(otherId);
+                    if (detached.find(otherId) == detached.end())
+                        oldEdgesById[id].push_back(edge);
+                }
+            }
+        }
+
+        detached.insert(id);
+    }
+
+    if (!anyDetachedEdges) return oldEdgesById;
+    if (!m_running.load(std::memory_order_relaxed)) return oldEdgesById;
+
+    // Step 2: single-pass filter over the global edge list.
+    auto touchesModified = [&idSet](const SceneEdge& e) {
+        return idSet.find(e.sourceId) != idSet.end()
+            || idSet.find(e.targetId) != idSet.end();
+    };
+    m_edges.erase(
+        std::remove_if(m_edges.begin(), m_edges.end(), touchesModified),
+        m_edges.end());
+
+    if (!m_running.load(std::memory_order_relaxed)) return oldEdgesById;
+
+    // Step 3: single-pass filter on each unique untouched neighbor's edge list.
+    for (const auto& neighborId : untouchedNeighbors)
+    {
+        if (!m_running.load(std::memory_order_relaxed)) return oldEdgesById;
+
+        auto neighborIt = m_edgesByNode.find(neighborId);
+        if (neighborIt == m_edgesByNode.end()) continue;
+
+        auto& neighborEdges = neighborIt->second;
+        neighborEdges.erase(
+            std::remove_if(neighborEdges.begin(), neighborEdges.end(), touchesModified),
+            neighborEdges.end());
+    }
+
+    return oldEdgesById;
 }
 
 void CSceneGraph::RemoveNodesBulk(const std::vector<std::string>& ids)

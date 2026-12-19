@@ -1803,6 +1803,14 @@ async def run_classify_and_tag(
     )
 
     warnings = [*live.warnings, *taxonomy.warnings]
+    idef_truncated_obb_count = sum(1 for r in live.records if r.obb_idef_truncated)
+    idef_truncated_topology_count = sum(1 for r in live.records if r.topo_idef_truncated)
+    if idef_truncated_obb_count > 0 or idef_truncated_topology_count > 0:
+        warnings.append(
+            f"Instance-definition traversal hit cap on {idef_truncated_topology_count} object(s) "
+            f"(topology) and {idef_truncated_obb_count} object(s) (OBB); "
+            "truncated topology fields were cleared to unknown."
+        )
     if skipped_locked:
         warnings.append(
             f"Skipped {len(skipped_locked)} locked object(s); unlock them or their layer in Rhino to include them."
@@ -1827,6 +1835,8 @@ async def run_classify_and_tag(
                 "object_count": 0,
                 "deterministic_noise_cluster_count": deterministic_noise_cluster_count,
                 "deterministic_noise_object_count": deterministic_noise_object_count,
+                "idef_truncated_obb_count": idef_truncated_obb_count,
+                "idef_truncated_topology_count": idef_truncated_topology_count,
                 "auto_tagged": [],
                 "needs_confirmation": [],
                 "unclassified": list(noise_clusters),
@@ -2347,6 +2357,8 @@ async def run_classify_and_tag(
             "object_count": sum(len(c.member_records) for c in clusters),
             "deterministic_noise_cluster_count": deterministic_noise_cluster_count,
             "deterministic_noise_object_count": deterministic_noise_object_count,
+            "idef_truncated_obb_count": idef_truncated_obb_count,
+            "idef_truncated_topology_count": idef_truncated_topology_count,
             "auto_tagged": auto_tagged,
             "needs_confirmation": remaining_confirmation,
             "unclassified": unclassified,
