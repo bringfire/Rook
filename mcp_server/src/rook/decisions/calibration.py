@@ -27,6 +27,8 @@ DEFAULT_CALIBRATION_PROFILES: dict[str, ProviderCalibrationProfile] = {
         delta_auto=0.80,
         include_images_default=True,
         profile_version="ring2-v1",
+        intake_tau_auto=0.82,
+        intake_delta_auto=0.70,
     ),
     "typesafe_jev": ProviderCalibrationProfile(
         provider_id="typesafe_jev",
@@ -37,6 +39,9 @@ DEFAULT_CALIBRATION_PROFILES: dict[str, ProviderCalibrationProfile] = {
         delta_auto=0.80,
         include_images_default=False,
         profile_version="ring2-v1",
+        # Provisional/dev-calibrated; validate on an independent non-Nordic messy DWG.
+        intake_tau_auto=0.85,
+        intake_delta_auto=0.70,
     ),
     "structured_fallback": ProviderCalibrationProfile(
         provider_id="structured_fallback",
@@ -48,6 +53,8 @@ DEFAULT_CALIBRATION_PROFILES: dict[str, ProviderCalibrationProfile] = {
         delta_auto=1.01,
         include_images_default=True,
         profile_version="ring2-v1",
+        intake_tau_auto=1.01,
+        intake_delta_auto=1.01,
     ),
 }
 
@@ -66,6 +73,8 @@ def get_calibration_profile(provider_id: str) -> ProviderCalibrationProfile:
         delta_auto=1.01,
         include_images_default=False,
         profile_version="uncalibrated-unknown",
+        intake_tau_auto=1.01,
+        intake_delta_auto=1.01,
     )
 
 
@@ -240,8 +249,20 @@ def evaluate_tagging_policy(
 
     prob = float(answer.probability) if math.isfinite(float(answer.probability)) else 0.0
     margin = answer.runner_up_margin
-    eff_tau = float(profile.tau_auto) if tau_auto is None else float(tau_auto)
-    eff_delta = float(profile.delta_auto) if delta_auto is None else float(delta_auto)
+    if tau_auto is None:
+        eff_tau = float(profile.tau_auto)
+    else:
+        valid_tau = _validate_threshold_override(tau_auto)
+        if valid_tau is None:
+            return "needs_confirmation"
+        eff_tau = valid_tau
+    if delta_auto is None:
+        eff_delta = float(profile.delta_auto)
+    else:
+        valid_delta = _validate_threshold_override(delta_auto)
+        if valid_delta is None:
+            return "needs_confirmation"
+        eff_delta = valid_delta
     if (
         prob >= eff_tau
         and margin is not None

@@ -298,6 +298,8 @@ class ProviderCalibrationProfile:
     delta_auto: float
     include_images_default: bool = True
     profile_version: str = "phase0-v1"
+    intake_tau_auto: float | None = None
+    intake_delta_auto: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

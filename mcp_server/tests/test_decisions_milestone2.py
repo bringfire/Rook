@@ -1277,3 +1277,61 @@ def test_wave5a_noul_criteria_wire_formats_thread_pool_and_concurrency() -> None
     prov.close()
 
 
+def test_wave6a_decoupled_intake_calibration_and_fail_closed_validation() -> None:
+    from rook.decisions import (
+        DEFAULT_CALIBRATION_PROFILES,
+        DecisionAnswer,
+        GeminiDecisionProvider,
+        ProviderCalibrationProfile,
+        TypeSafeJevProvider,
+        evaluate_tagging_policy,
+        get_calibration_profile,
+    )
+
+    # Optional trailing defaults stay None for custom profiles
+    custom = ProviderCalibrationProfile(
+        provider_id="custom",
+        model_id="m",
+        calibrated=True,
+        tau_auto=0.90,
+        tau_review=0.50,
+        delta_auto=0.80,
+    )
+    assert custom.intake_tau_auto is None
+    assert custom.intake_delta_auto is None
+
+    # Correspondence thresholds stay untouched while intake thresholds are decoupled
+    jev = DEFAULT_CALIBRATION_PROFILES["typesafe_jev"]
+    gem = DEFAULT_CALIBRATION_PROFILES["gemini_decision"]
+    fb = DEFAULT_CALIBRATION_PROFILES["structured_fallback"]
+    unk = get_calibration_profile("does_not_exist")
+    assert (jev.tau_auto, jev.delta_auto, jev.intake_tau_auto, jev.intake_delta_auto) == (0.95, 0.80, 0.85, 0.70)
+    assert (gem.tau_auto, gem.delta_auto, gem.intake_tau_auto, gem.intake_delta_auto) == (0.88, 0.80, 0.82, 0.70)
+    assert (fb.intake_tau_auto, fb.intake_delta_auto) == (1.01, 1.01)
+    assert (unk.intake_tau_auto, unk.intake_delta_auto) == (1.01, 1.01)
+
+    # Real provider constructors preserve intake_tau_auto/intake_delta_auto through default_profile_with_override
+    with TypeSafeJevProvider(api_key="ts-k") as ts_p:
+        assert ts_p.calibration_profile.intake_tau_auto == 0.85
+        assert ts_p.calibration_profile.intake_delta_auto == 0.70
+        assert ts_p.calibration_profile.tau_auto == 0.95
+    with GeminiDecisionProvider(api_key="gm-k") as gm_p:
+        assert gm_p.calibration_profile.intake_tau_auto == 0.82
+        assert gm_p.calibration_profile.intake_delta_auto == 0.70
+        assert gm_p.calibration_profile.tau_auto == 0.88
+
+    # evaluate_tagging_policy fails closed on invalid overrides
+    good_ans = DecisionAnswer(
+        question_id="role",
+        question_type="choice",
+        selected="Column",
+        probability=0.99,
+        runner_up_margin=0.98,
+        calibrated=True,
+    )
+    assert evaluate_tagging_policy(good_ans, gem, tau_auto=0.82, delta_auto=0.70) == "tag_auto"
+    for bad in (False, True, 0.0, -0.1, 1.01, float("nan"), float("inf"), "0.5"):
+        assert evaluate_tagging_policy(good_ans, gem, tau_auto=bad, delta_auto=0.70) == "needs_confirmation"  # type: ignore[arg-type]
+        assert evaluate_tagging_policy(good_ans, gem, tau_auto=0.82, delta_auto=bad) == "needs_confirmation"  # type: ignore[arg-type]
+
+

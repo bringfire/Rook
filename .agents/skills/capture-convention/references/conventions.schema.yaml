@@ -211,3 +211,44 @@ cleanup:
   # Whether to enforce color consistency
   # (e.g., all glass layers should be the same color)
   enforce_layer_colors: false
+
+# ─────────────────────────────────────────────────────────────────────
+# Classification taxonomy & advisory layer hints (optional)
+# ─────────────────────────────────────────────────────────────────────
+#
+# Optional semantic vocabulary and studio layer glossary consumed by
+# `rook_classify_and_tag` during intake. Rook core stays language-agnostic;
+# define studio-, AIA-, ISO 13567-, or non-English layer meanings here.
+# All `layer_hints` are strictly advisory context — Stage 1 defect checks
+# and 3D geometry still govern classification on mixed layers.
+#
+# Matching precedence: exact full path > exact leaf > longest-literal glob.
+# Always quote glob patterns starting with `*` so YAML parsers do not treat
+# them as aliases. Use block YAML if relying on stdlib fallback parsing.
+
+taxonomy:
+  # Optional custom role / subsystem / category / material_intents maps:
+  # subsystems:
+  #   structure: "Columns, beams, slabs, foundations"
+  # roles:
+  #   column: "Vertical structural column or post"
+  # role_defaults:
+  #   column:
+  #     category: StructuralColumns
+  #     material_intent: concrete
+
+  # Optional mapping of layer pattern -> string shorthand or mapping.
+  layer_hints:
+    "A-WALL":
+      meaning: "Exterior or interior architectural walls (AIA)"
+      role_hint: WallOrCore
+      subsystem_hint: EnvelopeCladding
+    "01-ARCHITECTURE::S-COLS":
+      meaning: "Scoped full-path example for structural columns"
+      role_hint: Column
+      subsystem_hint: PrimaryStructure
+    "*-GLAZ*": "Glazing panels or curtain-wall glass (glob patterns quoted)"
+    "DEFPOINTS":
+      meaning: "CAD drafting/helper layer, not building geometry"
+      role_hint: UNCLASSIFIED
+      subsystem_hint: UNCLASSIFIED

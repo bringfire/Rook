@@ -96,6 +96,10 @@ before presenting to the user.
 - Are there layers for people, cars, plants, furniture?
 - Are there clipping plane, reference, or detail layers?
 
+**Semantic layer hints (`taxonomy.layer_hints`, optional):**
+- Are there abbreviated, ISO/AIA/firm-coded, or non-English layer names whose meaning would not be obvious from geometry alone (e.g., `02-TR-ST`, `A-GLAZ`, `S-COLS`, or studio/local-language abbreviations)?
+- Draft concise, confirmable `pattern -> { meaning, role_hint?, subsystem_hint? }` hints — always mark them as **advisory** (mixed layers still rely on geometry and Stage-1 checks). Never invent meanings silently without user confirmation.
+
 ### Step 3: Present Findings
 
 Present your analysis to the user as a structured summary — NOT the raw
@@ -164,6 +168,10 @@ Common follow-ups:
 - "Layer colors vary ({examples}). Should the convention enforce specific
   colors per material type, or leave colors to project preference?"
 
+- "I noticed abbreviated or non-English layer names ({examples}). Should we add
+  optional advisory `taxonomy.layer_hints` meanings so intake classification
+  understands them? (Always confirm meanings before writing.)"
+
 Keep the interview short. 2-4 follow-up questions maximum. If the user
 says "looks good" to the initial summary, skip directly to generation.
 
@@ -180,6 +188,7 @@ with these sections:
 5. **Blocks** — instance_parent, definition_layers, naming
 6. **Document** — units, tolerance, angle_tolerance (from rhino_document)
 7. **Cleanup** — protected_layers, orphan_policy, stray_toplevel_policy
+8. **Taxonomy & `layer_hints` (optional)** — custom role/subsystem vocabulary and confirmed advisory `taxonomy.layer_hints` (quote glob patterns like `"*-GLAZ*"`, use block YAML for Rhino `::` paths, confirm every meaning with the user)
 
 Present the generated YAML to the user section by section for validation.
 Don't dump the entire file at once — show each section, explain what it
