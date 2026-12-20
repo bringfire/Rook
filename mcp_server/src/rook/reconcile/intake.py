@@ -808,7 +808,13 @@ def _resolve_intake_confirmations(
 
     def _apply_rule(oid: str, spec: int, action: str, tags: dict[str, str]) -> None:
         existing = rules_by_oid.get(oid)
-        if existing is None or spec >= existing[0]:
+        if existing is not None and spec == existing[0]:
+            raise LiveBridgeError(
+                "invalid_input",
+                f"Duplicate/conflicting confirmation rules at the same specificity target object {oid!r}.",
+                details={"object_id": oid},
+            )
+        if existing is None or spec > existing[0]:
             rules_by_oid[oid] = (spec, action, dict(tags))
 
     for raw_conf in confirmations:

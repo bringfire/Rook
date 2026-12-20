@@ -619,7 +619,7 @@ def adjudicate_unresolved_clusters(
                 ]
                 note_change_in_cluster = any(
                     _has_field_note_change(b.field_note, after_rec.field_note)
-                    for cid in cluster.before_canonical_ids
+                    for cid in (set(cluster.before_canonical_ids) | set(label_to_cid.values()))
                     if (b := before_by_cid.get(cid)) is not None
                 )
                 tentative.append(

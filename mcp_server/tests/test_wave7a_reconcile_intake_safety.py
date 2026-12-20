@@ -32,7 +32,11 @@ from rook.reconcile.intake import (
 )
 from rook.reconcile.live_bridge import LiveBridgeError, LiveSceneSnapshot
 from rook.reconcile.models import CanonicalSnapshotRecord, ShapeMetrics
-from rook.reconcile.review import build_review_session, run_reconcile_review
+from rook.reconcile.review import (
+    build_review_session,
+    run_reconcile_review,
+    save_review_session,
+)
 from rook.reconcile.workflow import run_reconcile_changes
 
 
@@ -351,6 +355,103 @@ def test_fl014_review_session_persists_clean_escape_reasons(tmp_path: Path) -> N
     assert sess["frozen_plan"]["clean_escape_reasons"][a_esc.rhino_object_guid] == "deterministic_unmatched_new_mint"
     assert sess["frozen_plan"]["clean_escape_reasons"][a_jmp.rhino_object_guid] == "bipartite_cutoff_new_mint"
 
+    # Also verify commit path emits persisted escape reasons & gives human_new_element priority
+    a_human = _box_rec(str(uuid.uuid4()), (30, 0, 0), (31, 1, 3))
+    live2 = _make_live_snapshot([a_esc, a_jmp, a_human], doc_path=tmp_path / "m.3dm")
+    sess_commit = build_review_session(
+        live=live2,
+        items=[
+            {
+                "item_id": "ITEM-1",
+                "after_uuid": a_human.rhino_object_guid,
+                "risk_tier": "routine",
+                "resolution": {"decision": "new_element"},
+                "candidates": [],
+                "after_summary": {"role": "wall", "subsystem": "enclosure", "layer_path": "A3US"},
+            }
+        ],
+        report=p1,
+        before_by_cid={b_rec.canonical_id: b_rec},
+        after_by_uid={
+            a_esc.rhino_object_guid: a_esc,
+            a_jmp.rhino_object_guid: a_jmp,
+            a_human.rhino_object_guid: a_human,
+        },
+        already_claimed_before=set(),
+        clean_escape_uids=[a_esc.rhino_object_guid, a_jmp.rhino_object_guid],
+        clean_escape_reasons={
+            a_esc.rhino_object_guid: "deterministic_unmatched_new_mint",
+            a_jmp.rhino_object_guid: "bipartite_cutoff_new_mint",
+        },
+        baseline_source="local_snapshot",
+        snapshot_path=tmp_path / ".rook" / "last_reconcile_snapshot.json",
+        next_epoch=2,
+        latest_lineage_seq=10,
+        coordination_status={"rhino": {}, "gh2": {}, "speckle": {}, "revit": {}},
+        provider_id="unconfigured",
+        calibrated=False,
+    )
+    rev_path = tmp_path / ".rook" / "reconcile_review.json"
+    save_review_session(rev_path, sess_commit, tmp_path)
+    with patch("rook.reconcile.review.capture_live_rhino_snapshot", return_value=live2):
+        commit_res = asyncio.run(
+            run_reconcile_review(
+                _fake_call_rhino_factory(live2),
+                {"action": "commit", "project_root": str(tmp_path)},
+            )
+        )
+    reasons_by_uid = {
+        e["after_uuid"]: e["reason"]
+        for e in commit_res["data"]["added_removed"]["new_elements"]
+    }
+    assert reasons_by_uid[a_esc.rhino_object_guid] == "deterministic_unmatched_new_mint"
+    assert reasons_by_uid[a_jmp.rhino_object_guid] == "bipartite_cutoff_new_mint"
+    assert reasons_by_uid[a_human.rhino_object_guid] == "human_new_element"
+
+
+def test_fl013_mixed_component_and_provider_none_shortlist_note() -> None:
+    # Mixed balanced component: pair 1 fails field_note_blocked, pair 2 fails cost/margin
+    c1, c2 = str(uuid.uuid4()), str(uuid.uuid4())
+    b1 = _box_rec(str(uuid.uuid4()), (0.0, 0.0, 0.0), (0.5, 0.1, 3.0), cid=c1, layer="A4VS", subsystem="interior", field_note="Hold firestop")
+    a1 = _box_rec(str(uuid.uuid4()), (0.04, 0.0, 0.0), (0.54, 0.1, 3.0), layer="A4VS", subsystem="interior", field_note=None)
+    b2 = _box_rec(str(uuid.uuid4()), (2.0, 0.0, 0.0), (2.5, 0.1, 3.0), cid=c2, layer="A4VS", subsystem="interior")
+    a2 = _box_rec(str(uuid.uuid4()), (2.0, 0.0, 0.0), (2.5, 0.1, 3.0), layer="A4VS", subsystem="interior")
+    p3 = resolve_bipartite_pass({c1: b1, c2: b2}, {a1.rhino_object_guid: a1, a2.rhino_object_guid: a2})
+    assert any(uc.reason == "bipartite_field_note_escalated" for uc in p3.unresolved)
+
+    # provider=None with shortlist candidate outside cluster.before_canonical_ids carrying a field_note
+    from rook.reconcile.models import MatchCandidate, ReconcileReport, UnresolvedCluster
+
+    c_note = str(uuid.uuid4())
+    b_note = _box_rec(str(uuid.uuid4()), (1.0, 0.0, 0.0), (1.5, 0.1, 3.0), cid=c_note, layer="A4VS", subsystem="interior", field_note="Critical shaft note")
+    a_tgt = _box_rec(str(uuid.uuid4()), (1.02, 0.0, 0.0), (1.52, 0.1, 3.0), layer="A4VS", subsystem="interior", field_note=None)
+    rep = ReconcileReport(
+        unresolved=[
+            UnresolvedCluster(
+                after_uuids=(a_tgt.rhino_object_guid,),
+                before_canonical_ids=(),
+                kind="ambiguous_shift",
+                reason="bipartite_gate_refused",
+                shortlist={
+                    a_tgt.rhino_object_guid: [
+                        MatchCandidate(
+                            before_canonical_id=c_note,
+                            cost=0.1,
+                            score=0.9,
+                            bbox_iou=0.9,
+                            centroid_dist_norm=0.05,
+                            shape_log_ratio=0.0,
+                            reason="class_bipartite",
+                        )
+                    ]
+                },
+            )
+        ]
+    )
+    adj = adjudicate_unresolved_clusters(rep, [b_note], [a_tgt], provider=None, epoch=2)
+    assert len(adj.confirmations) == 1
+    assert adj.confirmations[0].has_field_note_conflict is True
+
 
 # ── FL-016: Actionable reconciliation receipt ───────────────────────────────
 
@@ -414,6 +515,12 @@ def test_fl001_scene_graph_guard_and_wire_safety_valve(monkeypatch: pytest.Monke
     assert d["sequence"] == 99
     assert "summary" not in d
     assert "scene_query" in d["nextAction"]
+
+    # Unrecognized/mixed-case depth returning "edges" is also guarded; summary passes untouched
+    weird_sg = server._guard_scene_graph_payload(huge_sg, "foo")
+    assert weird_sg["success"] is False and weird_sg["data"]["errorCode"] == "payload_too_large"
+    summary_sg = {"success": True, "data": {"nodeCount": 1575, "edgeCount": 59000}}
+    assert server._guard_scene_graph_payload(summary_sg, "summary") is summary_sg
 
     # _project_tool_result compact fallback preserves "Error: " prefix on failure dicts
     monkeypatch.setenv("ROOK_MCP_MAX_WIRE_BYTES", "75")
@@ -566,3 +673,101 @@ def test_fl003_fl009_fl004_pagination_bulk_override_skip_provider_and_baseline(t
     save_local_snapshot(plain_snap, [r1], epoch=3, document_serial=9)
     _, plain_meta = load_local_snapshot(plain_snap)
     assert plain_meta == {"epoch": 3, "documentSerialNumber": 9}
+
+
+def test_fl003_fl004_fl009_astra_edge_cases(tmp_path: Path) -> None:
+    g1, g2 = str(uuid.uuid4()), str(uuid.uuid4())
+    r1 = _box_rec(g1, (0, 0, 0), (1, 0.2, 3), layer="Parent::A3US", subsystem="", role="", category="")
+    r2 = _box_rec(g2, (0, 5, 0), (1, 5.2, 3), layer="LayerB", subsystem="", role="", category="")
+    live = _make_live_snapshot([r1, r2], doc_path=tmp_path / "m.3dm")
+
+    # Overlapping layer selectors at same specificity must raise invalid_input
+    with patch("rook.reconcile.intake.capture_live_rhino_snapshot", return_value=live):
+        with pytest.raises(LiveBridgeError) as exc_dup:
+            asyncio.run(
+                run_classify_and_tag(
+                    _fake_call_rhino_factory(live),
+                    {
+                        "dry_run": False,
+                        "project_root": str(tmp_path),
+                        "use_decision_provider": False,
+                        "confirmations": [
+                            {"layer": "Parent::A3US", "action": "override", "subsystem": "enclosure", "role": "wall"},
+                            {"layer": "A3US", "action": "override", "subsystem": "structure", "role": "column"},
+                        ],
+                    },
+                )
+            )
+    assert exc_dup.value.code == "invalid_input"
+
+    # Partial-skip when provider is unconfigured: overridden cluster must NOT be stamped decision_provider_unconfigured
+    with (
+        patch("rook.reconcile.intake.capture_live_rhino_snapshot", return_value=live),
+        patch("rook.reconcile.intake.create_decision_provider", return_value=None),
+    ):
+        res_ps = asyncio.run(
+            run_classify_and_tag(
+                _fake_call_rhino_factory(live),
+                {
+                    "dry_run": False,
+                    "apply_auto_only": True,
+                    "project_root": str(tmp_path),
+                    "use_decision_provider": True,
+                    "confirmations": [
+                        {"layer": "LayerB", "action": "override", "subsystem": "structure", "role": "beam"},
+                    ],
+                },
+            )
+        )
+    assert res_ps["data"]["committed_count"] == 1
+    assert res_ps["data"]["committed_object_ids"] == [g2]
+    assert len(res_ps["data"]["needs_confirmation"]) == 1
+    assert res_ps["data"]["needs_confirmation"][0]["object_ids"] == [g1]
+    assert res_ps["data"]["needs_confirmation"][0]["reason"] == "decision_provider_unconfigured"
+
+    # override missing subsystem/role when run_result is None raises invalid_input
+    with (
+        patch("rook.reconcile.intake.capture_live_rhino_snapshot", return_value=live),
+        patch("rook.reconcile.intake.create_decision_provider", return_value=None),
+    ):
+        with pytest.raises(LiveBridgeError) as exc_miss:
+            asyncio.run(
+                run_classify_and_tag(
+                    _fake_call_rhino_factory(live),
+                    {
+                        "dry_run": False,
+                        "project_root": str(tmp_path),
+                        "use_decision_provider": True,
+                        "confirmations": [
+                            {"layer": "LayerB", "action": "override", "category": "StructuralFraming"},
+                        ],
+                    },
+                )
+            )
+    assert exc_miss.value.code == "invalid_input"
+
+    # Established reconcile_baseline (epoch=1, lastLineageSeq=0) must NOT be overwritten by initialize_baseline=True
+    snap_path = tmp_path / ".rook" / "last_reconcile_snapshot.json"
+    c1 = str(uuid.uuid4())
+    r_tagged = _box_rec(g1, (0, 0, 0), (1, 0.2, 3), cid=c1, layer="Parent::A3US", subsystem="enclosure", role="wall")
+    save_local_snapshot(
+        snap_path,
+        [r_tagged],
+        epoch=1,
+        document_serial=101,
+        host_generation_id="gen-w7a",
+        last_lineage_seq=0,
+        snapshot_origin="reconcile_baseline",
+    )
+    live_tagged = _make_live_snapshot([r_tagged], doc_path=tmp_path / "m.3dm")
+    with patch("rook.reconcile.workflow.capture_live_rhino_snapshot", return_value=live_tagged):
+        res_prot = asyncio.run(
+            run_reconcile_changes(
+                _fake_call_rhino_factory(live_tagged),
+                {"dry_run": False, "initialize_baseline": True, "project_root": str(tmp_path), "use_decision_provider": False},
+            )
+        )
+    assert res_prot["data"]["status"] == "reconciled"
+    assert res_prot["data"]["epoch"] == 2
+    _, m_after = load_local_snapshot(snap_path)
+    assert m_after["epoch"] == 2 and m_after["snapshotOrigin"] == "reconcile_baseline"

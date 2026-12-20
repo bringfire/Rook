@@ -296,6 +296,7 @@ def resolve_bipartite_pass(
     for cls_key in sorted(set(after_groups.keys()) & set(before_groups.keys())):
         b_list = sorted(before_groups[cls_key], key=lambda r: r.canonical_id)
         a_list = sorted(after_groups[cls_key], key=lambda r: r.rhino_object_guid or r.canonical_id)
+        cls_unresolved_start = len(all_unresolved)
 
         asm_diag = _assembly_diagonal([*b_list, *a_list])
         b_ranks = _ordinal_ranks(b_list)
@@ -484,7 +485,9 @@ def resolve_bipartite_pass(
                 )
 
         # Any unmatched after record in a class that had before candidates outside plausible_threshold
-        unresolved_after_cls = {uid for uc in all_unresolved for uid in uc.after_uuids}
+        unresolved_after_cls = {
+            uid for uc in all_unresolved[cls_unresolved_start:] for uid in uc.after_uuids
+        }
         for ar in a_list:
             uid = ar.rhino_object_guid or ar.canonical_id
             if uid not in consumed_after and uid not in unresolved_after_cls:
