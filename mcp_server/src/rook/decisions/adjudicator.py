@@ -5,7 +5,10 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
-from ..reconcile.bipartite_pass import valid_obb_extents as _valid_obb_extents
+from ..reconcile.bipartite_pass import (
+    has_field_note_change as _has_field_note_change,
+    valid_obb_extents as _valid_obb_extents,
+)
 from ..reconcile.constants import KEY_FIELD_NOTE, mint_canonical_uuid
 from ..reconcile.engine import _build_mutation_for_outcome
 from ..reconcile.lineage_pass import claimed_before_ids
@@ -563,14 +566,20 @@ def adjudicate_unresolved_clusters(
                         }
                     )
                 else:
+                    esc_reason = (
+                        "bipartite_cutoff_new_mint"
+                        if cluster.reason == "bipartite_cutoff_unmatched"
+                        else "deterministic_unmatched_new_mint"
+                    )
                     result.clean_escapes.append(uid)
+                    result.clean_escape_reasons[uid] = esc_reason
                     if mint_new_for_unmatched:
                         _emit_new_mint(
                             out_report,
                             result,
                             after_rec,
                             uid=uid,
-                            reason="unmatched_empty_shortlist_new_mint",
+                            reason=esc_reason,
                             epoch_str=epoch_str,
                         )
                 continue
@@ -608,6 +617,11 @@ def adjudicate_unresolved_clusters(
                     for cid in cluster.before_canonical_ids
                     if (b := before_by_cid.get(cid)) is not None and b.field_note and b.field_note.strip()
                 ]
+                note_change_in_cluster = any(
+                    _has_field_note_change(b.field_note, after_rec.field_note)
+                    for cid in cluster.before_canonical_ids
+                    if (b := before_by_cid.get(cid)) is not None
+                )
                 tentative.append(
                     {
                         "cluster": cluster,
@@ -628,7 +642,11 @@ def adjudicate_unresolved_clusters(
                         "chosen_before_cid": None,
                         "disp": "needs_confirmation",
                         "item_reason": "provider_unconfigured",
-                        "has_note_conflict": bool(overlap_notes_all or len(before_notes_in_cluster) >= 2),
+                        "has_note_conflict": bool(
+                            overlap_notes_all
+                            or note_change_in_cluster
+                            or len(before_notes_in_cluster) >= 2
+                        ),
                         "is_topo": is_topo,
                         "png_bytes": None,
                     }
@@ -867,7 +885,7 @@ def adjudicate_unresolved_clusters(
 
             has_note_conflict = bool(
                 (is_escape_sel and esc_overlap)
-                or (chosen_before_cid and selected_note and after_note and selected_note != after_note)
+                or (chosen_before_cid and _has_field_note_change(selected_note, after_note))
                 or (len(before_notes_in_cluster) >= 2)
             )
             topo_block = bool(
@@ -981,13 +999,16 @@ def adjudicate_unresolved_clusters(
                 out_report.mutations.append(mut)
         elif disp == "clean_escape":
             result.clean_escapes.append(uid)
+            esc_reason = result.clean_escape_reasons.setdefault(
+                uid, "decision_clean_escape_new_mint"
+            )
             if mint_new_for_unmatched:
                 _emit_new_mint(
                     out_report,
                     result,
                     after_rec,
                     uid=uid,
-                    reason="decision_clean_escape_new_mint",
+                    reason=esc_reason,
                     epoch_str=epoch_str,
                 )
         else:

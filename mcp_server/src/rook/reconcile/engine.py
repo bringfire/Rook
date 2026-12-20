@@ -441,7 +441,11 @@ def reconcile_changes(
                     after_uuids=(uid,),
                     before_canonical_ids=(),
                     kind="ambiguous_shift",
-                    reason="unmatched_after_no_before_class_candidate",
+                    reason=(
+                        "bipartite_cutoff_unmatched"
+                        if uid in p3.cutoff_after_uuids
+                        else "unmatched_after_no_before_class_candidate"
+                    ),
                     shortlist={uid: []},
                 )
             )

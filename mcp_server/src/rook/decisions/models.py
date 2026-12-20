@@ -328,6 +328,7 @@ class AdjudicatedReconcileResult:
     auto_accepted: list[MatchOutcome] = field(default_factory=list)
     confirmations: list[ConfirmationProposal] = field(default_factory=list)
     clean_escapes: list[str] = field(default_factory=list)
+    clean_escape_reasons: dict[str, str] = field(default_factory=dict)
     degraded_calls: int = 0
     total_latency_ms: float = 0.0
     total_input_tokens: int = 0

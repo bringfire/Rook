@@ -857,6 +857,7 @@ def build_review_session(
     after_by_uid: Mapping[str, CanonicalSnapshotRecord],
     already_claimed_before: set[str],
     clean_escape_uids: Sequence[str],
+    clean_escape_reasons: Mapping[str, str] | None = None,
     baseline_source: str,
     snapshot_path: Path | None,
     next_epoch: int,
@@ -930,6 +931,7 @@ def build_review_session(
             "auto_copy_minted_outcomes": [_serialize_outcome(o) for o in report.copy_minted],
             "auto_mutations": [_serialize_mutation(m) for m in report.mutations],
             "clean_escape_uids": sorted(set(clean_escape_uids)),
+            "clean_escape_reasons": dict(clean_escape_reasons or {}),
             "unchanged_ids": list(report.unchanged_ids),
             "already_claimed_before_ids": sorted(already_claimed_before),
             "unresolved_before_ids_by_after_uuid": unresolved_before_by_uid,
@@ -1563,6 +1565,7 @@ async def run_reconcile_review(
 
         # Clean escapes + human new_element creations — NEVER duplicate mutations already in auto_mutations.
         all_new_uids = sorted(set(frozen.get("clean_escape_uids") or ()) | set(human_new_uids))
+        esc_reasons = frozen.get("clean_escape_reasons") or {}
         new_elements: list[dict[str, Any]] = []
         for uid in all_new_uids:
             existing_mut = mut_by_oid.get(uid)
@@ -1573,7 +1576,11 @@ async def run_reconcile_review(
                     {
                         "after_uuid": uid,
                         "canonical_id": existing_cid,
-                        "reason": "decision_clean_escape_new_mint",
+                        "reason": (
+                            "human_new_element"
+                            if uid in human_new_uids
+                            else str(esc_reasons.get(uid) or "decision_clean_escape_new_mint")
+                        ),
                     }
                 )
                 continue
@@ -1586,7 +1593,11 @@ async def run_reconcile_review(
                 before_canonical_id=None,
                 canonical_id=fresh_cid,
                 identity_source="new_mint",
-                reason="human_new_element" if uid in human_new_uids else "decision_clean_escape_new_mint",
+                reason=(
+                    "human_new_element"
+                    if uid in human_new_uids
+                    else str(esc_reasons.get(uid) or "decision_clean_escape_new_mint")
+                ),
             )
             counts_by_source["new_mint"] = counts_by_source.get("new_mint", 0) + 1
             mut = _build_mutation_for_outcome(a_rec, new_out, epoch_str=epoch_str)
@@ -1643,6 +1654,7 @@ async def run_reconcile_review(
                 document_serial=live.document_serial_number,
                 host_generation_id=live.host_generation_id,
                 last_lineage_seq=frozen.get("latest_lineage_seq"),
+                snapshot_origin="reconcile_baseline",
             )
         elif skipped_locked:
             warnings.append(
