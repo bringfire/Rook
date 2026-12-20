@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
 from .models import (
@@ -19,6 +19,23 @@ DEFAULT_MIN_MARGIN = 0.14
 DEFAULT_SYMMETRY_MARGIN = 0.08
 DEFAULT_MAX_SHAPE_LOG_RATIO = 1.10
 DEFAULT_TOP_K = 5
+DEFAULT_MAX_ZERO_IOU_AUTO_DIST_M = 2.0
+
+
+def has_field_note_change(before_note: str | None, after_note: str | None) -> bool:
+    """Return True when a non-empty baseline field_note would change or disappear."""
+    b = (before_note or "").strip()
+    a = (after_note or "").strip()
+    return bool(b and b != a)
+
+
+def _centroid_dist_m(before: CanonicalSnapshotRecord, after: CanonicalSnapshotRecord) -> float:
+    """Return Euclidean centroid distance in meters, or math.inf when shape is unavailable."""
+    if not (before.shape and after.shape and before.shape.is_valid and after.shape.is_valid):
+        return math.inf
+    cb = before.shape.centroid
+    ca = after.shape.centroid
+    return math.sqrt((ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2)
 
 
 @dataclass(slots=True)
@@ -27,6 +44,7 @@ class BipartitePassResult:
     unresolved: list[UnresolvedCluster]
     consumed_before_cids: set[str]
     consumed_after_uuids: set[str]
+    cutoff_after_uuids: set[str] = field(default_factory=set)
 
 
 def min_weight_assignment(cost_matrix: Sequence[Sequence[float]]) -> list[tuple[int, int, float]]:
@@ -273,10 +291,12 @@ def resolve_bipartite_pass(
     all_unresolved: list[UnresolvedCluster] = []
     consumed_before: set[str] = set()
     consumed_after: set[str] = set()
+    cutoff_after_uuids: set[str] = set()
 
     for cls_key in sorted(set(after_groups.keys()) & set(before_groups.keys())):
         b_list = sorted(before_groups[cls_key], key=lambda r: r.canonical_id)
         a_list = sorted(after_groups[cls_key], key=lambda r: r.rhino_object_guid or r.canonical_id)
+        cls_unresolved_start = len(all_unresolved)
 
         asm_diag = _assembly_diagonal([*b_list, *a_list])
         b_ranks = _ordinal_ranks(b_list)
@@ -395,13 +415,17 @@ def resolve_bipartite_pass(
                 )
                 continue
 
-            # Evaluate each matched pair inside balanced component through all 4 deterministic gates
+            # Evaluate each matched pair inside balanced component through all deterministic gates
             ambiguous_after: list[int] = []
             ambiguous_before: list[int] = []
+            component_has_field_note_block = False
             for r_sub, c_sub, best_c in assignment:
                 bi = comp_b[r_sub]
                 ai = comp_a[c_sub]
-                c_val, _iou, _cnorm, s_ratio = feats[(bi, ai)]
+                br = b_list[bi]
+                ar = a_list[ai]
+                c_val, iou_val, _cnorm, s_ratio = feats[(bi, ai)]
+                dist_m = _centroid_dist_m(br, ar)
                 row_others = sorted(cost_mat[bi][o] for o in range(n_a) if o != ai)
                 col_others = sorted(cost_mat[o][ai] for o in range(n_b) if o != bi)
                 runner_up = min(
@@ -409,15 +433,17 @@ def resolve_bipartite_pass(
                     col_others[0] if col_others else 1.0,
                 )
                 margin = runner_up - c_val
+                zero_iou_blocked = iou_val <= 0.0 and dist_m > DEFAULT_MAX_ZERO_IOU_AUTO_DIST_M
+                field_note_blocked = has_field_note_change(br.field_note, ar.field_note)
 
                 gate_ok = (
                     c_val <= max_cost
                     and margin >= min_margin
                     and s_ratio <= max_shape_log_ratio
+                    and not zero_iou_blocked
+                    and not field_note_blocked
                 )
                 if gate_ok:
-                    br = b_list[bi]
-                    ar = a_list[ai]
                     after_uuid = ar.rhino_object_guid or ar.canonical_id
                     carried_fn = br.field_note if (br.field_note and not ar.field_note) else None
                     all_outcomes.append(
@@ -434,6 +460,8 @@ def resolve_bipartite_pass(
                     consumed_before.add(br.canonical_id)
                     consumed_after.add(after_uuid)
                 else:
+                    if field_note_blocked:
+                        component_has_field_note_block = True
                     ambiguous_before.append(bi)
                     ambiguous_after.append(ai)
 
@@ -447,14 +475,28 @@ def resolve_bipartite_pass(
                         after_uuids=tuple(sorted(cluster_shortlist.keys())),
                         before_canonical_ids=tuple(b_list[bi].canonical_id for bi in ambiguous_before),
                         kind="ambiguous_shift",
-                        reason="bipartite_gate_refused",
+                        reason=(
+                            "bipartite_field_note_escalated"
+                            if component_has_field_note_block
+                            else "bipartite_gate_refused"
+                        ),
                         shortlist=cluster_shortlist,
                     )
                 )
+
+        # Any unmatched after record in a class that had before candidates outside plausible_threshold
+        unresolved_after_cls = {
+            uid for uc in all_unresolved[cls_unresolved_start:] for uid in uc.after_uuids
+        }
+        for ar in a_list:
+            uid = ar.rhino_object_guid or ar.canonical_id
+            if uid not in consumed_after and uid not in unresolved_after_cls:
+                cutoff_after_uuids.add(uid)
 
     return BipartitePassResult(
         outcomes=all_outcomes,
         unresolved=all_unresolved,
         consumed_before_cids=consumed_before,
         consumed_after_uuids=consumed_after,
+        cutoff_after_uuids=cutoff_after_uuids,
     )

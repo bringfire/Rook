@@ -769,17 +769,167 @@ def _merge_rhythmic_arrays(
     return merged_results
 
 
-def cluster_intake_objects(
+def _layer_matches(
+    layer_path: str,
+    *,
+    layer_filter: str | None = None,
+    layer_prefix: str | None = None,
+) -> bool:
+    """Match layer exact full-path or leaf name (case-insensitive), plus optional prefix."""
+    lp = layer_path.strip().lower()
+    leaf = lp.split("::")[-1]
+    if layer_filter is not None and layer_filter.strip():
+        lf = layer_filter.strip().lower()
+        if lp != lf and leaf != lf:
+            return False
+    if layer_prefix is not None and layer_prefix.strip():
+        pref = layer_prefix.strip().lower()
+        if not lp.startswith(pref) and not leaf.startswith(pref):
+            return False
+    return True
+
+
+def _resolve_intake_confirmations(
+    confirmations: Sequence[Any],
+    clusters: Sequence[IntakeCluster],
+) -> dict[str, Any]:
+    """Validate and expand bulk intake confirmations (`cluster_id` | `layer` | `object_ids`)."""
+    cluster_by_id = {c.cluster_id: c for c in clusters}
+    member_to_cid: dict[str, str] = {}
+    for c in clusters:
+        for r in c.member_records:
+            member_to_cid[r.rhino_object_guid] = c.cluster_id
+
+    # Store rules with specificity: layer=1, cluster_id=2, object_ids=3
+    rules_by_oid: dict[str, tuple[int, str, dict[str, str]]] = {}
+    seen_layers: set[str] = set()
+    seen_cids: set[str] = set()
+    seen_oids: set[str] = set()
+
+    def _apply_rule(oid: str, spec: int, action: str, tags: dict[str, str]) -> None:
+        existing = rules_by_oid.get(oid)
+        if existing is not None and spec == existing[0]:
+            raise LiveBridgeError(
+                "invalid_input",
+                f"Duplicate/conflicting confirmation rules at the same specificity target object {oid!r}.",
+                details={"object_id": oid},
+            )
+        if existing is None or spec > existing[0]:
+            rules_by_oid[oid] = (spec, action, dict(tags))
+
+    for raw_conf in confirmations:
+        if not isinstance(raw_conf, Mapping):
+            raise LiveBridgeError("invalid_input", "Each confirmation entry must be an object.")
+        sel_cid = str(raw_conf.get("cluster_id") or "").strip() if raw_conf.get("cluster_id") is not None else ""
+        sel_layer = str(raw_conf.get("layer") or "").strip() if raw_conf.get("layer") is not None else ""
+        raw_oids = raw_conf.get("object_ids")
+        has_oids = raw_oids is not None
+        selectors_set = sum((bool(sel_cid), bool(sel_layer), has_oids))
+        if selectors_set != 1:
+            raise LiveBridgeError(
+                "invalid_input",
+                "Each confirmation must specify exactly one target selector: 'cluster_id', 'layer', or 'object_ids'.",
+            )
+
+        action = str(raw_conf.get("action") or "approve").strip().lower()
+        if action not in ("approve", "override", "skip"):
+            raise LiveBridgeError("invalid_input", f"Unsupported intake confirmation action {action!r}.")
+
+        explicit_tags: dict[str, str] = {}
+        for ax in ("subsystem", "role", "material_intent", "category"):
+            val = raw_conf.get(ax)
+            if val is not None and str(val).strip():
+                explicit_tags[ax] = str(val).strip()
+
+        if sel_cid:
+            if sel_cid not in cluster_by_id:
+                raise LiveBridgeError(
+                    "stale_confirmation_target",
+                    f"Confirmation references unknown/stale cluster_id {sel_cid!r}.",
+                    details={"cluster_id": sel_cid},
+                )
+            if sel_cid in seen_cids:
+                raise LiveBridgeError("invalid_input", f"Duplicate confirmation for cluster_id {sel_cid!r}.")
+            seen_cids.add(sel_cid)
+            for r in cluster_by_id[sel_cid].member_records:
+                _apply_rule(r.rhino_object_guid, 2, action, explicit_tags)
+        elif sel_layer:
+            lkey = sel_layer.lower()
+            if lkey in seen_layers:
+                raise LiveBridgeError("invalid_input", f"Duplicate confirmation for layer {sel_layer!r}.")
+            seen_layers.add(lkey)
+            matched_clusters = [
+                c for c in clusters if _layer_matches(c.representative.layer_path, layer_filter=sel_layer)
+            ]
+            if not matched_clusters:
+                raise LiveBridgeError(
+                    "stale_confirmation_target",
+                    f"Confirmation references layer {sel_layer!r} with no matching clusters in scope.",
+                    details={"layer": sel_layer},
+                )
+            for c in matched_clusters:
+                for r in c.member_records:
+                    _apply_rule(r.rhino_object_guid, 1, action, explicit_tags)
+        else:
+            if not isinstance(raw_oids, list) or not raw_oids:
+                raise LiveBridgeError("invalid_input", "Confirmation 'object_ids' must be a non-empty array of GUIDs.")
+            for raw_oid in raw_oids:
+                oid = normalize_uuid_str(str(raw_oid or "")) or str(raw_oid or "").strip().lower()
+                if not oid or oid not in member_to_cid:
+                    raise LiveBridgeError(
+                        "stale_confirmation_target",
+                        f"Confirmation references unknown/out-of-scope object_id {raw_oid!r}.",
+                        details={"object_id": raw_oid},
+                    )
+                if oid in seen_oids:
+                    raise LiveBridgeError("invalid_input", f"Duplicate confirmation for object_id {oid!r}.")
+                seen_oids.add(oid)
+                _apply_rule(oid, 3, action, explicit_tags)
+
+    per_object_rule: dict[str, tuple[str, dict[str, str]]] = {
+        oid: (action, tags) for oid, (_spec, action, tags) in rules_by_oid.items()
+    }
+    fully_resolved_cids: set[str] = set()
+    for c in clusters:
+        all_resolved = True
+        for r in c.member_records:
+            rule = per_object_rule.get(r.rhino_object_guid)
+            if rule is None:
+                all_resolved = False
+                break
+            act, tags = rule
+            if act == "skip":
+                continue
+            if act == "override" and tags.get("subsystem") and tags.get("role"):
+                continue
+            all_resolved = False
+            break
+        if all_resolved:
+            fully_resolved_cids.add(c.cluster_id)
+
+    return {
+        "has_confirmations": bool(confirmations),
+        "per_object_rule": per_object_rule,
+        "fully_resolved_cluster_ids": fully_resolved_cids,
+    }
+
+
+def cluster_intake_objects_paginated(
     live: LiveSceneSnapshot,
     *,
     layer_filter: str | None = None,
+    layer_prefix: str | None = None,
     target_ids: Sequence[str] | None = None,
     only_untagged: bool = True,
     max_clusters: int = 50,
+    cluster_offset: int = 0,
     exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None = None,
     exclude_object_ids: AbstractSet[str] | None = None,
-) -> tuple[list[IntakeCluster], list[str], int]:
-    """Deterministically group untagged unlocked objects into coherent Wave-2 clusters."""
+) -> tuple[list[IntakeCluster], list[str], int, int]:
+    """Deterministically group untagged unlocked objects into paginated clusters.
+
+    Returns `(page, skipped_locked, deferred_clusters, total_clusters)`.
+    """
     want_ids: set[str] | None = None
     skipped_locked: list[str] = []
     if target_ids:
@@ -798,7 +948,11 @@ def cluster_intake_objects(
             if gid not in want_ids:
                 continue
         else:
-            if layer_filter and layer_filter.strip().lower() not in rec.layer_path.lower():
+            if not _layer_matches(
+                rec.layer_path,
+                layer_filter=layer_filter,
+                layer_prefix=layer_prefix,
+            ):
                 continue
             if only_untagged and rec.role and rec.subsystem:
                 continue
@@ -807,19 +961,6 @@ def cluster_intake_objects(
     rec_by_guid = {r.rhino_object_guid: r for r in live.records}
     buckets: dict[tuple[Any, ...], list[CanonicalSnapshotRecord]] = {}
     for rec in candidates:
-        neighbors = tuple(
-            sorted(
-                {
-                    str(n.get("neighbor_role") or "")
-                    for n in live.scene_neighbors.get(rec.rhino_object_guid, ())
-                    if n.get("neighbor_role")
-                    and (
-                        bool(n.get("neighbor_is_locked"))
-                        or str(n.get("neighbor_role")) != rec.layer_path
-                    )
-                }
-            )[:2]
-        )
         z_band = _nearest_datum_name(rec.shape, live.revit_datums)
         topo_b = _topology_bucket(rec)
         curved_b = _curved_bucket(rec)
@@ -837,6 +978,7 @@ def cluster_intake_objects(
                 dim_key = ("slender", int(round(d_min / 0.02)), int(round(d_mid / 0.02)))
             else:
                 dim_key = ("rigid", *_quantize_dims_tuple(eff_dims))
+        # FL-002: Exclude mutable neighbor_role from cluster bucket key & cluster_id hash.
         key = (
             rec.layer_path,
             rec.geometry_type,
@@ -847,7 +989,6 @@ def cluster_intake_objects(
             dim_key,
             z_band,
             contact_key,
-            neighbors,
         )
         buckets.setdefault(key, []).append(rec)
 
@@ -910,8 +1051,36 @@ def cluster_intake_objects(
 
     clusters = _merge_rhythmic_arrays(clusters, live, exact_adjacency_by_id, rec_by_guid)
     clusters.sort(key=lambda c: (-len(c.member_records), c.cluster_id))
-    deferred = max(0, len(clusters) - max(1, max_clusters))
-    return clusters[: max(1, max_clusters)], sorted(skipped_locked), deferred
+    total_clusters = len(clusters)
+    limit = max(1, min(250, int(max_clusters)))
+    offset = max(0, int(cluster_offset))
+    page = clusters[offset : offset + limit]
+    deferred = max(0, total_clusters - (offset + len(page)))
+    return page, sorted(skipped_locked), deferred, total_clusters
+
+
+def cluster_intake_objects(
+    live: LiveSceneSnapshot,
+    *,
+    layer_filter: str | None = None,
+    target_ids: Sequence[str] | None = None,
+    only_untagged: bool = True,
+    max_clusters: int = 50,
+    exact_adjacency_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    exclude_object_ids: AbstractSet[str] | None = None,
+) -> tuple[list[IntakeCluster], list[str], int]:
+    """Deterministically group untagged unlocked objects into coherent Wave-2 clusters."""
+    page, skipped_locked, deferred, _total = cluster_intake_objects_paginated(
+        live,
+        layer_filter=layer_filter,
+        target_ids=target_ids,
+        only_untagged=only_untagged,
+        max_clusters=max_clusters,
+        cluster_offset=0,
+        exact_adjacency_by_id=exact_adjacency_by_id,
+        exclude_object_ids=exclude_object_ids,
+    )
+    return page, skipped_locked, deferred
 
 
 def _compute_array_yaw_span_deg(members: Sequence[CanonicalSnapshotRecord]) -> float | None:
@@ -1719,7 +1888,12 @@ async def run_classify_and_tag(
     emit_gh2_handoff = bool(arguments.get("emit_gh2_handoff", False))
     apply_auto_only = bool(arguments.get("apply_auto_only", False))
     use_provider = bool(arguments.get("use_decision_provider", True))
-    max_clusters = max(1, min(100, int(arguments.get("max_clusters", 50))))
+    max_clusters = max(1, min(250, int(arguments.get("max_clusters", 50))))
+    cluster_offset = max(0, int(arguments.get("cluster_offset", 0)))
+    raw_init_baseline = arguments.get("initialize_baseline")
+    initialize_baseline: bool | None = (
+        None if raw_init_baseline is None else bool(raw_init_baseline)
+    )
     raw_serial = arguments.get("document_serial_number")
     exp_serial = int(raw_serial) if raw_serial is not None else None
     exp_gen = str(arguments.get("expected_host_generation_id") or "") or None
@@ -1742,6 +1916,7 @@ async def run_classify_and_tag(
     )
 
     layer_filter = str(arguments.get("layer") or "") or None
+    layer_prefix = str(arguments.get("layer_prefix") or "") or None
     target_ids = arguments.get("ids")
     only_untagged = bool(arguments.get("only_untagged", True))
 
@@ -1759,7 +1934,11 @@ async def run_classify_and_tag(
             if gid not in want_ids_norm:
                 continue
         else:
-            if layer_filter and layer_filter.strip().lower() not in rec.layer_path.lower():
+            if not _layer_matches(
+                rec.layer_path,
+                layer_filter=layer_filter,
+                layer_prefix=layer_prefix,
+            ):
                 continue
             if only_untagged and rec.role and rec.subsystem:
                 continue
@@ -1792,14 +1971,19 @@ async def run_classify_and_tag(
             if isinstance(item, tuple) and item[1] is not None:
                 exact_adj_by_id[item[0]] = item[1]
 
-    clusters, skipped_locked, deferred_clusters = cluster_intake_objects(
+    clusters, skipped_locked, deferred_clusters, total_clusters = cluster_intake_objects_paginated(
         live,
         layer_filter=layer_filter,
+        layer_prefix=layer_prefix,
         target_ids=target_ids,
         only_untagged=only_untagged,
         max_clusters=max_clusters,
+        cluster_offset=cluster_offset,
         exact_adjacency_by_id=exact_adj_by_id if exact_adj_by_id else None,
         exclude_object_ids=noise_object_ids if noise_object_ids else None,
+    )
+    next_cluster_offset = (
+        (cluster_offset + len(clusters)) if deferred_clusters > 0 else None
     )
 
     warnings = [*live.warnings, *taxonomy.warnings]
@@ -1847,18 +2031,41 @@ async def run_classify_and_tag(
                 "unclassified": list(noise_clusters),
                 "skipped_locked_ids": skipped_locked,
                 "deferred_clusters": deferred_clusters,
+                "total_clusters": total_clusters,
+                "cluster_offset": cluster_offset,
+                "next_cluster_offset": next_cluster_offset,
+                "baseline_initialized": False,
                 "warnings": warnings,
             },
         }
 
+    # FL-003 & FL-009: Resolve & validate confirmations BEFORE constructing DecisionProvider.
+    confirmations = arguments.get("confirmations") or []
+    conf_plan = _resolve_intake_confirmations(confirmations, clusters)
+    per_object_rule: dict[str, tuple[str, dict[str, str]]] = conf_plan["per_object_rule"]
+    fully_resolved_cids: set[str] = conf_plan["fully_resolved_cluster_ids"]
+    clusters_for_provider = (
+        [c for c in clusters if c.cluster_id not in fully_resolved_cids]
+        if not dry_run
+        else list(clusters)
+    )
+    skipped_provider_due_to_override = bool(
+        not dry_run and use_provider and not clusters_for_provider and fully_resolved_cids
+    )
+
     # Resolve DecisionProvider lifecycle cleanly (always close locally constructed providers)
     owns_provider = False
-    eff_provider = provider
-    if eff_provider is None and use_provider:
-        eff_provider = create_decision_provider(env=env)
-        owns_provider = eff_provider is not None
+    eff_provider = None
+    if clusters_for_provider:
+        eff_provider = provider
+        if eff_provider is None and use_provider:
+            eff_provider = create_decision_provider(env=env)
+            owns_provider = eff_provider is not None
 
-    provider_id = eff_provider.provider_id if eff_provider is not None else "unconfigured"
+    if skipped_provider_due_to_override:
+        provider_id = "skipped_overridden"
+    else:
+        provider_id = eff_provider.provider_id if eff_provider is not None else "unconfigured"
     prof = (
         eff_provider.calibration_profile
         if eff_provider is not None
@@ -1908,7 +2115,7 @@ async def run_classify_and_tag(
 
     rep_ids = [
         c.representative.rhino_object_guid
-        for c in clusters
+        for c in clusters_for_provider
         if c.representative.geometry_type not in ("InstanceReference", "Point", "PointSet", "Curve")
         and not c.representative.block_name
     ][:50]
@@ -1923,10 +2130,10 @@ async def run_classify_and_tag(
             max_objects=50,
         )
 
-    spatial_index = _build_unlocked_spatial_index(live)
+    spatial_index = _build_unlocked_spatial_index(live) if clusters_for_provider else {}
     graph_items: list[tuple[str, dict[str, Any]]] = []
     minor_overlap_clusters = 0
-    for c in clusters:
+    for c in clusters_for_provider:
         dup_stats = _compute_coincident_duplicate_stats(c, live, spatial_index=spatial_index)
         base_state = _build_cluster_base_state(
             c,
@@ -1972,7 +2179,7 @@ async def run_classify_and_tag(
             eff_provider.close()
 
     if run_result is None:
-        for cluster in clusters:
+        for cluster in clusters_for_provider:
             entry: dict[str, Any] = {
                 "cluster_id": cluster.cluster_id,
                 "member_count": len(cluster.member_records),
@@ -2186,54 +2393,57 @@ async def run_classify_and_tag(
         decision_telemetry = run_result.to_telemetry_dict()
         decision_telemetry["stage1_gate_counts"] = dict(stage1_gate_counts)
 
-    # Process explicit human confirmations / overrides
-    confirmations = arguments.get("confirmations") or []
-    approved_tags_by_cluster: dict[str, tuple[dict[str, str], str]] = {
-        item["cluster_id"]: (dict(item["proposed_tags"]), "decision_auto")
-        for item in auto_tagged
-    }
+    # Process explicit human confirmations / overrides (per-object to support partial-cluster object_ids)
+    approved_tags_by_object: dict[str, tuple[dict[str, str], str]] = {}
+    auto_cids = {item["cluster_id"] for item in auto_tagged}
+    for item in auto_tagged:
+        cid = item["cluster_id"]
+        for r in cluster_by_id[cid].member_records:
+            approved_tags_by_object[r.rhino_object_guid] = (dict(item["proposed_tags"]), "decision_auto")
     remaining_confirmation: list[dict[str, Any]] = []
     pending_by_cid = {item["cluster_id"]: item for item in needs_confirmation}
     skipped_cluster_ids: list[str] = []
 
     if confirmations:
-        seen_cids: set[str] = set()
-        for raw_conf in confirmations:
-            if not isinstance(raw_conf, Mapping):
-                raise LiveBridgeError("invalid_input", "Each confirmation entry must be an object.")
-            cid = str(raw_conf.get("cluster_id") or "").strip()
-            if cid not in cluster_by_id:
-                raise LiveBridgeError(
-                    "stale_confirmation_target",
-                    f"Confirmation references unknown/stale cluster_id {cid!r}.",
-                    details={"cluster_id": cid},
-                )
-            if cid in seen_cids:
-                raise LiveBridgeError("invalid_input", f"Duplicate confirmation for cluster_id {cid!r}.")
-            seen_cids.add(cid)
-
-            action = str(raw_conf.get("action") or "approve").strip().lower()
-            if action == "skip":
-                approved_tags_by_cluster.pop(cid, None)
-                skipped_cluster_ids.append(cid)
+        for cid, cluster in cluster_by_id.items():
+            members = cluster.member_records
+            if not any(r.rhino_object_guid in per_object_rule for r in members):
                 continue
-            if action not in ("approve", "override"):
-                raise LiveBridgeError("invalid_input", f"Unsupported intake confirmation action {action!r}.")
-
-            merged_tags = dict(proposed_tags_by_cluster.get(cid) or {})
-            for ax in ("subsystem", "role", "material_intent", "category"):
-                if raw_conf.get(ax):
-                    merged_tags[ax] = str(raw_conf[ax]).strip()
-            if not merged_tags.get("role") or not merged_tags.get("subsystem"):
-                raise LiveBridgeError(
-                    "invalid_input",
-                    f"Cluster {cid!r} confirmation requires both 'subsystem' and 'role'.",
-                )
-            approved_tags_by_cluster[cid] = (merged_tags, "human_confirmed")
+            skipped_in_cluster = 0
+            for r in members:
+                oid = r.rhino_object_guid
+                rule = per_object_rule.get(oid)
+                if rule is None:
+                    continue
+                act, explicit_tags = rule
+                if act == "skip":
+                    approved_tags_by_object.pop(oid, None)
+                    skipped_in_cluster += 1
+                    continue
+                merged_tags = dict(proposed_tags_by_cluster.get(cid) or {})
+                merged_tags.update(explicit_tags)
+                if not merged_tags.get("role") or not merged_tags.get("subsystem"):
+                    raise LiveBridgeError(
+                        "invalid_input",
+                        f"Cluster {cid!r} confirmation requires both 'subsystem' and 'role'.",
+                    )
+                approved_tags_by_object[oid] = (merged_tags, "human_confirmed")
+            if skipped_in_cluster == len(members):
+                skipped_cluster_ids.append(cid)
 
         for cid, item in pending_by_cid.items():
-            if cid not in seen_cids:
+            uncovered_oids = [
+                oid for oid in item["object_ids"] if oid not in per_object_rule
+            ]
+            if not uncovered_oids:
+                continue
+            if len(uncovered_oids) == len(item["object_ids"]):
                 remaining_confirmation.append(item)
+            else:
+                narrowed = dict(item)
+                narrowed["object_ids"] = uncovered_oids
+                narrowed["member_count"] = len(uncovered_oids)
+                remaining_confirmation.append(narrowed)
     else:
         remaining_confirmation = list(needs_confirmation)
 
@@ -2243,6 +2453,7 @@ async def run_classify_and_tag(
         "skipped_locked_ids": list(skipped_locked),
         "chunks": 0,
     }
+    baseline_initialized = False
     if not dry_run:
         if remaining_confirmation and not apply_auto_only:
             raise LiveBridgeError(
@@ -2252,15 +2463,25 @@ async def run_classify_and_tag(
             )
         mutations: list[TagMutationItem] = []
         existing_us_map = {r.rhino_object_guid: r.user_strings for r in live.records}
-        for cid, (tags, id_src) in approved_tags_by_cluster.items():
-            mutations.extend(
-                _build_intake_mutations(
-                    cluster_by_id[cid],
-                    tags,
-                    identity_source=id_src,
-                    preserve_existing_tags=preserve_existing_tags,
+        for c in clusters:
+            grouped: dict[tuple[str, tuple[tuple[str, str], ...]], list[CanonicalSnapshotRecord]] = {}
+            for r in c.member_records:
+                entry_t = approved_tags_by_object.get(r.rhino_object_guid)
+                if entry_t is None:
+                    continue
+                tags, id_src = entry_t
+                gkey = (id_src, tuple(sorted(tags.items())))
+                grouped.setdefault(gkey, []).append(r)
+            for (id_src, tag_items), member_list in grouped.items():
+                sub_cluster = replace(c, member_records=tuple(member_list))
+                mutations.extend(
+                    _build_intake_mutations(
+                        sub_cluster,
+                        dict(tag_items),
+                        identity_source=id_src,
+                        preserve_existing_tags=preserve_existing_tags,
+                    )
                 )
-            )
         batch_result = await apply_tag_mutations_async(
             call_rhino,
             document_serial_number=live.document_serial_number,
@@ -2279,13 +2500,30 @@ async def run_classify_and_tag(
             set(skipped_locked) | set(batch_result.get("skipped_locked_ids") or ())
         )
 
-        # Initialize local baseline if absent & nothing locked/remaining
+        # FL-004: Only auto-initialize baseline on complete unfiltered passes (or explicit initialize_baseline=True).
         snap_path = _resolve_snapshot_path(
             snapshot_path=str(arguments.get("snapshot_path") or "") or None,
             project_root=project_root,
             document_path=live.document_path,
         )
-        if snap_path is not None and not snap_path.is_file() and not remaining_confirmation and not batch_result["skipped_locked_ids"]:
+        is_unfiltered_full_pass = (
+            layer_filter is None
+            and layer_prefix is None
+            and not target_ids
+            and cluster_offset == 0
+            and deferred_clusters == 0
+        )
+        should_init_baseline = (
+            snap_path is not None
+            and not snap_path.is_file()
+            and not remaining_confirmation
+            and not batch_result["skipped_locked_ids"]
+            and (
+                initialize_baseline is True
+                or (initialize_baseline is None and is_unfiltered_full_pass)
+            )
+        )
+        if should_init_baseline and snap_path is not None:
             committed_by_id = {m.object_id: m.user_strings for m in mutations}
             updated_recs: list[CanonicalSnapshotRecord] = []
             for rec in live.records:
@@ -2314,14 +2552,17 @@ async def run_classify_and_tag(
                 epoch=1,
                 document_serial=live.document_serial_number,
                 host_generation_id=live.host_generation_id,
+                snapshot_origin="intake_auto",
             )
+            baseline_initialized = True
 
     gh2_handoff: dict[str, Any] | None = None
     if emit_gh2_handoff:
         tagged_ids = [
             r.rhino_object_guid
-            for cid in approved_tags_by_cluster
-            for r in cluster_by_id[cid].member_records
+            for c in clusters
+            for r in c.member_records
+            if r.rhino_object_guid in approved_tags_by_object
         ]
         gh2_handoff = {
             "component_type": "Pear.MetaData",
@@ -2370,6 +2611,10 @@ async def run_classify_and_tag(
             "skipped_cluster_ids": skipped_cluster_ids,
             "skipped_locked_ids": batch_result["skipped_locked_ids"],
             "deferred_clusters": deferred_clusters,
+            "total_clusters": total_clusters,
+            "cluster_offset": cluster_offset,
+            "next_cluster_offset": next_cluster_offset,
+            "baseline_initialized": baseline_initialized,
             "committed_count": batch_result["committed_count"],
             "committed_object_ids": batch_result["committed_object_ids"],
             "api_latency_ms": round(total_latency_ms, 2),

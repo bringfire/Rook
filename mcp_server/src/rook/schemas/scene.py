@@ -19,6 +19,8 @@ Use depth to control detail for action="graph":
 - "compact": node names/labels + edge list (default)
 - "full": complete metrics, OBB, topology, provenance, and edge data
 
+Large scenes exceeding the edge/byte safety cap (>5,000 edges or >1 MB) return a structured `payload_too_large` error instead of overflowing the MCP transport; use depth="summary" or `scene_query` with layer/object_ids/bbox filters.
+
 The graph updates automatically as objects are created/modified/deleted. Call scene_graph first to understand the spatial layout before modifying objects.""",
             inputSchema={
                 "type": "object",

@@ -210,8 +210,16 @@ async def run_reconcile_changes(
     next_epoch = int(snap_meta.get("epoch") or 0) + 1
     warnings = list(live.warnings)
 
-    # Cold start when no baseline exists yet
-    if baseline_source == "none":
+    # Cold start when no baseline exists yet (or explicitly replacing an intake_auto epoch-1 snapshot)
+    can_replace_intake_snap = (
+        baseline_source == "local_snapshot"
+        and int(snap_meta.get("epoch") or 0) <= 1
+        and (
+            snap_meta.get("snapshotOrigin") == "intake_auto"
+            or snap_meta.get("lastLineageSeq") is None
+        )
+    )
+    if (baseline_source == "none") or (not dry_run and initialize_baseline and can_replace_intake_snap):
         if not initialize_baseline or dry_run:
             return {
                 "success": True,
@@ -295,6 +303,7 @@ async def run_reconcile_changes(
                 document_serial=live.document_serial_number,
                 host_generation_id=live.host_generation_id,
                 last_lineage_seq=latest_seq,
+                snapshot_origin="reconcile_baseline",
             )
         elif skipped_locked:
             warnings.append(f"Baseline not finalized: {len(skipped_locked)} object(s) were locked.")
@@ -497,7 +506,11 @@ async def run_reconcile_changes(
             before_canonical_id=None,
             canonical_id=fresh_cid,
             identity_source="new_mint",
-            reason="human_new_element" if uid in human_new_mint_uids else "decision_clean_escape_new_mint",
+            reason=(
+                "human_new_element"
+                if uid in human_new_mint_uids
+                else adj.clean_escape_reasons.get(uid, "decision_clean_escape_new_mint")
+            ),
         )
         report.new_minted.append(new_out)
         report.counts_by_source["new_mint"] = report.counts_by_source.get("new_mint", 0) + 1
@@ -556,6 +569,7 @@ async def run_reconcile_changes(
                 after_by_uid=after_by_uid,
                 already_claimed_before=(already_claimed_before | new_claimed_before),
                 clean_escape_uids=adj.clean_escapes,
+                clean_escape_reasons=adj.clean_escape_reasons,
                 baseline_source=baseline_source,
                 snapshot_path=snap_path,
                 next_epoch=next_epoch,
@@ -645,6 +659,57 @@ async def run_reconcile_changes(
         for cm in report.copy_minted
     ]
 
+    # FL-016: Actionable compact details for matched non-exact_uuid pairs & moved exact_uuid objects
+    _MAX_RECEIPT_DETAILS = 50
+    matched_details_all: list[dict[str, Any]] = []
+    moved_exact_all: list[dict[str, Any]] = []
+    for o in report.matched:
+        a_rec = after_by_uid.get(o.after_uuid)
+        b_rec = before_by_cid.get(o.before_canonical_id) if o.before_canonical_id else None
+        centroid_delta_m: float | None = None
+        max_bbox_delta_mm: float | None = None
+        if b_rec and a_rec and b_rec.shape and a_rec.shape and b_rec.shape.is_valid and a_rec.shape.is_valid:
+            cb, ca = b_rec.shape.centroid, a_rec.shape.centroid
+            centroid_delta_m = (
+                (ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2
+            ) ** 0.5
+            d_min = max(abs(a_rec.shape.bbox_min[i] - b_rec.shape.bbox_min[i]) for i in range(3))
+            d_max = max(abs(a_rec.shape.bbox_max[i] - b_rec.shape.bbox_max[i]) for i in range(3))
+            max_bbox_delta_mm = max(d_min, d_max) * 1000.0
+        if o.identity_source == "exact_uuid":
+            if max_bbox_delta_mm is not None and max_bbox_delta_mm > 1.0:
+                moved_exact_all.append(
+                    {
+                        "guid": o.after_uuid,
+                        "canonical_id": o.canonical_id,
+                        "layer_path": a_rec.layer_path if a_rec else "",
+                        "role": a_rec.role if a_rec else "",
+                        "centroid_delta_mm": round((centroid_delta_m or 0.0) * 1000.0, 2),
+                        "max_bbox_delta_mm": round(max_bbox_delta_mm, 2),
+                    }
+                )
+        else:
+            b_fn = b_rec.field_note if (b_rec and b_rec.field_note) else None
+            a_fn = a_rec.field_note if (a_rec and a_rec.field_note) else None
+            matched_details_all.append(
+                {
+                    "after_uuid": o.after_uuid,
+                    "before_canonical_id": o.before_canonical_id,
+                    "canonical_id": o.canonical_id,
+                    "identity_source": o.identity_source,
+                    "layer_path": a_rec.layer_path if a_rec else "",
+                    "role": a_rec.role if a_rec else "",
+                    "subsystem": a_rec.subsystem if a_rec else "",
+                    "before_field_note_preview": b_fn[:120] if b_fn else None,
+                    "after_field_note_preview": a_fn[:120] if a_fn else None,
+                    "carried_field_note": o.carried_field_note,
+                    "centroid_delta_m": round(centroid_delta_m, 4) if centroid_delta_m is not None else None,
+                }
+            )
+    moved_exact_all.sort(key=lambda x: (-x["max_bbox_delta_mm"], x["guid"]))
+    matched_details = matched_details_all[:_MAX_RECEIPT_DETAILS]
+    moved_exact_uuid = moved_exact_all[:_MAX_RECEIPT_DETAILS]
+
     committed_count = 0
     committed_ids: list[str] = []
     skipped_locked: set[str] = set()
@@ -686,6 +751,7 @@ async def run_reconcile_changes(
                 document_serial=live.document_serial_number,
                 host_generation_id=live.host_generation_id,
                 last_lineage_seq=latest_seq,
+                snapshot_origin="reconcile_baseline",
             )
         elif skipped_locked:
             warnings.append(
@@ -750,6 +816,10 @@ async def run_reconcile_changes(
                 "counts_by_source": dict(report.counts_by_source),
                 "copy_dedup_alerts": copy_dedup_alerts,
                 "resolved_confirmations": resolved_confirmations,
+                "matched_details": matched_details,
+                "matched_details_total": len(matched_details_all),
+                "moved_exact_uuid": moved_exact_uuid,
+                "moved_exact_uuid_total": len(moved_exact_all),
             },
             "needs_confirmation": needs_confirmation_receipt,
             "added_removed": {

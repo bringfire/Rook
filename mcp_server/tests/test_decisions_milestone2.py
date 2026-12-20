@@ -755,11 +755,12 @@ def test_adjudicator_seam_guards_bay2_collision_and_immutability() -> None:
     assert a_empty not in provider_calls
     assert any(o.after_uuid == a_empty and o.identity_source == "new_mint" for o in adj.report.new_minted)
 
-    # 3. Clean 1:1 routine match with single field_note (a1_id -> b1_id) auto-accepted AND carried field_note!
-    assert any(o.after_uuid == a1_id and o.canonical_id == b1_id and o.identity_source == "decision_auto" for o in adj.auto_accepted)
-    a1_mut = next(m for m in adj.report.mutations if m.object_id == a1_id)
-    assert a1_mut.user_strings["rook:canonical_id"] == b1_id
-    assert a1_mut.user_strings["field_note"] == "Single clean note"
+    # 3. Wave 7A (FL-013): 1:1 delete+recreate match where before has non-empty field_note and after is blank
+    # MUST escalate to needs_confirmation (has_field_note_conflict=True) instead of silently auto-carrying.
+    assert not any(o.after_uuid == a1_id for o in adj.auto_accepted)
+    a1_prop = next(c for c in adj.confirmations if c.after_uuid == a1_id)
+    assert a1_prop.has_field_note_conflict is True
+    assert a1_prop.proposed_canonical_id == b1_id
 
     # 4. Global 1:1 collision downgrade: BOTH a_dup1 and a_dup2 downgraded to confirmation (neither owns b2_id!)
     assert not any(o.after_uuid in (a_dup1, a_dup2) for o in adj.auto_accepted)

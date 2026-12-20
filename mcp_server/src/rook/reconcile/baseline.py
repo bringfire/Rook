@@ -296,6 +296,7 @@ def save_local_snapshot(
     document_serial: int | None = None,
     host_generation_id: str | None = None,
     last_lineage_seq: int | None = None,
+    snapshot_origin: str | None = None,
 ) -> None:
     """Atomically write `.rook/last_reconcile_snapshot.json` via temp file + `os.replace`."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -368,6 +369,8 @@ def save_local_snapshot(
         payload["hostGenerationId"] = host_generation_id
     if last_lineage_seq is not None:
         payload["lastLineageSeq"] = int(last_lineage_seq)
+    if isinstance(snapshot_origin, str) and snapshot_origin.strip():
+        payload["snapshotOrigin"] = snapshot_origin.strip()
 
     fd, tmp_name = tempfile.mkstemp(prefix=".snapshot-", suffix=".tmp", dir=str(path.parent))
     try:
@@ -461,6 +464,9 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
     raw_gen = data.get("hostGenerationId")
     if isinstance(raw_gen, str) and raw_gen:
         meta["hostGenerationId"] = raw_gen
+    raw_origin = data.get("snapshotOrigin")
+    if isinstance(raw_origin, str) and raw_origin.strip():
+        meta["snapshotOrigin"] = raw_origin.strip()
     return records, meta
 
 

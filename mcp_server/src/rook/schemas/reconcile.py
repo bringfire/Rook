@@ -23,7 +23,11 @@ RECONCILE_TOOLS: tuple[Tool, ...] = (
                 },
                 "layer": {
                     "type": "string",
-                    "description": "Optional layer filter substring (e.g. 'Default').",
+                    "description": "Optional exact layer filter (case-insensitive full path or leaf name, e.g. 'A3US').",
+                },
+                "layer_prefix": {
+                    "type": "string",
+                    "description": "Optional layer prefix filter (case-insensitive full path or leaf prefix, e.g. 'A3US' matches 'A3US', 'A3USK', 'A3USLASI').",
                 },
                 "ids": {
                     "type": "array",
@@ -61,8 +65,18 @@ RECONCILE_TOOLS: tuple[Tool, ...] = (
                     "type": "integer",
                     "default": 50,
                     "minimum": 1,
-                    "maximum": 100,
+                    "maximum": 250,
                     "description": "Maximum geometric clusters evaluated per pass.",
+                },
+                "cluster_offset": {
+                    "type": "integer",
+                    "default": 0,
+                    "minimum": 0,
+                    "description": "Zero-based pagination offset into the deterministically sorted cluster list.",
+                },
+                "initialize_baseline": {
+                    "type": "boolean",
+                    "description": "Optional explicit override for creating .rook/last_reconcile_snapshot.json on apply (default auto: only on complete unfiltered passes).",
                 },
                 "use_decision_provider": {
                     "type": "boolean",
@@ -75,16 +89,21 @@ RECONCILE_TOOLS: tuple[Tool, ...] = (
                         "type": "object",
                         "properties": {
                             "cluster_id": {"type": "string"},
+                            "layer": {"type": "string"},
+                            "object_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "minItems": 1,
+                            },
                             "action": {"type": "string", "enum": ["approve", "override", "skip"]},
                             "subsystem": {"type": "string"},
                             "role": {"type": "string"},
                             "material_intent": {"type": "string"},
                             "category": {"type": "string"},
                         },
-                        "required": ["cluster_id"],
                         "additionalProperties": False,
                     },
-                    "description": "Explicit approvals/overrides for clusters in needs_confirmation (required for uncalibrated providers).",
+                    "description": "Explicit approvals/overrides targeting exactly one selector per item: 'cluster_id', exact 'layer', or 'object_ids'.",
                 },
                 "apply_auto_only": {
                     "type": "boolean",

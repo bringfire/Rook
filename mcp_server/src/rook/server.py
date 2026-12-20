@@ -10181,8 +10181,9 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                     payload["maxObjects"] = int(arguments["max_objects"])
                 result = await call_rhino("/scene/graph/geometry/features", "POST", payload, port=port)
             else:
-                depth = arguments.get("depth", "compact")
-                result = await call_rhino("/scene/graph", "GET", {"depth": depth}, port=port)
+                depth = str(arguments.get("depth") or "compact").strip().lower()
+                raw_sg = await call_rhino("/scene/graph", "GET", {"depth": depth}, port=port)
+                result = _guard_scene_graph_payload(raw_sg, depth)
 
         case "scene_context" | "scene_stats":
             object_ids = arguments.get("object_ids", [])
@@ -10767,7 +10768,70 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
     )
 
 
-def _format_tool_result(result: dict[str, Any]) -> list[TextContent]:
+DEFAULT_SCENE_GRAPH_MAX_EDGES = 5000
+DEFAULT_SCENE_GRAPH_MAX_BYTES = 1_000_000
+DEFAULT_MAX_MCP_WIRE_BYTES = 1_800_000
+
+
+def _resolve_max_mcp_wire_bytes() -> int:
+    raw = os.environ.get("ROOK_MCP_MAX_WIRE_BYTES", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_MAX_MCP_WIRE_BYTES
+
+
+def _guard_scene_graph_payload(result: dict[str, Any], depth: str) -> dict[str, Any]:
+    if not result.get("success"):
+        return result
+    data = result.get("data")
+    if not isinstance(data, dict):
+        return result
+    if depth == "summary" and "edges" not in data:
+        return result
+    edges_val = data.get("edges")
+    nodes_val = data.get("nodes")
+    edge_count = (
+        len(edges_val)
+        if isinstance(edges_val, list)
+        else int(data.get("edgeCount") or data.get("edge_count") or 0)
+    )
+    node_count = (
+        len(nodes_val)
+        if isinstance(nodes_val, list)
+        else int(data.get("nodeCount") or data.get("node_count") or 0)
+    )
+    payload_bytes = len(json.dumps(data, separators=(",", ":"), default=str).encode("utf-8"))
+    if edge_count > DEFAULT_SCENE_GRAPH_MAX_EDGES or payload_bytes > DEFAULT_SCENE_GRAPH_MAX_BYTES:
+        return {
+            "success": False,
+            "data": {
+                "errorCode": "payload_too_large",
+                "error": (
+                    f"Scene graph response at depth='{depth}' exceeds the MCP safety cap "
+                    f"({node_count} nodes, {edge_count} edges, {payload_bytes} bytes)."
+                ),
+                "depth": depth,
+                "node_count": node_count,
+                "edge_count": edge_count,
+                "sequence": data.get("sequence"),
+                "profile": data.get("profile"),
+                "payload_bytes": payload_bytes,
+                "max_edges": DEFAULT_SCENE_GRAPH_MAX_EDGES,
+                "max_bytes": DEFAULT_SCENE_GRAPH_MAX_BYTES,
+                "nextAction": (
+                    "Use depth='summary' or call scene_query with layer, object_ids, or bbox filters."
+                ),
+            },
+        }
+    return result
+
+
+def _format_tool_result(result: dict[str, Any], *, compact: bool = False) -> list[TextContent]:
     """Render an internal ``{success, data}`` envelope into the public MCP wire text.
 
     THIS IS THE ONE PLACE the internal dispatcher envelope becomes public tool output,
@@ -10790,23 +10854,68 @@ def _format_tool_result(result: dict[str, Any]) -> list[TextContent]:
     """
     # For failures, preserve structured dict payloads as JSON instead of
     # stringifying via Python's default `str(dict)` repr.
+    _dump_kw: dict[str, Any] = {"separators": (",", ":")} if compact else {"indent": 2}
     if result.get("success"):
-        text = json.dumps(result.get("data"), indent=2)
+        text = json.dumps(result.get("data"), **_dump_kw)
     else:
         _data_val = result.get("data", "Unknown error")
         if isinstance(_data_val, dict):
-            text = f"Error: {json.dumps(_data_val, indent=2)}"
+            text = f"Error: {json.dumps(_data_val, **_dump_kw)}"
         else:
             text = f"Error: {_data_val}"
 
     return [TextContent(type="text", text=text)]
 
 
+def _measure_wire_bytes(
+    result: dict[str, Any],
+    contents: list[TextContent],
+    *,
+    public_mcp: bool,
+) -> int:
+    text = contents[0].text if contents else ""
+    if not public_mcp:
+        return len(text.encode("utf-8"))
+    success = bool(result.get("success"))
+    envelope = {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": {"success": success, "data": result.get("data")},
+        "isError": not success,
+    }
+    return len(json.dumps(envelope, separators=(",", ":"), default=str).encode("utf-8"))
+
+
 def _project_tool_result(
     result: dict[str, Any], *, public_mcp: bool
 ) -> list[TextContent] | mcp_types.CallToolResult:
     """Project one owned envelope without changing the legacy text content."""
+    max_wire_bytes = _resolve_max_mcp_wire_bytes()
     contents = _format_tool_result(result)
+    wire_bytes = _measure_wire_bytes(result, contents, public_mcp=public_mcp)
+    if wire_bytes > max_wire_bytes:
+        contents = _format_tool_result(result, compact=True)
+        wire_bytes = _measure_wire_bytes(result, contents, public_mcp=public_mcp)
+    if wire_bytes > max_wire_bytes:
+        safe_result: dict[str, Any] = {
+            "success": False,
+            "data": {
+                "errorCode": "payload_too_large",
+                "error": "Tool response exceeded the MCP stdio frame safety limit.",
+                "payload_bytes": wire_bytes,
+                "limit_bytes": max_wire_bytes,
+                "nextAction": (
+                    "Narrow the request using layer, object_ids, limit/offset pagination, or depth='summary'."
+                ),
+            },
+        }
+        safe_contents = _format_tool_result(safe_result, compact=True)
+        if not public_mcp:
+            return safe_contents
+        return mcp_types.CallToolResult(
+            content=safe_contents,
+            structuredContent={"success": False, "data": safe_result["data"]},
+            isError=True,
+        )
     if not public_mcp:
         return contents
     success = result["success"]
