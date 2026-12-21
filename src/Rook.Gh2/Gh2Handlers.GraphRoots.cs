@@ -1725,18 +1725,101 @@ namespace Rook.Gh2
             return ids.OrderBy(s => s, StringComparer.Ordinal).ToList();
         }
 
+        internal static readonly SerializationOptions CanonicalGeometryJsonOptions = new()
+        {
+            WriteRenderMeshes = false,
+            WriteAnalysisMeshes = false,
+            WriteUserData = false,
+        };
+
         private static string? ComputeGeometrySha256(GeometryBase? geom)
         {
             if (geom == null)
             {
                 return null;
             }
-            var json = geom.ToJSON(new SerializationOptions());
-            if (string.IsNullOrEmpty(json))
+
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            void AppendStr(string s) => sha.AppendData(Encoding.UTF8.GetBytes(s + "\n"));
+
+            AppendStr($"type={geom.GetType().FullName ?? geom.GetType().Name}");
+
+            switch (geom)
             {
-                return null;
+                case Brep brep:
+                    AppendStr(FormattableString.Invariant($"crc={brep.DataCRC(0)}"));
+                    AppendStr(FormattableString.Invariant(
+                        $"counts={brep.Vertices.Count},{brep.Edges.Count},{brep.Faces.Count},{brep.Loops.Count},{brep.Trims.Count},{brep.Surfaces.Count},{brep.Curves3D.Count},{brep.Curves2D.Count}"));
+                    for (var i = 0; i < brep.Surfaces.Count; i++)
+                        AppendStr(FormattableString.Invariant($"s[{i}]={brep.Surfaces[i]?.DataCRC(0) ?? 0}"));
+                    for (var i = 0; i < brep.Edges.Count; i++)
+                        AppendStr(FormattableString.Invariant($"e[{i}]={brep.Edges[i]?.DataCRC(0) ?? 0}"));
+                    for (var i = 0; i < brep.Vertices.Count; i++)
+                        AppendStr(FormattableString.Invariant($"v[{i}]={brep.Vertices[i]?.DataCRC(0) ?? 0}"));
+                    for (var i = 0; i < brep.Faces.Count; i++)
+                        AppendStr(FormattableString.Invariant($"f[{i}]={brep.Faces[i]?.DataCRC(0) ?? 0}"));
+                    break;
+
+                case Extrusion extrusion:
+                    AppendStr(FormattableString.Invariant($"crc={extrusion.DataCRC(0)}"));
+                    AppendStr(FormattableString.Invariant(
+                        $"ext={extrusion.ProfileCount},{extrusion.CapCount},{extrusion.IsCappedAtBottom},{extrusion.IsCappedAtTop}"));
+                    break;
+
+                case Surface surface:
+                    AppendStr(FormattableString.Invariant($"crc={surface.DataCRC(0)}"));
+                    AppendStr(FormattableString.Invariant(
+                        $"srf={surface.Degree(0)},{surface.Degree(1)},{surface.IsClosed(0)},{surface.IsClosed(1)}"));
+                    break;
+
+                case SubD subd:
+                    AppendStr(FormattableString.Invariant($"crc={subd.DataCRC(0)}"));
+                    AppendStr(FormattableString.Invariant(
+                        $"subd={subd.Vertices.Count},{subd.Edges.Count},{subd.Faces.Count}"));
+                    break;
+
+                case Mesh mesh:
+                    AppendStr(FormattableString.Invariant($"crc={mesh.DataCRC(0)}"));
+                    AppendStr(FormattableString.Invariant(
+                        $"mesh={mesh.Vertices.Count},{mesh.Faces.Count}"));
+                    break;
+
+                case Curve curve:
+                    AppendStr(FormattableString.Invariant($"crc={curve.DataCRC(0)}"));
+                    AppendStr(FormattableString.Invariant(
+                        $"crv={curve.Degree},{curve.IsClosed},{curve.SpanCount}"));
+                    break;
+
+                case Hatch hatch:
+                    AppendStr(FormattableString.Invariant($"crc={hatch.DataCRC(0)}"));
+                    AppendStr(string.Concat(
+                        "hatch=",
+                        hatch.PatternIndex.ToString(CultureInfo.InvariantCulture),
+                        ",",
+                        hatch.PatternScale.ToString("R", CultureInfo.InvariantCulture),
+                        ",",
+                        hatch.PatternRotation.ToString("R", CultureInfo.InvariantCulture)));
+                    break;
+
+                case AnnotationBase annotation:
+                    AppendStr(FormattableString.Invariant($"crc={annotation.DataCRC(0)}"));
+                    break;
+
+                case InstanceReferenceGeometry instanceRef:
+                    AppendStr(FormattableString.Invariant($"crc={instanceRef.DataCRC(0)}"));
+                    AppendStr($"idef={instanceRef.ParentIdefId:D}");
+                    break;
+
+                default:
+                    var json = geom.ToJSON(CanonicalGeometryJsonOptions);
+                    if (string.IsNullOrEmpty(json))
+                    {
+                        return null;
+                    }
+                    return Gh2Json.ComputeSha256Hex(json);
             }
-            return Gh2Json.ComputeSha256Hex(json);
+
+            return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
         }
 
         private static string? ComputeFullPersistentDataSha256(ITree? tree)

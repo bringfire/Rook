@@ -654,6 +654,7 @@ async def run_reconcile_changes(
             "new_canonical_id": cm.canonical_id,
             "derived_from": list(cm.derived_from),
             "stripped_cloned_field_note": cm.stripped_field_note,
+            "stripped_cloned_provenance": cm.stripped_provenance,
             "reason": cm.reason,
         }
         for cm in report.copy_minted

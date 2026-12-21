@@ -325,6 +325,7 @@ class MatchOutcome:
     derived_from: tuple[str, ...] = ()
     carried_field_note: str | None = None
     stripped_field_note: bool = False
+    stripped_provenance: bool = False
     reason: str = ""
 
 

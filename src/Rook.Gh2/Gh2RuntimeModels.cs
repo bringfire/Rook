@@ -43,7 +43,9 @@ namespace Rook.Gh2
         int UndoDepth,
         int RedoDepth,
         string? FirstUndoName,
-        string? FirstRedoName);
+        string? FirstRedoName,
+        bool IsActiveCanvas = false,
+        bool IsInEditor = false);
 
     public sealed record SolveSettlementResult(
         string SolveState,

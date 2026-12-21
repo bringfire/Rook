@@ -618,7 +618,7 @@ namespace Rook.Gh2
                     var lim = sl.InternalSlider.Limits;
                     sb.Append("|SL=[").Append(lim.HasLowerLimit ? lim.Lower.ToString(CultureInfo.InvariantCulture) : "")
                       .Append(',').Append(lim.HasUpperLimit ? lim.Upper.ToString(CultureInfo.InvariantCulture) : "")
-                      .Append("]:");
+                      .Append("]|DEC=").Append(lim.Decimals).Append(':');
                     foreach (var v in sl.InternalSlider.Values.Values)
                     {
                         sb.Append(v.ToString(CultureInfo.InvariantCulture)).Append(';');

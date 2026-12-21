@@ -11,6 +11,8 @@ from .constants import (
     KEY_CANONICAL_ID,
     KEY_DERIVED_FROM,
     KEY_FIELD_NOTE,
+    KEY_GH2_BAKE_TIME,
+    KEY_GH2_PROVENANCE,
     KEY_IDENTITY_EPOCH,
     KEY_IDENTITY_SOURCE,
     MAX_LINEAGE_CHAIN_FRAMES,
@@ -71,6 +73,7 @@ def _build_mutation_for_outcome(
     *,
     epoch_str: str,
     strip_field_note: bool = False,
+    strip_provenance: bool = False,
 ) -> TagMutationItem | None:
     """Construct a UserStrings delta ONLY when tags actually need changing (zero-write on unchanged)."""
     live_uuid = after_rec.rhino_object_guid or after_rec.canonical_id
@@ -93,6 +96,11 @@ def _build_mutation_for_outcome(
     delete_keys: list[str] = []
     if strip_field_note and KEY_FIELD_NOTE in existing:
         delete_keys.append(KEY_FIELD_NOTE)
+    if strip_provenance:
+        if KEY_GH2_PROVENANCE in existing:
+            delete_keys.append(KEY_GH2_PROVENANCE)
+        if KEY_GH2_BAKE_TIME in existing:
+            delete_keys.append(KEY_GH2_BAKE_TIME)
 
     if not diff_set and not delete_keys:
         return None
@@ -267,6 +275,7 @@ def reconcile_changes(
                 matched_after_uuids.add(clone_uuid)
                 fresh_cid = mint_canonical_uuid()
                 had_fn = KEY_FIELD_NOTE in clone.user_strings
+                had_prov = (KEY_GH2_PROVENANCE in clone.user_strings) or (KEY_GH2_BAKE_TIME in clone.user_strings)
                 clone_outcome = MatchOutcome(
                     after_uuid=clone_uuid,
                     before_canonical_id=claimed_cid,
@@ -274,12 +283,17 @@ def reconcile_changes(
                     identity_source="copy_mint",
                     derived_from=(claimed_cid,),
                     stripped_field_note=had_fn,
+                    stripped_provenance=had_prov,
                     reason="pass1_copy_mint",
                 )
                 report.copy_minted.append(clone_outcome)
                 report.counts_by_source["copy_mint"] = report.counts_by_source.get("copy_mint", 0) + 1
                 mut = _build_mutation_for_outcome(
-                    clone, clone_outcome, epoch_str=epoch_str, strip_field_note=had_fn
+                    clone,
+                    clone_outcome,
+                    epoch_str=epoch_str,
+                    strip_field_note=had_fn,
+                    strip_provenance=had_prov,
                 )
                 if mut is not None:
                     report.mutations.append(mut)
@@ -322,6 +336,7 @@ def reconcile_changes(
             matched_after_uuids.add(after_uuid)
             fresh_cid = mint_canonical_uuid()
             had_fn = KEY_FIELD_NOTE in rec.user_strings
+            had_prov = (KEY_GH2_PROVENANCE in rec.user_strings) or (KEY_GH2_BAKE_TIME in rec.user_strings)
             clone_outcome = MatchOutcome(
                 after_uuid=after_uuid,
                 before_canonical_id=parent_cid,
@@ -329,12 +344,17 @@ def reconcile_changes(
                 identity_source="copy_mint",
                 derived_from=(parent_cid,),
                 stripped_field_note=had_fn,
+                stripped_provenance=had_prov,
                 reason="pass1_gh2_detached_clone_mint",
             )
             report.copy_minted.append(clone_outcome)
             report.counts_by_source["copy_mint"] = report.counts_by_source.get("copy_mint", 0) + 1
             mut = _build_mutation_for_outcome(
-                rec, clone_outcome, epoch_str=epoch_str, strip_field_note=had_fn
+                rec,
+                clone_outcome,
+                epoch_str=epoch_str,
+                strip_field_note=had_fn,
+                strip_provenance=had_prov,
             )
             if mut is not None:
                 report.mutations.append(mut)

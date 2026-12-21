@@ -131,12 +131,14 @@ namespace Rook.Gh2
                     }
 
                     double? sliderMin = null, sliderMax = null, sliderVal = null;
+                    int? sliderDecimals = null;
                     if (obj is NumberSliderObject slider)
                     {
                         var lim = slider.InternalSlider.Limits;
                         sliderMin = lim.HasLowerLimit ? (double)lim.Lower : null;
                         sliderMax = lim.HasUpperLimit ? (double)lim.Upper : null;
                         sliderVal = (double)slider.InternalSlider.Values.Average;
+                        sliderDecimals = lim.Decimals;
                     }
 
                     IReadOnlyList<object>? inParams = null;
@@ -211,7 +213,7 @@ namespace Rook.Gh2
                         enabled = obj.Activity == ObjectActivity.Enabled,
                         previewVisible = obj.DisplayCapable ? (bool?)(obj.Display == ObjectDisplay.Visible) : null,
                         pivot = includeLayout ? new { x = obj.Attributes.Pivot.X, y = obj.Attributes.Pivot.Y } : null,
-                        slider = sliderVal.HasValue ? new { value = sliderVal, min = sliderMin, max = sliderMax } : null,
+                        slider = sliderVal.HasValue ? new { value = sliderVal, min = sliderMin, max = sliderMax, decimals = sliderDecimals } : null,
                         inputState,
                         modifiers = directMods,
                         persistentDataSummary = directPersistent,

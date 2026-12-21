@@ -1066,4 +1066,250 @@ namespace Rook.Gh2
                 .ToList();
         }
     }
+
+    public sealed record SliderDomainState(
+        decimal Lower,
+        bool HasLower,
+        decimal Upper,
+        bool HasUpper,
+        int Decimals,
+        decimal Value);
+
+    public sealed record SliderDomainPlan(
+        bool ChangeLimits,
+        decimal EffectiveLower,
+        decimal EffectiveUpper,
+        int EffectiveDecimals,
+        bool ChangeValue,
+        decimal EffectiveValue,
+        bool ValueExplicit);
+
+    public static class Gh2SliderPlanner
+    {
+        public const int MinDecimals = 0;
+        public const int MaxDecimals = 6;
+
+        public static bool TryValidateOpShape(
+            JsonElement opItem,
+            out string errorCode,
+            out string errorMessage)
+        {
+            errorCode = "";
+            errorMessage = "";
+
+            var hasVal = TryReadDecimalProp(opItem, "value", out _, out var valErrCode, out var valErrMsg);
+            if (!string.IsNullOrEmpty(valErrCode))
+            {
+                errorCode = valErrCode;
+                errorMessage = valErrMsg;
+                return false;
+            }
+            var hasMin = TryReadDecimalProp(opItem, "min", out _, out var minErrCode, out var minErrMsg);
+            if (!string.IsNullOrEmpty(minErrCode))
+            {
+                errorCode = minErrCode;
+                errorMessage = minErrMsg;
+                return false;
+            }
+            var hasMax = TryReadDecimalProp(opItem, "max", out _, out var maxErrCode, out var maxErrMsg);
+            if (!string.IsNullOrEmpty(maxErrCode))
+            {
+                errorCode = maxErrCode;
+                errorMessage = maxErrMsg;
+                return false;
+            }
+            var hasDec = TryReadDecimalsProp(opItem, out _, out var decErrCode, out var decErrMsg);
+            if (!string.IsNullOrEmpty(decErrCode))
+            {
+                errorCode = decErrCode;
+                errorMessage = decErrMsg;
+                return false;
+            }
+
+            if (!hasVal && !hasMin && !hasMax && !hasDec)
+            {
+                errorCode = "missing_slider_value";
+                errorMessage = "set_slider requires at least one of 'value', 'min', 'max', or 'decimals'.";
+                return false;
+            }
+            return true;
+        }
+
+        public static bool TryPlanSliderUpdate(
+            JsonElement opItem,
+            SliderDomainState current,
+            out SliderDomainPlan? plan,
+            out string errorCode,
+            out string errorMessage)
+        {
+            plan = null;
+            errorCode = "";
+            errorMessage = "";
+
+            var hasVal = TryReadDecimalProp(opItem, "value", out var explicitVal, out var valErrCode, out var valErrMsg);
+            if (!string.IsNullOrEmpty(valErrCode))
+            {
+                errorCode = valErrCode;
+                errorMessage = valErrMsg;
+                return false;
+            }
+            var hasMin = TryReadDecimalProp(opItem, "min", out var newMin, out var minErrCode, out var minErrMsg);
+            if (!string.IsNullOrEmpty(minErrCode))
+            {
+                errorCode = minErrCode;
+                errorMessage = minErrMsg;
+                return false;
+            }
+            var hasMax = TryReadDecimalProp(opItem, "max", out var newMax, out var maxErrCode, out var maxErrMsg);
+            if (!string.IsNullOrEmpty(maxErrCode))
+            {
+                errorCode = maxErrCode;
+                errorMessage = maxErrMsg;
+                return false;
+            }
+            var hasDec = TryReadDecimalsProp(opItem, out var newDec, out var decErrCode, out var decErrMsg);
+            if (!string.IsNullOrEmpty(decErrCode))
+            {
+                errorCode = decErrCode;
+                errorMessage = decErrMsg;
+                return false;
+            }
+
+            if (!hasVal && !hasMin && !hasMax && !hasDec)
+            {
+                errorCode = "missing_slider_value";
+                errorMessage = "set_slider requires at least one of 'value', 'min', 'max', or 'decimals'.";
+                return false;
+            }
+
+            var effLower = hasMin ? newMin : current.Lower;
+            var effUpper = hasMax ? newMax : current.Upper;
+            var effDecimals = hasDec ? newDec : current.Decimals;
+
+            if ((hasMin || hasMax || (current.HasLower && current.HasUpper)) && effLower >= effUpper)
+            {
+                errorCode = "invalid_slider_limits";
+                errorMessage = $"Slider lower limit ({effLower}) must be strictly less than upper limit ({effUpper}).";
+                return false;
+            }
+
+            decimal rawTarget;
+            if (hasVal)
+            {
+                if (((hasMin || current.HasLower) && explicitVal < effLower) ||
+                    ((hasMax || current.HasUpper) && explicitVal > effUpper))
+                {
+                    errorCode = "slider_value_out_of_range";
+                    errorMessage = $"Slider value {explicitVal} is outside [{effLower}, {effUpper}].";
+                    return false;
+                }
+                rawTarget = explicitVal;
+            }
+            else
+            {
+                rawTarget = current.Value;
+                if ((hasMin || current.HasLower) && rawTarget < effLower)
+                    rawTarget = effLower;
+                if ((hasMax || current.HasUpper) && rawTarget > effUpper)
+                    rawTarget = effUpper;
+            }
+
+            var roundedTarget = Math.Round(rawTarget, effDecimals, MidpointRounding.AwayFromZero);
+            if ((hasMin || current.HasLower) && roundedTarget < effLower)
+                roundedTarget = effLower;
+            if ((hasMax || current.HasUpper) && roundedTarget > effUpper)
+                roundedTarget = effUpper;
+
+            var changeLimits = hasMin || hasMax || hasDec;
+            var changeValue = hasVal || roundedTarget != current.Value;
+
+            plan = new SliderDomainPlan(
+                ChangeLimits: changeLimits,
+                EffectiveLower: effLower,
+                EffectiveUpper: effUpper,
+                EffectiveDecimals: effDecimals,
+                ChangeValue: changeValue,
+                EffectiveValue: roundedTarget,
+                ValueExplicit: hasVal);
+            return true;
+        }
+
+        private static bool TryReadDecimalProp(
+            JsonElement opItem,
+            string propName,
+            out decimal result,
+            out string errorCode,
+            out string errorMessage)
+        {
+            result = 0m;
+            errorCode = "";
+            errorMessage = "";
+
+            if (!opItem.TryGetProperty(propName, out var el) || el.ValueKind == JsonValueKind.Null)
+                return false;
+
+            if (el.ValueKind != JsonValueKind.Number)
+            {
+                errorCode = "invalid_slider_limits";
+                errorMessage = $"set_slider '{propName}' must be a finite number.";
+                return false;
+            }
+
+            if (el.TryGetDecimal(out var decVal))
+            {
+                result = decVal;
+                return true;
+            }
+
+            if (!el.TryGetDouble(out var dblVal) || double.IsNaN(dblVal) || double.IsInfinity(dblVal))
+            {
+                errorCode = "invalid_slider_limits";
+                errorMessage = $"set_slider '{propName}' must be a finite number within decimal range.";
+                return false;
+            }
+
+            try
+            {
+                result = Convert.ToDecimal(dblVal);
+                return true;
+            }
+            catch (OverflowException)
+            {
+                errorCode = "invalid_slider_limits";
+                errorMessage = $"set_slider '{propName}' overflows decimal range.";
+                return false;
+            }
+        }
+
+        private static bool TryReadDecimalsProp(
+            JsonElement opItem,
+            out int result,
+            out string errorCode,
+            out string errorMessage)
+        {
+            result = 0;
+            errorCode = "";
+            errorMessage = "";
+
+            if (!opItem.TryGetProperty("decimals", out var el) || el.ValueKind == JsonValueKind.Null)
+                return false;
+
+            if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out var intVal))
+            {
+                errorCode = "invalid_slider_decimals";
+                errorMessage = $"set_slider 'decimals' must be an integer between {MinDecimals} and {MaxDecimals}.";
+                return false;
+            }
+
+            if (intVal < MinDecimals || intVal > MaxDecimals)
+            {
+                errorCode = "invalid_slider_decimals";
+                errorMessage = $"set_slider 'decimals' ({intVal}) must be between {MinDecimals} and {MaxDecimals}.";
+                return false;
+            }
+
+            result = intVal;
+            return true;
+        }
+    }
 }
