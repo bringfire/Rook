@@ -261,16 +261,19 @@ namespace Rook.Gh2
                             createdDocGuid = doc.Identity;
                             Interlocked.Exchange(ref committedFlag, 1);
 
-                            bool shownOnCanvas;
-                            string? canvasAttachWarning;
-                            var attachLease = _runtime.EnterRookMutationScope(doc);
-                            try
+                            var shownOnCanvas = false;
+                            string? canvasAttachWarning = null;
+                            if (showOnCanvas)
                             {
-                                shownOnCanvas = TryAttachDocumentToEditorOnUiThread(doc, showOnCanvas, out canvasAttachWarning);
-                            }
-                            finally
-                            {
-                                _runtime.ExitRookMutationScope(doc, attachLease, mutated: false);
+                                var attachLease = _runtime.EnterRookMutationScope(doc);
+                                try
+                                {
+                                    shownOnCanvas = TryAttachDocumentToEditorOnUiThread(doc, showOnCanvas, out canvasAttachWarning);
+                                }
+                                finally
+                                {
+                                    _runtime.ExitRookMutationScope(doc, attachLease, mutated: false);
+                                }
                             }
                             createdEpoch = rec.Epoch;
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
@@ -417,16 +420,19 @@ namespace Rook.Gh2
                             openedDocGuid = openedDoc.Identity;
                             Interlocked.Exchange(ref committedFlag, 1);
 
-                            bool shownOnCanvas;
-                            string? canvasAttachWarning;
-                            var attachLease = _runtime.EnterRookMutationScope(openedDoc);
-                            try
+                            var shownOnCanvas = false;
+                            string? canvasAttachWarning = null;
+                            if (showOnCanvas)
                             {
-                                shownOnCanvas = TryAttachDocumentToEditorOnUiThread(openedDoc, showOnCanvas, out canvasAttachWarning);
-                            }
-                            finally
-                            {
-                                _runtime.ExitRookMutationScope(openedDoc, attachLease, mutated: false);
+                                var attachLease = _runtime.EnterRookMutationScope(openedDoc);
+                                try
+                                {
+                                    shownOnCanvas = TryAttachDocumentToEditorOnUiThread(openedDoc, showOnCanvas, out canvasAttachWarning);
+                                }
+                                finally
+                                {
+                                    _runtime.ExitRookMutationScope(openedDoc, attachLease, mutated: false);
+                                }
                             }
                             openedEpoch = rec.Epoch;
                             var undoDepth = openedDoc.Undo.CentralUndoSequence.Count();

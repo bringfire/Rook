@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from typing import Any
+
 from rook.reconcile.constants import (
     KEY_CANONICAL_ID,
     KEY_FIELD_NOTE,
@@ -12,6 +16,8 @@ from rook.reconcile.constants import (
 from rook.reconcile.engine import reconcile_changes
 from rook.reconcile.models import CanonicalSnapshotRecord, MatchOutcome, ShapeMetrics
 from rook.reconcile.review import _serialize_outcome
+from rook.reconcile import save_local_snapshot
+from rook.reconcile.workflow import run_reconcile_changes
 from rook.schemas.gh import GH2_TOOLS
 
 
@@ -192,6 +198,89 @@ def test_serialize_outcome_includes_stripped_provenance() -> None:
     ser = _serialize_outcome(out)
     assert ser["stripped_field_note"] is True
     assert ser["stripped_provenance"] is True
+
+
+def test_pass1_copy_mint_strips_bake_time_only() -> None:
+    owner_cid = "77777777-7777-4777-8777-777777777777"
+    owner_guid = "88888888-8888-4888-8888-888888888888"
+    clone_guid = "99999999-9999-4999-8999-999999999999"
+
+    before = [
+        _rec(
+            owner_cid,
+            owner_guid,
+            user_strings={KEY_CANONICAL_ID: owner_cid, KEY_GH2_BAKE_TIME: "2026-12-20T15:00:00Z"},
+        )
+    ]
+    after = [
+        before[0],
+        _rec(
+            owner_cid,
+            clone_guid,
+            mn=(2.5, 0.0, 0.0),
+            mx=(3.5, 1.0, 1.0),
+            user_strings={KEY_CANONICAL_ID: owner_cid, KEY_GH2_BAKE_TIME: "2026-12-20T15:00:00Z"},
+        ),
+    ]
+
+    report = reconcile_changes(before, after, epoch=2)
+    assert len(report.copy_minted) == 1
+    cm = report.copy_minted[0]
+    assert cm.stripped_field_note is False
+    assert cm.stripped_provenance is True
+    assert report.mutations[0].delete_keys == (KEY_GH2_BAKE_TIME,)
+
+
+def test_run_reconcile_changes_reports_stripped_cloned_provenance(tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    snap_file = proj / ".rook" / "last_reconcile_snapshot.json"
+    owner_cid = "12121212-1212-4212-8212-121212121212"
+    clone_guid = "34343434-3434-4434-8434-343434343434"
+    prov = '{"v":1,"bk":"canopy_glazing","path":"{0;0}","idx":0}'
+
+    before_recs = [
+        _rec(
+            owner_cid,
+            owner_cid,
+            user_strings={KEY_CANONICAL_ID: owner_cid, KEY_GH2_PROVENANCE: prov},
+        )
+    ]
+    save_local_snapshot(
+        snap_file,
+        before_recs,
+        epoch=1,
+        document_serial=42,
+        host_generation_id="gen-wave8a",
+        last_lineage_seq=0,
+    )
+
+    async def live_call(endpoint: str, method: str = "GET", data: dict | None = None, **_kw: Any) -> dict[str, Any]:
+        if endpoint == "/document":
+            return {"success": True, "data": {"documentSerialNumber": 42, "hostGenerationId": "gen-wave8a", "units": "Meters", "name": "Test.3dm", "path": ""}}
+        if endpoint == "/objects":
+            return {
+                "success": True,
+                "data": {
+                    "totalCount": 2,
+                    "objects": [
+                        {"id": owner_cid, "type": "Brep", "layer": "Canopy::SteelVStruts", "mode": "normal", "layerLocked": False, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}, "userStrings": {KEY_CANONICAL_ID: owner_cid, KEY_GH2_PROVENANCE: prov}},
+                        {"id": clone_guid, "type": "Brep", "layer": "Canopy::SteelVStruts", "mode": "normal", "layerLocked": False, "bbox": {"min": [3, 0, 0], "max": [4, 1, 1]}, "userStrings": {KEY_CANONICAL_ID: owner_cid, KEY_GH2_PROVENANCE: prov}},
+                    ],
+                },
+            }
+        if endpoint == "/scene/graph":
+            return {"success": True, "data": {"nodes": [], "edges": []}}
+        if endpoint == "/bim/document-catalog":
+            return {"success": False, "data": {"errorCode": "not_rhino_inside"}}
+        if endpoint == "/session/lineage":
+            return {"success": True, "data": {"latestSeq": 0, "frames": []}}
+        raise AssertionError(f"Unexpected {endpoint}")
+
+    dry_res = asyncio.run(run_reconcile_changes(live_call, {"dry_run": True, "project_root": str(proj)}))["data"]
+    alerts = dry_res["auto_reconciled"]["copy_dedup_alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["after_uuid"] == clone_guid
+    assert alerts[0]["stripped_cloned_provenance"] is True
 
 
 def test_gh2_schemas_expose_wave8a_fields() -> None:

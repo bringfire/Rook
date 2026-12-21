@@ -124,6 +124,36 @@ public sealed class Gh2Wave8ATests
         Assert.Equal("slider_value_out_of_range", code);
     }
 
+    [Theory]
+    [InlineData(4.5, 4)]
+    [InlineData(5.5, 6)]
+    public void SetSlider_MidpointRounding_MatchesGh2ToEven(double rawValue, double expectedValue)
+    {
+        var op = ParseJson($$"""{"op":"set_slider","min":0,"max":10,"decimals":0,"value":{{rawValue}}}""");
+        var ok = Gh2SliderPlanner.TryPlanSliderUpdate(op, DefaultSlider(), out var plan, out _, out _);
+        Assert.True(ok);
+        Assert.Equal((decimal)expectedValue, plan!.EffectiveValue);
+    }
+
+    [Fact]
+    public void SetSlider_CollapsingRoundedBounds_Rejected()
+    {
+        var op = ParseJson("""{"op":"set_slider","min":0.2,"max":0.4,"decimals":0}""");
+        var ok = Gh2SliderPlanner.TryPlanSliderUpdate(op, DefaultSlider(), out _, out var code, out _);
+        Assert.False(ok);
+        Assert.Equal("invalid_slider_limits", code);
+    }
+
+    [Fact]
+    public void SetSlider_NoOpLimits_DoesNotSetChangeLimits()
+    {
+        var op = ParseJson("""{"op":"set_slider","min":0,"max":1,"decimals":3}""");
+        var ok = Gh2SliderPlanner.TryPlanSliderUpdate(op, DefaultSlider(0.25m), out var plan, out _, out _);
+        Assert.True(ok);
+        Assert.False(plan!.ChangeLimits);
+        Assert.False(plan.ChangeValue);
+    }
+
     [Fact]
     public void TrackedDocumentSnapshot_DefaultsCanvasFlagsFalse()
     {

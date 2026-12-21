@@ -1186,6 +1186,14 @@ namespace Rook.Gh2
             var effUpper = hasMax ? newMax : current.Upper;
             var effDecimals = hasDec ? newDec : current.Decimals;
 
+            if (hasMin || hasMax || hasDec)
+            {
+                if (hasMin || current.HasLower)
+                    effLower = Math.Round(effLower, effDecimals, MidpointRounding.ToEven);
+                if (hasMax || current.HasUpper)
+                    effUpper = Math.Round(effUpper, effDecimals, MidpointRounding.ToEven);
+            }
+
             if ((hasMin || hasMax || (current.HasLower && current.HasUpper)) && effLower >= effUpper)
             {
                 errorCode = "invalid_slider_limits";
@@ -1214,13 +1222,18 @@ namespace Rook.Gh2
                     rawTarget = effUpper;
             }
 
-            var roundedTarget = Math.Round(rawTarget, effDecimals, MidpointRounding.AwayFromZero);
+            var roundedTarget = Math.Round(rawTarget, effDecimals, MidpointRounding.ToEven);
             if ((hasMin || current.HasLower) && roundedTarget < effLower)
                 roundedTarget = effLower;
             if ((hasMax || current.HasUpper) && roundedTarget > effUpper)
                 roundedTarget = effUpper;
 
-            var changeLimits = hasMin || hasMax || hasDec;
+            var changeLimits = (hasMin || hasMax || hasDec) &&
+                (!current.HasLower ||
+                 !current.HasUpper ||
+                 effLower != current.Lower ||
+                 effUpper != current.Upper ||
+                 effDecimals != current.Decimals);
             var changeValue = hasVal || roundedTarget != current.Value;
 
             plan = new SliderDomainPlan(

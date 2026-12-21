@@ -1739,15 +1739,34 @@ namespace Rook.Gh2
                 return null;
             }
 
+            string? FallbackJsonHash()
+            {
+                var json = geom.ToJSON(CanonicalGeometryJsonOptions);
+                return string.IsNullOrEmpty(json) ? null : Gh2Json.ComputeSha256Hex(json);
+            }
+
+            if (geom is not (Brep or Extrusion or Surface or SubD or Mesh or Curve or Hatch or InstanceReferenceGeometry))
+            {
+                return FallbackJsonHash();
+            }
+
+            // OpenNURBS returns 0 from base ON_Object::DataCRC for subtypes without an override
+            // (e.g., CurveOnSurface, OffsetSurface); fall back to ToJSON so edits are never masked.
+            var crc = geom.DataCRC(0);
+            if (crc == 0)
+            {
+                return FallbackJsonHash();
+            }
+
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             void AppendStr(string s) => sha.AppendData(Encoding.UTF8.GetBytes(s + "\n"));
 
             AppendStr($"type={geom.GetType().FullName ?? geom.GetType().Name}");
+            AppendStr(FormattableString.Invariant($"crc={crc}"));
 
             switch (geom)
             {
                 case Brep brep:
-                    AppendStr(FormattableString.Invariant($"crc={brep.DataCRC(0)}"));
                     AppendStr(FormattableString.Invariant(
                         $"counts={brep.Vertices.Count},{brep.Edges.Count},{brep.Faces.Count},{brep.Loops.Count},{brep.Trims.Count},{brep.Surfaces.Count},{brep.Curves3D.Count},{brep.Curves2D.Count}"));
                     for (var i = 0; i < brep.Surfaces.Count; i++)
@@ -1761,37 +1780,31 @@ namespace Rook.Gh2
                     break;
 
                 case Extrusion extrusion:
-                    AppendStr(FormattableString.Invariant($"crc={extrusion.DataCRC(0)}"));
                     AppendStr(FormattableString.Invariant(
                         $"ext={extrusion.ProfileCount},{extrusion.CapCount},{extrusion.IsCappedAtBottom},{extrusion.IsCappedAtTop}"));
                     break;
 
                 case Surface surface:
-                    AppendStr(FormattableString.Invariant($"crc={surface.DataCRC(0)}"));
                     AppendStr(FormattableString.Invariant(
                         $"srf={surface.Degree(0)},{surface.Degree(1)},{surface.IsClosed(0)},{surface.IsClosed(1)}"));
                     break;
 
                 case SubD subd:
-                    AppendStr(FormattableString.Invariant($"crc={subd.DataCRC(0)}"));
                     AppendStr(FormattableString.Invariant(
                         $"subd={subd.Vertices.Count},{subd.Edges.Count},{subd.Faces.Count}"));
                     break;
 
                 case Mesh mesh:
-                    AppendStr(FormattableString.Invariant($"crc={mesh.DataCRC(0)}"));
                     AppendStr(FormattableString.Invariant(
                         $"mesh={mesh.Vertices.Count},{mesh.Faces.Count}"));
                     break;
 
                 case Curve curve:
-                    AppendStr(FormattableString.Invariant($"crc={curve.DataCRC(0)}"));
                     AppendStr(FormattableString.Invariant(
                         $"crv={curve.Degree},{curve.IsClosed},{curve.SpanCount}"));
                     break;
 
                 case Hatch hatch:
-                    AppendStr(FormattableString.Invariant($"crc={hatch.DataCRC(0)}"));
                     AppendStr(string.Concat(
                         "hatch=",
                         hatch.PatternIndex.ToString(CultureInfo.InvariantCulture),
@@ -1801,22 +1814,9 @@ namespace Rook.Gh2
                         hatch.PatternRotation.ToString("R", CultureInfo.InvariantCulture)));
                     break;
 
-                case AnnotationBase annotation:
-                    AppendStr(FormattableString.Invariant($"crc={annotation.DataCRC(0)}"));
-                    break;
-
                 case InstanceReferenceGeometry instanceRef:
-                    AppendStr(FormattableString.Invariant($"crc={instanceRef.DataCRC(0)}"));
                     AppendStr($"idef={instanceRef.ParentIdefId:D}");
                     break;
-
-                default:
-                    var json = geom.ToJSON(CanonicalGeometryJsonOptions);
-                    if (string.IsNullOrEmpty(json))
-                    {
-                        return null;
-                    }
-                    return Gh2Json.ComputeSha256Hex(json);
             }
 
             return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
