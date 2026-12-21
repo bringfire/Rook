@@ -2088,12 +2088,49 @@ namespace Rook.Gh2
 
         public IReadOnlyList<TrackedDocumentSnapshot> SnapshotOpenDocumentsOnUiThread()
         {
+            Guid? activeCanvasId = null;
+            var inEditorIds = new HashSet<Guid>();
+            try
+            {
+                var editor = Editor.Instance;
+                if (editor != null)
+                {
+                    if (editor.Canvas?.Document != null)
+                    {
+                        activeCanvasId = editor.Canvas.Document.Identity;
+                    }
+                    var bag = editor.Documents;
+                    if (bag?.All != null)
+                    {
+                        foreach (var stack in bag.All)
+                        {
+                            if (stack?.Documents != null)
+                            {
+                                foreach (var d in stack.Documents)
+                                {
+                                    if (d != null)
+                                        inEditorIds.Add(d.Identity);
+                                }
+                            }
+                            if (stack?.Head != null)
+                                inEditorIds.Add(stack.Head.Identity);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Headless or partially initialized GH2 UI: degrade cleanly to false flags.
+            }
+
             var result = new List<TrackedDocumentSnapshot>();
             foreach (var doc in Document.AllDocuments.ToList())
             {
                 var rec = EnsureTrackedOnUiThread(doc);
                 var undoDepth = doc.Undo.CentralUndoSequence.Count();
                 var redoDepth = doc.Undo.CentralRedoSequence.Count();
+                var isActive = activeCanvasId.HasValue && doc.Identity == activeCanvasId.Value;
+                var isInEditor = isActive || inEditorIds.Contains(doc.Identity);
                 result.Add(new TrackedDocumentSnapshot(
                     doc.Identity.ToString("D"),
                     rec.Epoch,
@@ -2107,7 +2144,9 @@ namespace Rook.Gh2
                     undoDepth,
                     redoDepth,
                     FormatUndoRecordName(doc.Undo.FirstUndo?.Record),
-                    FormatUndoRecordName(doc.Undo.FirstRedo?.Record)));
+                    FormatUndoRecordName(doc.Undo.FirstRedo?.Record),
+                    isActive,
+                    isInEditor));
             }
             return result;
         }

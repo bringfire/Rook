@@ -12,6 +12,8 @@ KEY_DERIVED_FROM = "rook:derived_from"
 KEY_IDENTITY_SOURCE = "rook:identity_source"
 KEY_IDENTITY_EPOCH = "rook:identity_epoch"
 KEY_FIELD_NOTE = "field_note"
+KEY_GH2_PROVENANCE = "rook.provenance.v1"
+KEY_GH2_BAKE_TIME = "rook:bake_time"
 
 DOMAIN_SEMANTIC_KEYS = (
     "subsystem",

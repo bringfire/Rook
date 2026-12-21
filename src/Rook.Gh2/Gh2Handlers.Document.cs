@@ -76,6 +76,7 @@ namespace Rook.Gh2
                 ? allOpenDocs.Where(d => Guid.TryParse(d.DocIdentity, out var g) && g == parsedFilterGuid).ToList()
                 : allOpenDocs;
 
+            var activeCanvasDocIdentity = allOpenDocs.FirstOrDefault(d => d.IsActiveCanvas)?.DocIdentity;
             var opReceipt = !string.IsNullOrWhiteSpace(operationId) ? _ops.TryGet(operationId) : null;
 
             return Gh2Responses.Ok(new
@@ -102,6 +103,7 @@ namespace Rook.Gh2
                     error = roots.Error,
                 },
                 activeOperationsCount = _ops.ActiveCount,
+                activeCanvasDocIdentity,
                 filteredDocIdentity = hasDocFilter ? parsedFilterGuid.ToString("D") : null,
                 filteredDocFound = hasDocFilter ? filteredDocs.Count > 0 : (bool?)null,
                 openDocuments = filteredDocs,
@@ -180,9 +182,59 @@ namespace Rook.Gh2
             return result;
         }
 
+        private static bool TryAttachDocumentToEditorOnUiThread(Document doc, bool requestedShowOnCanvas, out string? warning)
+        {
+            warning = null;
+            if (!requestedShowOnCanvas)
+                return false;
+
+            try
+            {
+                var editor = Editor.Instance;
+                if (editor == null)
+                    return false;
+
+                var inEditor = false;
+                if (editor.Documents?.All != null)
+                {
+                    foreach (var stack in editor.Documents.All)
+                    {
+                        if (stack?.Documents != null && stack.Documents.Any(d => d != null && d.Identity == doc.Identity))
+                        {
+                            inEditor = true;
+                            break;
+                        }
+                        if (stack?.Head != null && stack.Head.Identity == doc.Identity)
+                        {
+                            inEditor = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!inEditor && editor.Documents != null)
+                {
+                    editor.Documents.Push(doc, null!);
+                }
+
+                if (editor.Canvas != null && editor.Canvas.Document?.Identity != doc.Identity)
+                {
+                    editor.Canvas.Document = doc;
+                }
+
+                return editor.Canvas?.Document?.Identity == doc.Identity;
+            }
+            catch (Exception ex)
+            {
+                warning = $"Failed to attach document '{doc.Identity:D}' to GH2 Editor canvas: {ex.Message}";
+                return false;
+            }
+        }
+
         private Gh2Result HandleDocument(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var action = (GetString(req, "action") ?? "").Trim().ToLowerInvariant();
+            var showOnCanvas = GetBool(req, "show_on_canvas") ?? true;
             var roots = _policy.LoadTrustedRoots();
 
             switch (action)
@@ -207,9 +259,23 @@ namespace Rook.Gh2
                             var doc = Document.NewInertDocument();
                             var rec = _runtime.EnsureTrackedOnUiThread(doc, rookCreatedUnsaved: true);
                             createdDocGuid = doc.Identity;
-                            createdEpoch = rec.Epoch;
                             Interlocked.Exchange(ref committedFlag, 1);
 
+                            var shownOnCanvas = false;
+                            string? canvasAttachWarning = null;
+                            if (showOnCanvas)
+                            {
+                                var attachLease = _runtime.EnterRookMutationScope(doc);
+                                try
+                                {
+                                    shownOnCanvas = TryAttachDocumentToEditorOnUiThread(doc, showOnCanvas, out canvasAttachWarning);
+                                }
+                                finally
+                                {
+                                    _runtime.ExitRookMutationScope(doc, attachLease, mutated: false);
+                                }
+                            }
+                            createdEpoch = rec.Epoch;
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docIdStr = doc.Identity.ToString("D");
                             return BuildBudgetedCommittedReceipt(
@@ -221,6 +287,8 @@ namespace Rook.Gh2
                                     epoch = rec.Epoch,
                                     operationId = opRecord!.OperationId,
                                     changed = true,
+                                    shownOnCanvas,
+                                    canvasAttachWarning,
                                     custodyMode = rec.LastKnownCustodyMode,
                                     filePath = (string?)null,
                                     trustedRootsStatus = roots.Status,
@@ -235,6 +303,8 @@ namespace Rook.Gh2
                                     epoch = rec.Epoch,
                                     operationId = opRecord!.OperationId,
                                     changed = true,
+                                    shownOnCanvas,
+                                    canvasAttachWarning,
                                     custodyMode = rec.LastKnownCustodyMode,
                                     receiptTruncated = true,
                                 });
@@ -348,9 +418,23 @@ namespace Rook.Gh2
                             var rec = _runtime.EnsureTrackedOnUiThread(openedDoc, rookCreatedUnsaved: false);
                             _runtime.EnsureReferencesReconciledOnUiThread(openedDoc);
                             openedDocGuid = openedDoc.Identity;
-                            openedEpoch = rec.Epoch;
                             Interlocked.Exchange(ref committedFlag, 1);
 
+                            var shownOnCanvas = false;
+                            string? canvasAttachWarning = null;
+                            if (showOnCanvas)
+                            {
+                                var attachLease = _runtime.EnterRookMutationScope(openedDoc);
+                                try
+                                {
+                                    shownOnCanvas = TryAttachDocumentToEditorOnUiThread(openedDoc, showOnCanvas, out canvasAttachWarning);
+                                }
+                                finally
+                                {
+                                    _runtime.ExitRookMutationScope(openedDoc, attachLease, mutated: false);
+                                }
+                            }
+                            openedEpoch = rec.Epoch;
                             var undoDepth = openedDoc.Undo.CentralUndoSequence.Count();
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docIdStr = openedDoc.Identity.ToString("D");
@@ -379,6 +463,8 @@ namespace Rook.Gh2
                                 epoch = rec.Epoch,
                                 operationId = opRecord!.OperationId,
                                 changed = true,
+                                shownOnCanvas,
+                                canvasAttachWarning,
                                 filePath = livePath,
                                 contentSha256 = check.ContentSha256,
                                 custodyMode = check.CustodyMode,
@@ -428,6 +514,8 @@ namespace Rook.Gh2
                                 epoch = rec.Epoch,
                                 operationId = opRecord!.OperationId,
                                 changed = true,
+                                shownOnCanvas,
+                                canvasAttachWarning,
                                 custodyMode = check.CustodyMode,
                                 receiptTruncated = true,
                             });

@@ -27,6 +27,8 @@ from .constants import (
     KEY_CANONICAL_ID,
     KEY_DERIVED_FROM,
     KEY_FIELD_NOTE,
+    KEY_GH2_BAKE_TIME,
+    KEY_GH2_PROVENANCE,
     KEY_IDENTITY_EPOCH,
     KEY_IDENTITY_SOURCE,
     mint_canonical_uuid,
@@ -57,9 +59,9 @@ RISK_TIER_ORDER: tuple[str, ...] = (
 )
 _RISK_RANK: dict[str, int] = {tier: idx for idx, tier in enumerate(RISK_TIER_ORDER)}
 
-_GH2_PROVENANCE_KEY = "rook.provenance.v1"
-_GH2_BAKE_TIME_KEY = "rook:bake_time"
-_GH2_IDENTITY_SOURCE_KEY = "rook:identity_source"
+_GH2_PROVENANCE_KEY = KEY_GH2_PROVENANCE
+_GH2_BAKE_TIME_KEY = KEY_GH2_BAKE_TIME
+_GH2_IDENTITY_SOURCE_KEY = KEY_IDENTITY_SOURCE
 
 
 # ---------------------------------------------------------------------------
@@ -726,6 +728,7 @@ def _serialize_outcome(out: MatchOutcome) -> dict[str, Any]:
         "derived_from": list(out.derived_from),
         "carried_field_note": out.carried_field_note,
         "stripped_field_note": bool(out.stripped_field_note),
+        "stripped_provenance": bool(out.stripped_provenance),
         "reason": out.reason,
     }
 

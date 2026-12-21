@@ -121,6 +121,7 @@ namespace Rook.Gh2
                     var overlay = new BatchWireOverlay();
                     var simListens = new Dictionary<string, SimListenState>(StringComparer.Ordinal);
                     var simShouts = new Dictionary<string, SimShoutState>(StringComparer.Ordinal);
+                    var simSliders = new Dictionary<Guid, SliderDomainState>();
                     for (var i = 0; i < opElements.Count; i++)
                     {
                         var opItem = opElements[i];
@@ -195,16 +196,15 @@ namespace Rook.Gh2
                             }
                             case "set_slider":
                             {
-                                var val = GetDouble(opItem, "value");
-                                if (!val.HasValue)
+                                if (!Gh2SliderPlanner.TryValidateOpShape(opItem, out var shapeCode, out var shapeMsg))
                                 {
-                                    return new EditMutationUiResult(400, "missing_slider_value", $"op[{i}] set_slider requires numeric 'value'.",
-                                        "Pass numeric value within slider limits.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    return new EditMutationUiResult(400, shapeCode, $"op[{i}] {shapeMsg}",
+                                        "Pass numeric value/min/max within decimal range and optional integer decimals (0..6).", false, false, curEpoch, new Dictionary<string, string>(), i, true);
                                 }
                                 var target = GetString(opItem, "object_id");
                                 if (!string.IsNullOrWhiteSpace(target) && tempIds.Contains(target))
                                 {
-                                    // Deferred to Phase 2 after temp_id creation; type and range errors roll back cleanly.
+                                    // Deferred to Phase 2 after temp_id creation; type and range errors roll back cleanly (HTTP 422).
                                     break;
                                 }
                                 var obj = doc.Objects.Find(ParseGuidOrEmpty(target));
@@ -214,13 +214,28 @@ namespace Rook.Gh2
                                         "Verify object_id points to a NumberSliderObject in gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
                                 }
                                 var lim = slider.InternalSlider.Limits;
-                                var dec = Convert.ToDecimal(val.Value);
-                                if ((lim.HasLowerLimit && dec < lim.Lower) || (lim.HasUpperLimit && dec > lim.Upper))
+                                if (!simSliders.TryGetValue(slider.InstanceId, out var curSliderState))
                                 {
-                                    return new EditMutationUiResult(400, "slider_value_out_of_range",
-                                        $"op[{i}] slider value {val.Value} is outside [{lim.Lower}, {lim.Upper}].",
-                                        $"Choose a value between {lim.Lower} and {lim.Upper}.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    curSliderState = new SliderDomainState(
+                                        lim.Lower,
+                                        lim.HasLowerLimit,
+                                        lim.Upper,
+                                        lim.HasUpperLimit,
+                                        lim.Decimals,
+                                        slider.InternalSlider.Values.Average);
                                 }
+                                if (!Gh2SliderPlanner.TryPlanSliderUpdate(opItem, curSliderState, out var sPlan, out var sErrCode, out var sErrMsg) || sPlan == null)
+                                {
+                                    return new EditMutationUiResult(400, sErrCode, $"op[{i}] {sErrMsg}",
+                                        "Ensure min < max, decimals in 0..6, and explicit value inside [min, max].", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                simSliders[slider.InstanceId] = new SliderDomainState(
+                                    sPlan.EffectiveLower,
+                                    sPlan.ChangeLimits || curSliderState.HasLower,
+                                    sPlan.EffectiveUpper,
+                                    sPlan.ChangeLimits || curSliderState.HasUpper,
+                                    sPlan.EffectiveDecimals,
+                                    sPlan.EffectiveValue);
                                 break;
                             }
                             case "rename":
@@ -509,16 +524,42 @@ namespace Rook.Gh2
                                 {
                                     var obj = ResolveObject(doc, GetString(opItem, "object_id")!, createdByTemp) as NumberSliderObject
                                         ?? throw new InvalidOperationException("Target is not a NumberSliderObject.");
+                                    var priorLimits = obj.InternalSlider.Limits;
                                     var priorValues = obj.InternalSlider.Values.Values.ToArray();
-                                    var nextValue = Convert.ToDecimal(GetDouble(opItem, "value")!.Value);
-                                    var lim = obj.InternalSlider.Limits;
-                                    if ((lim.HasLowerLimit && nextValue < lim.Lower) || (lim.HasUpperLimit && nextValue > lim.Upper))
+                                    var curState = new SliderDomainState(
+                                        priorLimits.Lower,
+                                        priorLimits.HasLowerLimit,
+                                        priorLimits.Upper,
+                                        priorLimits.HasUpperLimit,
+                                        priorLimits.Decimals,
+                                        obj.InternalSlider.Values.Average);
+                                    if (!Gh2SliderPlanner.TryPlanSliderUpdate(opItem, curState, out var sPlan, out var sErrCode, out var sErrMsg) || sPlan == null)
                                     {
-                                        throw new ArgumentOutOfRangeException("value", $"Slider value {nextValue} is outside [{lim.Lower}, {lim.Upper}].");
+                                        throw new ArgumentException($"{sErrCode}: {sErrMsg}");
                                     }
-                                    rollbacks.Add(() => obj.InternalSlider.Values.Assign(priorValues));
-                                    al.Add(CreateSliderNumberUndoAction(obj));
-                                    obj.InternalSlider.Values.Assign(nextValue);
+                                    // Restore Limits BEFORE Values on rollback so restored values are never clamped against failed new bounds.
+                                    rollbacks.Add(() =>
+                                    {
+                                        obj.InternalSlider.SetLimits(priorLimits);
+                                        obj.InternalSlider.Values.Assign(priorValues);
+                                    });
+                                    // Apply Limits BEFORE Values for undo/redo and live clamping consistency.
+                                    var newLimits = UiNumber.Standard(
+                                        sPlan.EffectiveLower,
+                                        sPlan.EffectiveUpper,
+                                        sPlan.EffectiveValue,
+                                        sPlan.EffectiveDecimals);
+                                    var targetValue = newLimits.ProcessValue(sPlan.EffectiveValue);
+                                    if (sPlan.ChangeLimits)
+                                    {
+                                        al.Add(CreateSliderLimitsUndoAction(obj));
+                                        obj.InternalSlider.SetLimits(newLimits);
+                                    }
+                                    if (sPlan.ChangeValue || targetValue != curState.Value)
+                                    {
+                                        al.Add(CreateSliderNumberUndoAction(obj));
+                                        obj.InternalSlider.Values.Assign(targetValue);
+                                    }
                                     break;
                                 }
 

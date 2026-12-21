@@ -614,6 +614,9 @@ namespace Rook.Gh2
         private static readonly Type? SliderNumberUndoActionType =
             typeof(NumberSliderObject).GetNestedType("SliderNumberUndoAction", BindingFlags.NonPublic | BindingFlags.Public);
 
+        private static readonly Type? SliderLimitsUndoActionType =
+            typeof(NumberSliderObject).GetNestedType("SliderLimitsUndoAction", BindingFlags.NonPublic | BindingFlags.Public);
+
         private static Grasshopper2.Undo.Action CreateSliderNumberUndoAction(NumberSliderObject slider)
         {
             if (SliderNumberUndoActionType != null &&
@@ -622,6 +625,16 @@ namespace Rook.Gh2
                 return act;
             }
             throw new InvalidOperationException("GH2 NumberSliderObject.SliderNumberUndoAction could not be instantiated.");
+        }
+
+        private static Grasshopper2.Undo.Action CreateSliderLimitsUndoAction(NumberSliderObject slider)
+        {
+            if (SliderLimitsUndoActionType != null &&
+                Activator.CreateInstance(SliderLimitsUndoActionType, slider) is Grasshopper2.Undo.Action act)
+            {
+                return act;
+            }
+            throw new InvalidOperationException("GH2 NumberSliderObject.SliderLimitsUndoAction could not be instantiated.");
         }
 
         private static object? FormatDataItem(object? item)
