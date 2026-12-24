@@ -58,7 +58,5 @@
     ],
     "usage_count": 0,
     "stable_key": "surface|analysis|volume"
-  },
-  "deprecated": true,
-  "deprecated_by": "224f7648-5956-4b26-80d9-8d771f3dfd5d"
+  }
 }

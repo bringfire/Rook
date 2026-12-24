@@ -54,5 +54,9 @@
     ],
     "usage_count": 0,
     "stable_key": "kangaroo2|main|grab"
-  }
+  },
+  "deprecated": true,
+  "deprecated_reason": "hidden",
+  "deprecated_by": "3d13a415-6ac5-4b59-9677-3975e4696a85",
+  "deprecated_replacement_name": "Grab"
 }

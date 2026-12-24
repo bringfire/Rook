@@ -70,7 +70,5 @@
     ],
     "usage_count": 0,
     "stable_key": "params|primitive|integer"
-  },
-  "deprecated": true,
-  "deprecated_by": "29fa3b21-fe33-43aa-95ec-8bda10536e46"
+  }
 }

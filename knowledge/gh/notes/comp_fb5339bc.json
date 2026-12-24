@@ -49,8 +49,8 @@
     "usage_count": 0,
     "stable_key": "surface|analysis|volume"
   },
-  "deprecated": false,
-  "deprecated_reason": null,
-  "deprecated_by": null,
-  "deprecated_replacement_name": null
+  "deprecated": true,
+  "deprecated_reason": "obsolete",
+  "deprecated_by": "7c0523e8-79c9-45a2-8777-cf0d46bc5432",
+  "deprecated_replacement_name": "Volume"
 }
