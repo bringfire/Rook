@@ -158,32 +158,27 @@ def load_catalog_guids() -> dict[str, dict]:
     return guid_map
 
 
-def build_note_guid_index() -> dict[str, Path]:
-    """Build GUID -> note file path index by scanning all comp_ note files.
+def load_component_notes() -> dict[str, dict]:
+    """Return component notes by component GUID, as UnifiedStore sees them.
 
-    Reads the bundled notes with the writable ones laid over them, as
-    UnifiedStore does. Note file names (e.g. comp_00671de7.json) are NOT
-    derived from component GUIDs — the GUID is stored at type_data.guid.
+    Writable notes replace bundled ones with the same note_id; files that
+    cannot be read are skipped, so they never hide a bundled note.
     """
-    by_file_name = {
-        path.name: path
-        for folder in (BUNDLED_NOTES_DIR, NOTES_WRITE_DIR)
-        for path in folder.glob("comp_*.json")
-    }
-    guid_to_path: dict[str, Path] = {}
-    for note_path in by_file_name.values():
-        try:
-            td_guid = _load_note(note_path).get("type_data", {}).get("guid", "").lower()
-            if td_guid:
-                guid_to_path[td_guid] = note_path
-        except Exception:
-            continue
-    return guid_to_path
+    by_note_id: dict[str, dict] = {}
+    for folder in (BUNDLED_NOTES_DIR, NOTES_WRITE_DIR):
+        for path in folder.glob("*.json"):
+            try:
+                note = json.loads(path.read_text(encoding="utf-8"))
+                by_note_id[note["note_id"]] = note
+            except Exception as e:
+                print(f"Warning: skipped unreadable note {path}: {e}")
 
-
-def _load_note(path: Path) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    by_guid: dict[str, dict] = {}
+    for note in by_note_id.values():
+        guid = (note.get("type_data") or {}).get("guid")
+        if note.get("note_type", "component") == "component" and isinstance(guid, str) and guid:
+            by_guid[guid.lower()] = note
+    return by_guid
 
 
 def _is_audit_deprecation(note: dict) -> bool:
@@ -233,7 +228,7 @@ def run_audit(port: int | None = None) -> dict:
     print(f"Catalog: {len(catalog_guids)} components with GUIDs")
 
     print("Loading notes...")
-    notes = {guid: _load_note(path) for guid, path in build_note_guid_index().items()}
+    notes = load_component_notes()
     # Notes this audit will not restore are no use as a replacement
     stays_deprecated = {
         guid for guid, note in notes.items()
@@ -258,14 +253,16 @@ def run_audit(port: int | None = None) -> dict:
             replacement_guid = _guid(replacement) if replacement else None
             replacement_name = replacement.get("name") if replacement else None
             if replacement is None:
-                # Keep a link only if Grasshopper cannot say anything about its
-                # target, i.e. the target's plugin is not loaded.
+                # Keep an existing link if its target's plugin is not loaded, or
+                # if it is a usable component on the same tab.
                 note = notes.get(guid, {})
                 linked = _linked_guid(note)
-                if linked and not (
-                    linked in usable_by_guid
-                    or linked in gh_deprecated_by_guid
-                    or linked in stays_deprecated
+                target = usable_by_guid.get(linked)
+                if (
+                    linked
+                    and linked not in gh_deprecated_by_guid
+                    and linked not in stays_deprecated
+                    and (target is None or target.get("category") == gh_comp.get("category"))
                 ):
                     replacement_guid = linked
                     replacement_name = note.get("deprecated_replacement_name")
@@ -405,42 +402,39 @@ def _restore(note: dict) -> dict:
 
 def update_catalog(report: dict, dry_run: bool = False) -> int:
     """Bring note deprecations in line with the report. Returns count of changed notes."""
-    # Build GUID -> note file path index (note filenames are NOT GUIDs)
-    print("Building note file index...")
-    guid_to_path = build_note_guid_index()
-    print(f"Indexed {len(guid_to_path)} note files by GUID")
+    notes = load_component_notes()
+    print(f"Loaded {len(notes)} component notes")
+    changes: list[tuple[dict, str]] = []
 
-    changes: list[tuple[Path, dict, str]] = []
+    # Restore first: a replacement must not be a note that stays deprecated.
+    for entry in report["wrongly_deprecated"]:
+        note = notes.get(entry["guid"])
+        if note and note.get("deprecated") and _is_audit_deprecation(note):
+            notes[entry["guid"]] = _restore(note)
+            changes.append((notes[entry["guid"]], f"restore {entry['name']}"))
+
     for entry in report["deprecated_in_catalog"]:
-        note_path = guid_to_path.get(entry["guid"])
-        if not note_path:
+        note = notes.get(entry["guid"])
+        if not note:
             continue
-        note = _load_note(note_path)
         if note.get("deprecated") and not _is_audit_deprecation(note):
-            print(f"  Left alone: {note_path.name} ({entry['name']}), "
+            print(f"  Left alone: {note['note_id']} ({entry['name']}), "
                   f"deprecated for another reason: {note['deprecated_reason']}")
             continue
+        if notes.get(entry["replacement_guid"], {}).get("deprecated"):
+            entry = {**entry, "replacement_guid": None, "replacement_name": None}
         updated = _deprecate(note, entry)
         if updated != note:
             repl = f" -> {updated['deprecated_by']}" if updated.get("deprecated_by") else ""
-            changes.append((note_path, updated, f"deprecate {entry['name']}{repl}"))
+            changes.append((updated, f"deprecate {entry['name']}{repl}"))
 
-    for entry in report["wrongly_deprecated"]:
-        note_path = guid_to_path.get(entry["guid"])
-        if not note_path:
-            continue
-        note = _load_note(note_path)
-        updated = _restore(note)
-        if updated != note and _is_audit_deprecation(note):
-            changes.append((note_path, updated, f"restore {entry['name']}"))
-
-    for note_path, updated, action in changes:
-        print(f"  {'Would update' if dry_run else 'Updating'}: {note_path.name} ({action})")
+    for note, action in changes:
+        print(f"  {'Would update' if dry_run else 'Updating'}: {note['note_id']} ({action})")
         if dry_run:
             continue
         NOTES_WRITE_DIR.mkdir(parents=True, exist_ok=True)
-        with open(NOTES_WRITE_DIR / note_path.name, "w", encoding="utf-8") as f:
-            json.dump(updated, f, indent=2, ensure_ascii=False)
+        with open(NOTES_WRITE_DIR / f"{note['note_id']}.json", "w", encoding="utf-8") as f:
+            json.dump(note, f, indent=2, ensure_ascii=False)
 
     print(f"{'Would update' if dry_run else 'Updated'} {len(changes)} component notes.")
     return len(changes)

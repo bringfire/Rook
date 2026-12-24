@@ -106,7 +106,9 @@ class _Store:
             json.dumps({"components": self.tiered}), encoding="utf-8")
         # Every Grasshopper has hidden components; without one the audit refuses.
         listed = [*listed, _gh(OTHER_HIDDEN, "Other", exposure=-1)]
-        self.monkeypatch.setattr(component_audit, "fetch_all_components", lambda base: list(healthy))
+        # The plug-in's ordinary list carries neither field.
+        healthy = [{k: v for k, v in c.items() if k not in ("obsolete", "exposure")} for c in healthy]
+        self.monkeypatch.setattr(component_audit, "fetch_all_components", lambda base: healthy)
         self.monkeypatch.setattr(component_audit, "fetch_audit", lambda base: {"components": listed})
         return component_audit.run_audit()
 
@@ -266,6 +268,7 @@ def test_older_plugin_listing_a_visible_component_does_not_deprecate_it(store):
 @pytest.mark.parametrize("answer, message", [
     ({"success": False, "data": "SearchLibrary failed: boom"}, "boom"),
     ({"success": True, "data": {"components": [], "truncated": True}}, "incomplete"),
+    ({"success": True, "data": {"components": [_gh(VISIBLE_VOLUME)], "truncated": True}}, "incomplete"),
 ])
 def test_failed_or_cut_off_component_list_stops_the_audit(monkeypatch, answer, message):
     class Response:
@@ -312,17 +315,23 @@ def test_component_in_both_answers_counts_as_unusable(store):
 
 
 def test_both_answers_come_from_the_same_rhino(store):
-    store.audit()
+    store.audit()  # sets up the tiered file
+    store.monkeypatch.undo()
     asked = []
-    store.monkeypatch.setattr(component_audit, "_resolve_base_url",
-                              lambda port=None: f"http://rhino-{len(asked)}")
-    store.monkeypatch.setattr(component_audit, "fetch_all_components",
-                              lambda base: asked.append(base) or [])
-    store.monkeypatch.setattr(
-        component_audit, "fetch_audit",
-        lambda base: asked.append(base) or {"components": [_gh(OTHER_HIDDEN, exposure=-1)]})
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"success": True, "data": {"components": [_gh(OTHER_HIDDEN, exposure=-1)]}}
+
+    hosts = iter(["http://first", "http://second", "http://third"])
+    store.monkeypatch.setattr(component_audit, "get_rhino_host", lambda: next(hosts))
+    store.monkeypatch.setattr(component_audit.httpx, "get",
+                              lambda url, **kwargs: asked.append(url) or Response())
     component_audit.run_audit()
-    assert asked == ["http://rhino-0", "http://rhino-0"]
+    assert asked == ["http://first/gh/library"] * 2
 
 
 def test_bundled_notes_are_audited_and_changes_go_to_the_writable_copy(store):
@@ -332,6 +341,37 @@ def test_bundled_notes_are_audited_and_changes_go_to_the_writable_copy(store):
     assert store.deprecation("comp_visible") == {}
     assert json.loads((store.bundled / "comp_visible.json").read_text())["deprecated"] is True
     assert store.audit(healthy=[_gh(VISIBLE_VOLUME)])["wrongly_deprecated"] == []
+
+
+def test_bundled_notes_are_audited_beside_writable_ones(store):
+    store.add("comp_bundled", VISIBLE_VOLUME, bundled=True, deprecated=True)
+    store.add("comp_writable", KANGAROO_VOLUME)
+    report = store.audit(healthy=[_gh(VISIBLE_VOLUME), _gh(KANGAROO_VOLUME)])
+    assert [w["guid"] for w in report["wrongly_deprecated"]] == [VISIBLE_VOLUME]
+
+
+def test_unreadable_writable_note_falls_back_to_the_bundled_one(store):
+    store.add("comp_a", HIDDEN_VOLUME)
+    store.add("comp_b", VISIBLE_VOLUME, bundled=True, deprecated=True,
+              deprecated_reason="by hand", deprecated_by=HIDDEN_VOLUME)
+    (store.notes / "comp_b.json").write_text('{"note_id": "comp_b", ', encoding="utf-8")
+    component_audit.update_catalog(store.audit(
+        healthy=[_gh(VISIBLE_VOLUME)], listed=[_gh(HIDDEN_VOLUME, exposure=-1)]))
+    assert store.deprecation("comp_a") == {"deprecated": True, "deprecated_reason": "hidden"}
+
+
+def test_component_notes_made_by_repair_mode_are_updated(store):
+    store.add("repair_224f7648", HIDDEN_VOLUME)
+    component_audit.update_catalog(store.audit(listed=[_gh(HIDDEN_VOLUME, exposure=-1)]))
+    assert store.read("repair_224f7648")["deprecated"] is True
+
+
+def test_existing_link_to_another_panel_of_the_same_tab_is_kept(store):
+    store.add("comp_old", HIDDEN_VOLUME, name="RigidBody", deprecated=True, deprecated_by=VISIBLE_VOLUME)
+    component_audit.update_catalog(store.audit(
+        healthy=[_gh(VISIBLE_VOLUME, "RigidBody", "Kangaroo2", "Goals-6dof")],
+        listed=[_gh(HIDDEN_VOLUME, "RigidBody", "Kangaroo2", "Goals", exposure=-1)]))
+    assert store.read("comp_old")["deprecated_by"] == VISIBLE_VOLUME
 
 
 def test_link_to_a_usable_but_unrelated_component_is_dropped(store):
@@ -364,6 +404,23 @@ def test_manual_deprecation_made_after_the_report_is_kept(store):
     store.add("comp_a", VISIBLE_VOLUME, deprecated=True)
     report = store.audit(healthy=[_gh(VISIBLE_VOLUME)])
     store.add("comp_a", VISIBLE_VOLUME, deprecated=True, deprecated_reason="by hand")
+    assert component_audit.update_catalog(report) == 0
+
+
+def test_replacement_deprecated_by_hand_after_the_report_is_not_used(store):
+    store.add("comp_a", HIDDEN_VOLUME)
+    store.add("comp_b", VISIBLE_VOLUME, deprecated=True, deprecated_by=HIDDEN_VOLUME)
+    report = store.audit(healthy=[_gh(VISIBLE_VOLUME)], listed=[_gh(HIDDEN_VOLUME, exposure=-1)])
+    store.add("comp_b", VISIBLE_VOLUME, deprecated=True, deprecated_by=HIDDEN_VOLUME,
+              deprecated_reason="by hand")
+    component_audit.update_catalog(report)
+    assert store.deprecation("comp_a") == {"deprecated": True, "deprecated_reason": "hidden"}
+
+
+def test_note_that_changed_component_after_the_report_is_left_alone(store):
+    store.add("comp_a", VISIBLE_VOLUME, deprecated=True)
+    report = store.audit(healthy=[_gh(VISIBLE_VOLUME)])
+    store.add("comp_a", KANGAROO_VOLUME, deprecated=True)
     assert component_audit.update_catalog(report) == 0
 
 
