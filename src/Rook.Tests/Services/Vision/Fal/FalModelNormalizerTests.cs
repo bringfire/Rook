@@ -196,6 +196,213 @@ namespace Rook.Tests.Services.Vision.Fal
             using var shadow = new CatalogFiles(); shadow.Operation["fields"]![1]!["key"] = "prompt"; shadow.Save(); Assert.Null(shadow.Compile().Catalog);
         }
 
+        [Theory]
+        [InlineData("line 1\nline 2")]
+        [InlineData("line 1\r\nline 2")]
+        [InlineData("line 1\rline 2")]
+        [InlineData("line 1\tindented\n\tline 2")]
+        [InlineData("\n\n  leading\n\ntrailing  \n")]
+        [InlineData("{\n  \"subject\": \"glass pavilion\",\n  \"mood\": \"dusk\"\n}")]
+        [InlineData("a\nb")]
+        [InlineData("a\\nb")]
+        public void Multiline_request_prompt_is_preserved_verbatim(string prompt)
+        {
+            using var f = new CatalogFiles();
+            var r = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = prompt }));
+            Assert.True(r.Success, string.Join("; ", r.Errors.Select(e => $"{e.Field}: {e.Message}")));
+            Assert.Equal(prompt, r.Request!.EffectiveRequestFields["prompt"]!.GetValue<string>());
+            Assert.Equal(prompt, r.Request.SuppliedRequestFields["prompt"]!.GetValue<string>());
+        }
+
+        [Theory]
+        [InlineData("\0")]
+        [InlineData("\u0001")]
+        [InlineData("\u0007")]
+        [InlineData("\u0008")]
+        [InlineData("\u000B")]
+        [InlineData("\u000C")]
+        [InlineData("\u001B")]
+        [InlineData("\u007F")]
+        [InlineData("\u0085")]
+        [InlineData("\u009F")]
+        public void Disallowed_control_characters_are_rejected_in_multiline_prompt_fields(string bad)
+        {
+            using var f = new CatalogFiles();
+            AddMultilineOptions(f);
+            string value = "line 1\n" + bad + "line 2";
+
+            var req = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = value }));
+            Assert.False(req.Success);
+            Assert.Contains(req.Errors, e => e.Field == "request.prompt" && e.Message == "Expected plain text without control characters.");
+
+            var sys = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "ok" }, new JsonObject { ["system_prompt"] = value }));
+            Assert.False(sys.Success);
+            Assert.Contains(sys.Errors, e => e.Field == "options.system_prompt" && e.Message == "Expected plain text without control characters.");
+
+            var neg = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "ok" }, new JsonObject { ["negative_prompt"] = value }));
+            Assert.False(neg.Success);
+            Assert.Contains(neg.Errors, e => e.Field == "options.negative_prompt" && e.Message == "Expected plain text without control characters.");
+        }
+
+        [Theory]
+        [InlineData("null", "Expected a non-null scalar JSON value.")]
+        [InlineData("[]", "Expected a non-null scalar JSON value.")]
+        [InlineData("{}", "Expected a non-null scalar JSON value.")]
+        [InlineData("123", "Expected a JSON string.")]
+        [InlineData("true", "Expected a JSON string.")]
+        public void Multiline_prompt_fields_keep_accurate_null_and_type_errors(string rawJson, string expectedMessage)
+        {
+            using var f = new CatalogFiles();
+            AddMultilineOptions(f);
+
+            var req = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = JsonNode.Parse(rawJson) }));
+            Assert.False(req.Success);
+            Assert.Contains(req.Errors, e => e.Field == "request.prompt" && e.Message == expectedMessage);
+
+            var sys = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "ok" }, new JsonObject { ["system_prompt"] = JsonNode.Parse(rawJson) }));
+            Assert.False(sys.Success);
+            Assert.Contains(sys.Errors, e => e.Field == "options.system_prompt" && e.Message == expectedMessage);
+
+            var neg = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "ok" }, new JsonObject { ["negative_prompt"] = JsonNode.Parse(rawJson) }));
+            Assert.False(neg.Success);
+            Assert.Contains(neg.Errors, e => e.Field == "options.negative_prompt" && e.Message == expectedMessage);
+        }
+
+        [Theory]
+        [InlineData("warm dusk lighting\nsoft architectural shadows")]
+        [InlineData("line 1\r\nline 2\r\tline 3\n\n  trailing  ")]
+        [InlineData("Avoid blurry edges.No text.")]
+        [InlineData("e.g.")]
+        [InlineData("avoid frame.png please")]
+        [InlineData("a\tdata:foo")]
+        public void Multiline_prompt_options_accept_locator_free_text_verbatim(string text)
+        {
+            using var f = new CatalogFiles();
+            AddMultilineOptions(f);
+            var r = Normalize(f, new FalModelInput(
+                new JsonObject { ["prompt"] = "pavilion" },
+                new JsonObject { ["system_prompt"] = text, ["negative_prompt"] = text }));
+            Assert.True(r.Success, string.Join("; ", r.Errors.Select(e => $"{e.Field}: {e.Message}")));
+            Assert.Equal(text, r.Request!.EffectiveOptions["system_prompt"]!.GetValue<string>());
+            Assert.Equal(text, r.Request.EffectiveOptions["negative_prompt"]!.GetValue<string>());
+        }
+
+        [Theory]
+        [InlineData("https://example.com/a.png")]
+        [InlineData("ok line\nhttps://example.com/a.png")]
+        [InlineData("file:///C:/a.png")]
+        [InlineData("ok line\nC:\\image.png")]
+        [InlineData("relative/path.png")]
+        [InlineData("ok line\nframe.png")]
+        [InlineData("frame.png?raw")]
+        [InlineData("data:image/png;base64,AA")]
+        [InlineData("ok\n.")]
+        [InlineData("ok\n..")]
+        [InlineData("ok\n~")]
+        [InlineData("\n  file:foo  ")]
+        [InlineData("a\u2028file:foo")]
+        [InlineData("a\u2029frame.png\u2029b")]
+        [InlineData("a\\nb")]
+        [InlineData("Style: cinematic")]
+        [InlineData("Lighting: warm\nMood: calm")]
+        [InlineData("Avoid blurry edges.No")]
+        [InlineData("e.g")]
+        [InlineData("avoid frame.png")]
+        public void Multiline_prompt_options_enforce_conservative_per_line_locator_boundary(string text)
+        {
+            using var f = new CatalogFiles();
+            AddMultilineOptions(f);
+            var r = Normalize(f, new FalModelInput(
+                new JsonObject { ["prompt"] = "pavilion" },
+                new JsonObject { ["system_prompt"] = text, ["negative_prompt"] = text }));
+            Assert.False(r.Success);
+            Assert.Contains(r.Errors, e => e.Field == "options.system_prompt" && e.Message == "Scalar controls cannot contain media source locators. Use artifact media roles.");
+            Assert.Contains(r.Errors, e => e.Field == "options.negative_prompt" && e.Message == "Scalar controls cannot contain media source locators. Use artifact media roles.");
+        }
+
+        [Theory]
+        [InlineData("a\nb")]
+        [InlineData("a\r\nb")]
+        [InlineData("a\rb")]
+        [InlineData("a\tb")]
+        public void Non_prompt_string_options_and_enums_still_reject_multiline_whitespace(string value)
+        {
+            using var f = new CatalogFiles();
+            f.Operation["fields"]!.AsArray().Add(JsonNode.Parse("""{"key":"note","scope":"options","type":"string","max_length":100,"label":"Note","payload":{"pointer":"/note","conversion":"identity"}}"""));
+            f.Save();
+
+            var opt = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "draw" }, new JsonObject { ["note"] = value }));
+            Assert.False(opt.Success);
+            Assert.Contains(opt.Errors, e => e.Field == "options.note");
+
+            var enumRes = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "draw", ["resolution"] = "small" + value }));
+            Assert.False(enumRes.Success);
+            Assert.Contains(enumRes.Errors, e => e.Field == "request.resolution");
+        }
+
+        [Fact]
+        public void Multiline_length_guard_precedes_locator_and_control_checks()
+        {
+            using var f = new CatalogFiles();
+            AddMultilineOptions(f);
+
+            string oversizedLocator = "frame.png\n" + new string('\n', 100_000);
+            var loc = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "ok" }, new JsonObject { ["system_prompt"] = oversizedLocator }));
+            Assert.False(loc.Success);
+            Assert.Contains(loc.Errors, e => e.Field == "options.system_prompt" && e.Message == "Value violates the declared string length bounds.");
+
+            string oversizedControl = "ok\0" + new string('\n', 5_000);
+            var ctrl = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "ok" }, new JsonObject { ["system_prompt"] = oversizedControl }));
+            Assert.False(ctrl.Success);
+            Assert.Contains(ctrl.Errors, e => e.Field == "options.system_prompt" && e.Message == "Value violates the declared string length bounds.");
+        }
+
+        [Fact]
+        public void Multiline_bounds_and_whitespace_only_contract_count_utf16_code_units()
+        {
+            using var f = new CatalogFiles();
+            f.Operation["fields"]![0]!["max_length"] = 6;
+            f.Save();
+
+            // Exact UTF-16 length 6: "a\r\n中b" (1+2+1+1 = 5), "a\r\n😀b" (1+2+2+1 = 6)
+            Assert.True(Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "a\r\n😀b" })).Success);
+            var over = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "a\r\n😀bc" }));
+            Assert.False(over.Success);
+            Assert.Contains(over.Errors, e => e.Field == "request.prompt" && e.Message == "Value violates the declared string length bounds.");
+
+            // Required WITHOUT min_length accepts empty and whitespace-only.
+            Assert.True(Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "" })).Success);
+            Assert.True(Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "\n\r\t " })).Success);
+            // Omitted required field still fails.
+            Assert.False(Normalize(f, new FalModelInput(new JsonObject())).Success);
+
+            // Required WITH min_length: 1 rejects omitted, empty, and whitespace-only.
+            f.Operation["fields"]![0]!["min_length"] = 1;
+            f.Save();
+            Assert.False(Normalize(f, new FalModelInput(new JsonObject())).Success);
+            Assert.False(Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "" })).Success);
+            Assert.False(Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "\n\r\t " })).Success);
+
+            // Optional with default "" returns "" when absent and accepts "\n\r\t " when explicit.
+            f.Operation["fields"]![0]!.AsObject().Remove("min_length");
+            f.Operation["fields"]![0]!["required"] = false;
+            f.Operation["fields"]![0]!["default"] = "";
+            f.Save();
+            var absent = Normalize(f, new FalModelInput(new JsonObject()));
+            Assert.True(absent.Success);
+            Assert.Equal("", absent.Request!.EffectiveRequestFields["prompt"]!.GetValue<string>());
+            var ws = Normalize(f, new FalModelInput(new JsonObject { ["prompt"] = "\n\r\t " }));
+            Assert.True(ws.Success);
+            Assert.Equal("\n\r\t ", ws.Request!.EffectiveRequestFields["prompt"]!.GetValue<string>());
+        }
+
+        private static void AddMultilineOptions(CatalogFiles f)
+        {
+            f.Operation["fields"]!.AsArray().Add(JsonNode.Parse("""{"key":"system_prompt","scope":"options","type":"string","max_length":4000,"label":"System prompt","payload":{"pointer":"/system_prompt","conversion":"identity"}}"""));
+            f.Operation["fields"]!.AsArray().Add(JsonNode.Parse("""{"key":"negative_prompt","scope":"options","type":"string","max_length":4000,"label":"Negative prompt","payload":{"pointer":"/negative_prompt","conversion":"identity"}}"""));
+            f.Save();
+        }
+
         internal static FalModelInput Prompt() => new FalModelInput(new JsonObject { ["prompt"] = "draw" });
         internal static FalMediaInput[] Frames() => new[] { new FalMediaInput("start_frame", 0, MediaRef.ForArtifact(Guid.NewGuid(), "image")), new FalMediaInput("end_frame", 0, MediaRef.ForArtifact(Guid.NewGuid(), "image")) };
         internal static FalOperationBinding Binding(CatalogFiles files)

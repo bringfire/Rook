@@ -475,4 +475,53 @@ else {
   assert.deepEqual(startOpts,['layer_2','layer_3']);
   assert.deepEqual(endOpts,['layer_3']);
  });
+
+ test('configured model forms forward exact multiline prompt and option strings to estimate and start',async()=>{
+  const prompt='Glass pavilion\nGolden hour\n\tTimber soffit';
+  const systemPrompt='Crisp lines\nWarm shadows';
+  const d=descriptor({
+   model_id:'google/nano-banana-3',
+   request_fields:[{key:'prompt',scope:'request',type:'string',required:true,min_length:1,max_length:8000,label:'Prompt'}],
+   options:[{key:'system_prompt',scope:'options',type:'string',max_length:4000,label:'System prompt'}]
+  });
+  const captured=await capturePanelSubmission(d,{'request.prompt':prompt,'options.system_prompt':systemPrompt});
+  assert.ok(captured.estimate,'Expected image_estimate call');
+  assert.ok(captured.submit,'Expected image_generate_start call');
+  assert.equal(captured.estimate.prompt,prompt);
+  assert.equal(captured.estimate.options.system_prompt,systemPrompt);
+  assert.equal(captured.submit.prompt,prompt);
+  assert.equal(captured.submit.options.system_prompt,systemPrompt);
+ });
+
+ test('gallery modal displays multiline prompts for configured images, configured videos, legacy, promptless, and HTML-like text safely',async()=>{
+  const artifacts={
+   'cfg-img':{artifact_id:'cfg-img',kind:'generated_image',files:[{role:'image',mime_type:'image/png'}],metadata:{prompt:'Img line 1\n\nImg line 2',model:'google/nano-banana-3'}},
+   'cfg-vid':{artifact_id:'cfg-vid',kind:'generated_video',files:[{role:'video',mime_type:'video/mp4'}],metadata:{model:'fal-ai/pixverse/v6',configured_fal_execution:{effective_request:{prompt:'Vid line 1\n\nVid line 2'}}}},
+   'legacy':{artifact_id:'legacy',kind:'generated_image',files:[{role:'image',mime_type:'image/png'}],metadata:{prompt:'Legacy 1\nLegacy 2',model:'gemini-2.5-flash'}},
+   'promptless':{artifact_id:'promptless',kind:'generated_image',files:[{role:'image',mime_type:'image/png'}],metadata:{model:'google/nano-banana-3/upsample'}},
+   'xss':{artifact_id:'xss',kind:'generated_video',files:[{role:'video',mime_type:'video/mp4'}],metadata:{configured_fal_execution:{effective_request:{prompt:'<img src=x onerror=alert(1)>\nsecond line'}}}}
+  };
+  const h=harness({get_artifact:async a=>({success:true,data:artifacts[a.artifact_id]})});
+  h.run(`Object.assign(el,{
+   modal:document.getElementById('image-modal'),
+   modalImage:document.getElementById('modal-image'),
+   modalVideo:document.getElementById('modal-video'),
+   modalPrompt:document.getElementById('modal-prompt'),
+   modalMeta:document.getElementById('modal-meta'),
+   modalApproveBtn:document.getElementById('modal-approve-btn'),
+   modalDeleteBtn:document.getElementById('modal-delete-btn'),
+   modalReconstructBtn:document.getElementById('modal-reconstruct-btn'),
+   modalLayerSwitcher:document.getElementById('modal-layer-switcher')
+  });`);
+  for(const [id,expected] of [
+   ['cfg-img','Img line 1\n\nImg line 2'],
+   ['cfg-vid','Vid line 1\n\nVid line 2'],
+   ['legacy','Legacy 1\nLegacy 2'],
+   ['promptless',''],
+   ['xss','<img src=x onerror=alert(1)>\nsecond line']
+  ]){
+   await h.run(`openArtifactModal(${JSON.stringify(id)})`);
+   assert.equal(h.get('modal-prompt').textContent,expected,`Unexpected modal prompt for ${id}`);
+  }
+ });
 }

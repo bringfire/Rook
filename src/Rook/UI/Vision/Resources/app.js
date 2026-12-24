@@ -2556,7 +2556,11 @@ async function openArtifactModal(id) {
         });
     }
 
-    el.modalPrompt.textContent = (modalArtifact.metadata && modalArtifact.metadata.prompt) || "";
+    el.modalPrompt.textContent =
+        (modalArtifact.metadata && (
+            modalArtifact.metadata.prompt
+            || modalArtifact.metadata.configured_fal_execution?.effective_request?.prompt
+        )) || "";
     const model = (modalArtifact.metadata && modalArtifact.metadata.model) || "";
     const when = formatTimestamp(modalArtifact.created_at);
     el.modalMeta.textContent = [modalArtifact.kind, model, when].filter(Boolean).join(" · ");
@@ -5245,6 +5249,13 @@ const Reconstruct = (() => {
                     input.addEventListener("change", applyGenerateTypeGating);
                     wrap.appendChild(input);
                     row.appendChild(wrap);
+                } else if (d.kind === "string") {
+                    input = document.createElement("textarea");
+                    input.id = id;
+                    input.rows = 2;
+                    if (d.default != null) input.value = String(d.default);
+                    input.addEventListener("input", applyGenerateTypeGating);
+                    row.appendChild(input);
                 } else {
                     input = document.createElement("input");
                     input.type = "number";

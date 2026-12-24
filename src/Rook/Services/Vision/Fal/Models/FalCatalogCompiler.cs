@@ -672,11 +672,13 @@ namespace Rook.Services.Vision.Fal.Models
         private static void Closed(JsonObject json, string p, params string[] allowed)
         { foreach (var member in json) if (!allowed.Contains(member.Key, StringComparer.Ordinal)) Fail(At(p, Escape(member.Key)), "Unknown member; vocabulary is closed and case-sensitive."); }
         private static string Text(JsonObject json, string key, string p, bool empty = false) => Text(json[key], At(p, key), empty);
+        internal static bool HasDisallowedControlChar(string text, bool allowMultilineWhitespace)
+            => text.Any(c => char.IsControl(c) && (!allowMultilineWhitespace || (c != '\n' && c != '\r' && c != '\t')));
         private static string Text(JsonNode? node, string p, bool empty = false)
         {
             if (!(node is JsonValue value) || value.GetValueKind() != JsonValueKind.String) { Fail(p, "Expected string."); return null!; }
             string text = value.GetValue<string>();
-            if ((!empty && string.IsNullOrWhiteSpace(text)) || text.Any(char.IsControl)) Fail(p, "Expected plain text without control characters.");
+            if ((!empty && string.IsNullOrWhiteSpace(text)) || HasDisallowedControlChar(text, allowMultilineWhitespace: false)) Fail(p, "Expected plain text without control characters.");
             return text;
         }
         private static bool Boolean(JsonNode? node, string p)
@@ -719,6 +721,8 @@ namespace Rook.Services.Vision.Fal.Models
     /// </summary>
     public static class FalScalarLiteralPolicy
     {
+        private static readonly string[] MultilineSeparators = { "\r\n", "\n", "\r", "\u2028", "\u2029" };
+
         public static bool IsAllowed(JsonNode? value)
         {
             if (!(value is JsonValue scalar)) return false;
@@ -726,16 +730,42 @@ namespace Rook.Services.Vision.Fal.Models
             if (kind == JsonValueKind.Number || kind == JsonValueKind.True || kind == JsonValueKind.False) return true;
             if (kind != JsonValueKind.String) return false;
             string raw = scalar.GetValue<string>();
-            if (raw.Any(char.IsControl)) return false;
-            string text = raw.Trim();
+            if (FalCatalogCompiler.HasDisallowedControlChar(raw, allowMultilineWhitespace: false)) return false;
+            if (raw.IndexOfAny(new[] { '/', '\\' }) >= 0) return false;
+            return IsLocatorFreeLine(raw.Trim());
+        }
+
+        // Expects caller to have already verified string type, length bounds, and disallowed control chars.
+        internal static bool IsLocatorFreeMultilineText(string raw)
+        {
+            if (raw.IndexOfAny(new[] { '/', '\\' }) >= 0) return false;
+            foreach (string line in raw.Split(MultilineSeparators, StringSplitOptions.None))
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0) continue;
+                if (!IsLocatorFreeLine(trimmed)) return false;
+            }
+            return true;
+        }
+
+        internal static bool IsAllowedMultilineText(JsonNode? value)
+        {
+            if (!(value is JsonValue scalar) || scalar.GetValueKind() != JsonValueKind.String) return false;
+            string raw = scalar.GetValue<string>();
+            return !FalCatalogCompiler.HasDisallowedControlChar(raw, allowMultilineWhitespace: true)
+                && IsLocatorFreeMultilineText(raw);
+        }
+
+        private static bool IsLocatorFreeLine(string trimmed)
+        {
             // URI schemes cover HTTP(S), data, file, blob, cloud storage and drive
             // prefixes. Separators reserve absolute/relative paths for media roles.
-            if (Regex.IsMatch(text, "^[A-Za-z][A-Za-z0-9+.-]*:") || text.IndexOfAny(new[] { '/', '\\' }) >= 0
-                || text == "." || text == ".." || text == "~") return false;
+            if (Regex.IsMatch(trimmed, "^[A-Za-z][A-Za-z0-9+.-]*:")
+                || trimmed == "." || trimmed == ".." || trimmed == "~") return false;
             // Bare filenames (including spaces and URL query/fragment suffixes)
             // are locations too. Ordinary enum labels, numeric ratios and prose
             // without locator syntax remain scalar values.
-            return !Regex.IsMatch(text, "^[^<>:\"|?*]+\\.[A-Za-z][A-Za-z0-9]*(?:[?#].*)?$");
+            return !Regex.IsMatch(trimmed, "^[^<>:\"|?*]+\\.[A-Za-z][A-Za-z0-9]*(?:[?#].*)?$");
         }
     }
     public sealed class FalCatalogLoadResult

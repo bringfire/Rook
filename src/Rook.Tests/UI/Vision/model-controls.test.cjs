@@ -50,4 +50,27 @@ if(require.main===module){
  test('choices read as words while submitted values stay raw',async()=>{const d=descriptor();d.options.push({key:'size',scope:'options',type:'enum',values:['landscape_16_9','square_hd'],ui:{order:5}});const {c,root}=make(d);const texts=key=>field(root,key).options.map(o=>[o.value,o.textContent]);assert.deepEqual(texts('options.audio'),[['','Default (On)'],['true','On'],['false','Off']]);assert.deepEqual(texts('options.size'),[['','Not set'],['landscape_16_9','Landscape 16 9'],['square_hd','Square hd']]);assert.deepEqual(texts('options.quality')[0],['','Default (Small)']);await input(root,'options.size','square_hd');assert.equal(c.readOptions().size,'square_hd');});
  test('step buttons move by the declared step exactly and stay within bounds',async()=>{const {c,root}=make(descriptor());const step=(key,dir)=>descendants(root).find(x=>x.dataset.step===key&&x.dataset.direction===dir);assert.equal(step('options.count','up'),undefined);const up=step('options.strength','up'),down=step('options.strength','down'),box=field(root,'options.strength');await up.fire('click');await up.fire('click');assert.equal(box.value,'0.5');assert.equal(c.readOptions().strength,0.5);for(let i=0;i<5;i++)await up.fire('click');assert.equal(box.value,'0.9');for(let i=0;i<9;i++)await down.fire('click');assert.equal(box.value,'0.1');assert.equal(clear(root,'options.strength').hidden,false);});
  test('scoped readers split one control list back into common fields and options',async()=>{const {c,root}=make({options:[...descriptor().request_fields,...descriptor().options]});await input(root,'request.seed','7');await input(root,'options.count','2');assert.deepEqual(plain(c.scope('request').readOptions()),{seed:7});assert.deepEqual(plain(c.scope('options').readOptions()),{count:2});assert.deepEqual(Object.keys(c.scope('request').effectiveValues()),['request.seed']);});
+ test('multiline textarea controls preserve newlines and tabs verbatim and count newlines in length bounds',async()=>{
+  // Note: the plain-object Element test double does not emulate browser CRLF->LF textarea normalization.
+  const d={options:[
+   {key:'prompt',scope:'request',type:'string',required:true,min_length:1,max_length:12,label:'Prompt'},
+   {key:'system_prompt',scope:'options',type:'string',max_length:20,label:'System prompt'},
+   {key:'negative_prompt',scope:'options',type:'string',max_length:20,label:'Negative prompt'}
+  ]};
+  const {c,root}=make(d);
+  for(const key of ['request.prompt','options.system_prompt','options.negative_prompt']){
+   assert.equal(field(root,key).tagName,'TEXTAREA');
+  }
+  await input(root,'request.prompt','a\nb\tc');
+  await input(root,'options.system_prompt','line 1\n\tline 2');
+  await input(root,'options.negative_prompt','no blur\nno text');
+  assert.deepEqual(plain(c.scope('request').readOptions()),{prompt:'a\nb\tc'});
+  assert.deepEqual(plain(c.scope('options').readOptions()),{system_prompt:'line 1\n\tline 2',negative_prompt:'no blur\nno text'});
+  await input(root,'request.prompt','123456\n890123');
+  assert.throws(()=>c.scope('request').readOptions(),/Maximum length is 12/);
+  await input(root,'request.prompt','123456\n89012');
+  assert.equal(c.scope('request').readOptions().prompt,'123456\n89012');
+  await input(root,'request.prompt','');
+  assert.throws(()=>c.scope('request').readOptions(),/Minimum length is 1/);
+ });
 }
