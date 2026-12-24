@@ -84,11 +84,16 @@ namespace Rook.Services.Vision.Fal.Models
             }
         }
 
+        private static bool IsMultilinePromptField(FalFieldDefinition field)
+            => field.Type == "string"
+                && field.QualifiedKey is "request.prompt" or "options.system_prompt" or "options.negative_prompt";
+
         private static string? ValidateValue(FalFieldDefinition field, JsonNode? value, out JsonNode? canonical)
         {
             canonical = null;
             if (!(value is JsonValue scalar)) return "Expected a non-null scalar JSON value.";
-            if (field.QualifiedKey != "request.prompt" && !FalScalarLiteralPolicy.IsAllowed(value))
+            bool isMultiline = IsMultilinePromptField(field);
+            if (!isMultiline && !FalScalarLiteralPolicy.IsAllowed(value))
                 return "Scalar controls cannot contain media source locators. Use artifact media roles.";
             var kind = scalar.GetValueKind();
             switch (field.Type)
@@ -114,10 +119,28 @@ namespace Rook.Services.Vision.Fal.Models
                 case "enum":
                     if (kind != JsonValueKind.String) return "Expected a JSON string.";
                     string text = scalar.GetValue<string>();
-                    if (text.Any(char.IsControl)) return "Expected plain text without control characters.";
-                    if (field.Type == "enum" && !field.Values.Contains(text, StringComparer.Ordinal)) return "Value is not a declared enum choice.";
-                    if (field.Type == "string" && (text.Length < (field.MinLength ?? 0) || text.Length > field.MaxLength)) return "Value violates the declared string length bounds.";
-                    if (field.Type == "string" && field.MinLength >= 1 && string.IsNullOrWhiteSpace(text)) return "Value cannot be whitespace when a non-empty string is required.";
+                    if (isMultiline)
+                    {
+                        if (text.Length < (field.MinLength ?? 0) || text.Length > field.MaxLength)
+                            return "Value violates the declared string length bounds.";
+                        if (FalCatalogCompiler.HasDisallowedControlChar(text, allowMultilineWhitespace: true))
+                            return "Expected plain text without control characters.";
+                        if (field.QualifiedKey != "request.prompt" && !FalScalarLiteralPolicy.IsLocatorFreeMultilineText(text))
+                            return "Scalar controls cannot contain media source locators. Use artifact media roles.";
+                        if (field.MinLength >= 1 && string.IsNullOrWhiteSpace(text))
+                            return "Value cannot be whitespace when a non-empty string is required.";
+                    }
+                    else
+                    {
+                        if (FalCatalogCompiler.HasDisallowedControlChar(text, allowMultilineWhitespace: false))
+                            return "Expected plain text without control characters.";
+                        if (field.Type == "enum" && !field.Values.Contains(text, StringComparer.Ordinal))
+                            return "Value is not a declared enum choice.";
+                        if (field.Type == "string" && (text.Length < (field.MinLength ?? 0) || text.Length > field.MaxLength))
+                            return "Value violates the declared string length bounds.";
+                        if (field.Type == "string" && field.MinLength >= 1 && string.IsNullOrWhiteSpace(text))
+                            return "Value cannot be whitespace when a non-empty string is required.";
+                    }
                     break;
                 default: return "Unsupported compiled scalar type.";
             }

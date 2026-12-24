@@ -1881,3 +1881,88 @@ test("Astra Round 3 regression guards: cancelQueueJob renders cancellation_reque
     await clickCancel();
     assert.match(h.get("reconstruct-status-message").textContent, /Local tracking stopped/i);
 });
+
+test("renderModelOptions renders kind:'string' descriptors (e.g. texture_prompt) as textarea and honors ignored_when", async () => {
+    const h = createReconstructHarness({
+        models: async () => ({
+            success: true,
+            data: {
+                models: [{
+                    model_id: "fal-ai/meshy/v6/image-to-3d",
+                    provider: "fal",
+                    display_name: "Meshy v6",
+                    supports_multi_view: false,
+                    input: { mode: "single_image", text_only: false },
+                    prompt: { supported: true, required: false, kind: "texture" },
+                    options: [
+                        { key: "should_texture", label: "Generate Texture", kind: "boolean", default: true },
+                        {
+                            key: "texture_prompt",
+                            label: "Texture Prompt",
+                            kind: "string",
+                            ignored_when: { key: "should_texture", equals: false }
+                        }
+                    ]
+                }]
+            }
+        }),
+        list_artifacts: async () => ({
+            success: true,
+            data: {
+                artifacts: [{
+                    artifact_id: "art-src-1",
+                    kind: "imported_image",
+                    files: [{ role: "image", mime_type: "image/png" }]
+                }]
+            }
+        }),
+        submit_job: async () => ({
+            success: true,
+            data: { job_id: "job-meshy-1", state: "queued" }
+        })
+    });
+
+    await h.run("Reconstruct.onEnter()");
+    await new Promise(r => setImmediate(r));
+    h.run("Reconstruct.presetSource({ artifact_id: 'art-src-1', kind: 'imported_image', files: [{ role: 'image', mime_type: 'image/png' }] }, 'image')");
+    await new Promise(r => setImmediate(r));
+
+    const dyn = h.get("reconstruct-dynamic-options");
+    const inputs = [];
+    const collect = (node) => {
+        if (node.id && String(node.id).startsWith("reconstruct-opt-")) inputs.push(node);
+        (node.children || []).forEach(collect);
+    };
+    collect(dyn);
+
+    const texToggle = inputs.find(i => i.id === "reconstruct-opt-should_texture");
+    const texPrompt = inputs.find(i => i.id === "reconstruct-opt-texture_prompt");
+    assert.ok(texToggle && texPrompt, "Expected should_texture and texture_prompt controls");
+    assert.equal(texPrompt.tagName, "TEXTAREA");
+    assert.notEqual(texPrompt.type, "number");
+    assert.equal(texPrompt.disabled, false);
+
+    // Verify multiline texture_prompt value survives submit and honors ignored_when
+    texPrompt.value = "brushed bronze\nweathered patina";
+    await texPrompt.fire("input");
+
+    // Verify ignored_when disables & hides textarea and omits texture_prompt on submit when should_texture === false
+    texToggle.checked = false;
+    await texToggle.fire("change");
+    assert.equal(texPrompt.disabled, true);
+    assert.equal(texPrompt.parentNode.classList.contains("hidden"), true);
+    await h.get("reconstruct-submit-btn").fire("click");
+    const disabledSubmit = h.calls.filter(c => c.args.op === "submit_job").at(-1);
+    assert.ok(disabledSubmit, "Expected disabled submit_job call");
+    assert.equal(Object.prototype.hasOwnProperty.call(disabledSubmit.args.options || {}, "texture_prompt"), false);
+
+    // Re-enable and verify submit payload carries multiline texture_prompt
+    texToggle.checked = true;
+    await texToggle.fire("change");
+    assert.equal(texPrompt.disabled, false);
+    assert.equal(texPrompt.parentNode.classList.contains("hidden"), false);
+    await h.get("reconstruct-submit-btn").fire("click");
+    const enabledSubmit = h.calls.filter(c => c.args.op === "submit_job").at(-1);
+    assert.ok(enabledSubmit, "Expected enabled submit_job call");
+    assert.equal(enabledSubmit.args.options.texture_prompt, "brushed bronze\nweathered patina");
+});

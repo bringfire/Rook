@@ -1990,6 +1990,14 @@ body {
     line-height: 1.55;
 }
 
+#image-modal .modal-content {
+    overflow-y: auto;
+}
+
+#image-modal .modal-prompt {
+    overflow-wrap: anywhere;
+}
+
 .modal-meta {
     font-family: var(--type-mono);
     font-size: 11px;

@@ -562,6 +562,74 @@ namespace Rook.Tests.Services.Vision.Fal
         public void Shared_scalar_policy_is_available_for_submitted_option_validation(string json, bool allowed)
             => Assert.Equal(allowed, FalScalarLiteralPolicy.IsAllowed(JsonNode.Parse(json)));
 
+        [Theory]
+        [InlineData("\"line 1\\nline 2\"", true)]
+        [InlineData("\"line 1\\r\\nline 2\"", true)]
+        [InlineData("\"line 1\\rline 2\"", true)]
+        [InlineData("\"line 1\\tindented\\n\\n  trailing  \"", true)]
+        [InlineData("\"Avoid blurry edges.No text.\"", true)]
+        [InlineData("\"e.g.\"", true)]
+        [InlineData("\"avoid frame.png please\"", true)]
+        [InlineData("\"a\\tdata:foo\"", true)]
+        [InlineData("\"a\\\\nb\"", false)]
+        [InlineData("\"line 1\\u0000line 2\"", false)]
+        [InlineData("\"line 1\\u000Bline 2\"", false)]
+        [InlineData("\"line 1\\u000Cline 2\"", false)]
+        [InlineData("\"line 1\\u001Bline 2\"", false)]
+        [InlineData("\"line 1\\u007Fline 2\"", false)]
+        [InlineData("\"line 1\\u0085line 2\"", false)]
+        [InlineData("\"https://example.org/image\"", false)]
+        [InlineData("\"ok\\nhttps://example.org/image\"", false)]
+        [InlineData("\"data:image/png;base64,AAAA\"", false)]
+        [InlineData("\"file:///C:/image\"", false)]
+        [InlineData("\"relative/file.png\"", false)]
+        [InlineData("\"ok\\nframe.png\"", false)]
+        [InlineData("\"frame.png?raw\"", false)]
+        [InlineData("\"  file:foo  \"", false)]
+        [InlineData("\"a\\u2028file:foo\"", false)]
+        [InlineData("\"a\\u2029frame.png\\u2029b\"", false)]
+        [InlineData("\"ok\\n.\"", false)]
+        [InlineData("\"ok\\n..\"", false)]
+        [InlineData("\"ok\\n~\"", false)]
+        [InlineData("\"Style: cinematic\"", false)]
+        [InlineData("\"Lighting: warm\\nMood: calm\"", false)]
+        [InlineData("\"Avoid blurry edges.No\"", false)]
+        [InlineData("\"e.g\"", false)]
+        [InlineData("\"avoid frame.png\"", false)]
+        [InlineData("null", false)]
+        [InlineData("123", false)]
+        [InlineData("false", false)]
+        [InlineData("[]", false)]
+        public void Multiline_scalar_policy_allows_cr_lf_tab_and_enforces_per_line_locators(string json, bool allowed)
+            => Assert.Equal(allowed, FalScalarLiteralPolicy.IsAllowedMultilineText(JsonNode.Parse(json)));
+
+        [Theory]
+        [InlineData("default")]
+        [InlineData("label")]
+        [InlineData("description")]
+        [InlineData("enum")]
+        public void Catalog_definitions_reject_newlines_in_metadata_defaults_and_enums(string target)
+        {
+            using var files = new CatalogFiles();
+            switch (target)
+            {
+                case "default":
+                    files.Operation["fields"]![0]!["default"] = "line1\nline2";
+                    break;
+                case "label":
+                    files.Operation["fields"]![0]!["label"] = "Prompt\nLine";
+                    break;
+                case "description":
+                    files.Operation["fields"]![0]!["description"] = "Line 1\nLine 2";
+                    break;
+                case "enum":
+                    files.Operation["fields"]![5]!["values"]![0] = "small\n";
+                    break;
+            }
+            files.Save();
+            AssertInvalid(files.Compile(), "control characters");
+        }
+
         [Fact]
         public void Nested_collection_and_implicit_item_relative_result_pointers_are_rejected()
         {

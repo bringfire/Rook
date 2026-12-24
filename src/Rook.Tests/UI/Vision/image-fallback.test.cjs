@@ -332,3 +332,19 @@ for (const response of ["incompatible", "materialization_failed"]) {
         });
     }
 }
+
+test("enhancePrompt(): keeps compact JSON in textarea and renders escaped newline across multiple .json-line preview rows", async () => {
+    const compact = '{"subject":"first\\nsecond"}';
+    const h = harness("catalog_fal_only", "fal-ai/nano-banana-2", {
+        enhance_prompt: { success: true, data: { metadata: {
+            enhanced_prompt: compact,
+            provider: "fal", model: "google/gemini-2.5-flash", fallback_used: true
+        } } }
+    });
+    await h.run("enhancePrompt()");
+    assert.equal(h.nodes.prompt.value, compact);
+    const html = h.nodes.promptJsonPreview.innerHTML;
+    assert.equal((html.match(/<div class="json-line\b/g) || []).length, 3);
+    assert.ok(html.includes('class="json-string">"first\\nsecond"</span>'));
+    assert.equal(html.includes("\n"), false);
+});
