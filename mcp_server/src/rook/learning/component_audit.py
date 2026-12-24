@@ -26,10 +26,14 @@ import httpx
 from ..bridge import NATIVE_CLIENT_HEADERS
 
 from ..bridge import get_rhino_host
-from ..runtime_paths import resolve_readable_knowledge_path, resolve_writable_knowledge_path
+from ..runtime_paths import (
+    get_bundled_knowledge_root,
+    resolve_readable_knowledge_path,
+    resolve_writable_knowledge_path,
+)
 
 TIERED_PATH = resolve_readable_knowledge_path("gh", "tiered_knowledge.json")
-NOTES_DIR = resolve_readable_knowledge_path("gh", "notes")
+BUNDLED_NOTES_DIR = get_bundled_knowledge_root() / "gh" / "notes"
 NOTES_WRITE_DIR = resolve_writable_knowledge_path("gh", "notes")
 
 HIDDEN_EXPOSURE = -1  # GH_Exposure.hidden
@@ -63,9 +67,8 @@ def _resolve_base_url(port: int | None = None) -> str:
     return url
 
 
-def fetch_audit(port: int | None = None) -> dict:
+def fetch_audit(base: str) -> dict:
     """Call /gh/library?audit=true and return deprecated components."""
-    base = _resolve_base_url(port)
     resp = httpx.get(
         f"{base}/gh/library",
         params={"audit": "true"},
@@ -78,9 +81,8 @@ def fetch_audit(port: int | None = None) -> dict:
     return result["data"]
 
 
-def fetch_all_components(port: int | None = None) -> list[dict]:
+def fetch_all_components(base: str) -> list[dict]:
     """Fetch all non-deprecated components for replacement matching."""
-    base = _resolve_base_url(port)
     resp = httpx.get(
         f"{base}/gh/library",
         params={"limit": "10000"},
@@ -90,6 +92,8 @@ def fetch_all_components(port: int | None = None) -> list[dict]:
     result = resp.json()
     if not result.get("success"):
         raise RuntimeError(f"Component list call failed: {result.get('data')}")
+    if result["data"].get("truncated"):
+        raise RuntimeError("Component list is incomplete; replacements cannot be judged from it.")
     return result["data"]["components"]
 
 
@@ -103,20 +107,37 @@ def _is_unusable(comp: dict) -> bool:
     Checked here as well as in the plug-in: versions up to 1.9.2 also list
     visible third- and fourth-row components as deprecated.
     """
-    return bool(comp.get("obsolete")) or comp.get("exposure") == HIDDEN_EXPOSURE
+    return comp["obsolete"] or comp["exposure"] == HIDDEN_EXPOSURE
 
 
-def _find_replacement(comp: dict, same_name: list[dict]) -> dict | None:
+def _check_audit_records(components: list[dict]) -> None:
+    """Refuse an audit answer that cannot tell usable from unusable components."""
+    for comp in components:
+        for field, kind in (("obsolete", bool), ("exposure", int)):
+            if not isinstance(comp.get(field), kind):
+                raise RuntimeError(f"Audit record without a valid '{field}': {comp}")
+    if not any(comp["exposure"] == HIDDEN_EXPOSURE for comp in components):
+        raise RuntimeError(
+            "The audit lists no hidden components, but every Grasshopper has some. "
+            "This Rook plug-in cannot recognise them; update it and run the audit again."
+        )
+
+
+def _find_replacement(comp: dict, candidates: list[dict]) -> dict | None:
     """Pick the usable successor of an unusable component, or None if unclear.
 
     A shared name is not enough: "Volume" is a measurement in Surface and a
-    goal in Kangaroo2. The successor must be on the same tab, and the only
-    candidate there or the only one on the same panel.
+    goal in Kangaroo2, and "Object Linetype" is a parameter in one Rhino panel
+    and a component in another. The successor must be the only candidate on
+    the same panel.
     """
-    same_tab = [c for c in same_name if c.get("category") == comp.get("category")]
-    if len(same_tab) > 1:
-        same_tab = [c for c in same_tab if c.get("subCategory") == comp.get("subCategory")]
-    return same_tab[0] if len(same_tab) == 1 else None
+    def panel(c: dict) -> tuple:
+        return c.get("category"), c.get("subCategory")
+
+    if not all(panel(comp)):
+        return None
+    same_panel = [c for c in candidates if panel(c) == panel(comp)]
+    return same_panel[0] if len(same_panel) == 1 else None
 
 
 def load_catalog_guids() -> dict[str, dict]:
@@ -140,15 +161,19 @@ def load_catalog_guids() -> dict[str, dict]:
 def build_note_guid_index() -> dict[str, Path]:
     """Build GUID -> note file path index by scanning all comp_ note files.
 
-    Note file names (e.g. comp_00671de7.json) are NOT derived from component
-    GUIDs — the GUID is stored inside the file at type_data.guid.
+    Reads the bundled notes with the writable ones laid over them, as
+    UnifiedStore does. Note file names (e.g. comp_00671de7.json) are NOT
+    derived from component GUIDs — the GUID is stored at type_data.guid.
     """
+    by_file_name = {
+        path.name: path
+        for folder in (BUNDLED_NOTES_DIR, NOTES_WRITE_DIR)
+        for path in folder.glob("comp_*.json")
+    }
     guid_to_path: dict[str, Path] = {}
-    for note_path in NOTES_DIR.glob("comp_*.json"):
+    for note_path in by_file_name.values():
         try:
-            with open(note_path, "r", encoding="utf-8") as f:
-                note = json.load(f)
-            td_guid = note.get("type_data", {}).get("guid", "").lower()
+            td_guid = _load_note(note_path).get("type_data", {}).get("guid", "").lower()
             if td_guid:
                 guid_to_path[td_guid] = note_path
         except Exception:
@@ -164,41 +189,61 @@ def _load_note(path: Path) -> dict:
 def _is_audit_deprecation(note: dict) -> bool:
     """True if this audit may change the note's deprecation."""
     reason = note.get("deprecated_reason")
-    return not reason or set(reason.split("|")) <= AUDIT_REASON_WORDS
+    if not reason:
+        return True
+    return isinstance(reason, str) and set(reason.split("|")) <= AUDIT_REASON_WORDS
+
+
+def _linked_guid(note: dict) -> str | None:
+    """GUID of the replacement a deprecated note names, if any."""
+    link = note.get("deprecated_by")
+    return link.lower() if note.get("deprecated") and isinstance(link, str) else None
 
 
 def run_audit(port: int | None = None) -> dict:
     """Run the full audit and return a structured report."""
     base = _resolve_base_url(port)
     print(f"Fetching component audit from {base}...")
-    audit_data = fetch_audit(port)
+    audit_data = fetch_audit(base)
+    _check_audit_records(audit_data["components"])
 
     gh_deprecated_by_guid = {
         _guid(c): c for c in audit_data["components"] if _guid(c) and _is_unusable(c)
     }
     total = audit_data.get("totalScanned", 0)
-    obsolete_count = sum(bool(c.get("obsolete")) for c in gh_deprecated_by_guid.values())
-    hidden_count = sum(c.get("exposure") == HIDDEN_EXPOSURE for c in gh_deprecated_by_guid.values())
+    obsolete_count = sum(c["obsolete"] for c in gh_deprecated_by_guid.values())
+    hidden_count = sum(c["exposure"] == HIDDEN_EXPOSURE for c in gh_deprecated_by_guid.values())
 
     print(f"GH ComponentServer: {total} total, {len(gh_deprecated_by_guid)} deprecated "
           f"({obsolete_count} obsolete, {hidden_count} hidden)")
 
-    # Every usable component, for replacement matching
+    # Every usable component, for replacement matching. The audit answer wins
+    # if the two disagree about a component.
     print("Fetching healthy components for replacement matching...")
-    usable_by_guid = {_guid(c): c for c in fetch_all_components(port) if _guid(c)}
-    for comp in audit_data["components"]:
-        if _guid(comp) and not _is_unusable(comp):
-            usable_by_guid.setdefault(_guid(comp), comp)
-    usable_by_name: dict[str, list[dict]] = {}
-    for comp in usable_by_guid.values():
-        if comp.get("name"):
-            usable_by_name.setdefault(comp["name"].lower(), []).append(comp)
+    usable_by_guid = {
+        _guid(c): c
+        for c in [*fetch_all_components(base), *audit_data["components"]]
+        if _guid(c) and _guid(c) not in gh_deprecated_by_guid
+    }
     print(f"Healthy components: {len(usable_by_guid)}")
 
     # Load our catalog
     print("Loading catalog...")
     catalog_guids = load_catalog_guids()
     print(f"Catalog: {len(catalog_guids)} components with GUIDs")
+
+    print("Loading notes...")
+    notes = {guid: _load_note(path) for guid, path in build_note_guid_index().items()}
+    # Notes this audit will not restore are no use as a replacement
+    stays_deprecated = {
+        guid for guid, note in notes.items()
+        if note.get("deprecated")
+        and not (guid in usable_by_guid and _is_audit_deprecation(note))
+    }
+    candidates_by_name: dict[str, list[dict]] = {}
+    for guid, comp in usable_by_guid.items():
+        if comp.get("name") and guid not in stays_deprecated:
+            candidates_by_name.setdefault(comp["name"].lower(), []).append(comp)
 
     # Cross-reference
     deprecated_in_catalog: list[dict] = []
@@ -209,7 +254,21 @@ def run_audit(port: int | None = None) -> dict:
         name = entry.get("name", "")
         if guid in gh_deprecated_by_guid:
             gh_comp = gh_deprecated_by_guid[guid]
-            replacement = _find_replacement(gh_comp, usable_by_name.get(name.lower(), []))
+            replacement = _find_replacement(gh_comp, candidates_by_name.get(name.lower(), []))
+            replacement_guid = _guid(replacement) if replacement else None
+            replacement_name = replacement.get("name") if replacement else None
+            if replacement is None:
+                # Keep a link only if Grasshopper cannot say anything about its
+                # target, i.e. the target's plugin is not loaded.
+                note = notes.get(guid, {})
+                linked = _linked_guid(note)
+                if linked and not (
+                    linked in usable_by_guid
+                    or linked in gh_deprecated_by_guid
+                    or linked in stays_deprecated
+                ):
+                    replacement_guid = linked
+                    replacement_name = note.get("deprecated_replacement_name")
             deprecated_in_catalog.append({
                 "name": name,
                 "guid": guid,
@@ -217,8 +276,8 @@ def run_audit(port: int | None = None) -> dict:
                 "exposure": gh_comp.get("exposure", 0),
                 "exposure_label": gh_comp.get("exposureLabel", ""),
                 "category": gh_comp.get("category", ""),
-                "replacement_guid": _guid(replacement) if replacement else None,
-                "replacement_name": replacement.get("name") if replacement else None,
+                "replacement_guid": replacement_guid,
+                "replacement_name": replacement_name,
             })
         elif guid in usable_by_guid:
             healthy.append({"name": name, "guid": guid})
@@ -230,17 +289,11 @@ def run_audit(port: int | None = None) -> dict:
             })
 
     # Find notes that call a usable component deprecated
-    wrongly_deprecated: list[dict] = []
-    for guid, note_path in build_note_guid_index().items():
-        if guid not in usable_by_guid:
-            continue
-        note = _load_note(note_path)
-        if note.get("deprecated") and _is_audit_deprecation(note):
-            wrongly_deprecated.append({
-                "name": note.get("name", ""),
-                "guid": guid,
-                "deprecated_by": note.get("deprecated_by"),
-            })
+    wrongly_deprecated = [
+        {"name": note.get("name", ""), "guid": guid, "deprecated_by": note.get("deprecated_by")}
+        for guid, note in notes.items()
+        if note.get("deprecated") and guid in usable_by_guid and guid not in stays_deprecated
+    ]
 
     # Find deprecated GH components NOT in our catalog
     deprecated_not_cataloged = []
@@ -327,19 +380,21 @@ def print_report(report: dict) -> None:
     print()
 
 
-def _deprecate(note: dict, entry: dict, unusable_guids: set[str]) -> dict:
-    """Return the note marked deprecated, pointing at a usable replacement if known."""
+def _deprecate(note: dict, entry: dict) -> dict:
+    """Return the note marked deprecated, with the entry's reason and replacement."""
     result = {
         **note,
         "deprecated": True,
         "deprecated_reason": "obsolete" if entry["obsolete"] else "hidden",
     }
-    if entry.get("replacement_guid"):
-        result["deprecated_by"] = entry["replacement_guid"]
-        result["deprecated_replacement_name"] = entry["replacement_name"]
-    elif (note.get("deprecated_by") or "").lower() in unusable_guids:
-        result.pop("deprecated_by")
-        result.pop("deprecated_replacement_name", None)
+    for field, value in (
+        ("deprecated_by", entry["replacement_guid"]),
+        ("deprecated_replacement_name", entry["replacement_name"]),
+    ):
+        if value:
+            result[field] = value
+        else:
+            result.pop(field, None)
     return result
 
 
@@ -350,12 +405,6 @@ def _restore(note: dict) -> dict:
 
 def update_catalog(report: dict, dry_run: bool = False) -> int:
     """Bring note deprecations in line with the report. Returns count of changed notes."""
-    unusable_guids = {
-        d["guid"]
-        for section in ("deprecated_in_catalog", "deprecated_not_in_catalog")
-        for d in report[section]
-    }
-
     # Build GUID -> note file path index (note filenames are NOT GUIDs)
     print("Building note file index...")
     guid_to_path = build_note_guid_index()
@@ -371,16 +420,18 @@ def update_catalog(report: dict, dry_run: bool = False) -> int:
             print(f"  Left alone: {note_path.name} ({entry['name']}), "
                   f"deprecated for another reason: {note['deprecated_reason']}")
             continue
-        updated = _deprecate(note, entry, unusable_guids)
+        updated = _deprecate(note, entry)
         if updated != note:
             repl = f" -> {updated['deprecated_by']}" if updated.get("deprecated_by") else ""
             changes.append((note_path, updated, f"deprecate {entry['name']}{repl}"))
 
     for entry in report["wrongly_deprecated"]:
-        note_path = guid_to_path[entry["guid"]]
+        note_path = guid_to_path.get(entry["guid"])
+        if not note_path:
+            continue
         note = _load_note(note_path)
         updated = _restore(note)
-        if updated != note:
+        if updated != note and _is_audit_deprecation(note):
             changes.append((note_path, updated, f"restore {entry['name']}"))
 
     for note_path, updated, action in changes:

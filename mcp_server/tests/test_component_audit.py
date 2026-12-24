@@ -60,6 +60,7 @@ def test_report_flags_only_real_hidden_exposure(capsys):
 VISIBLE_VOLUME = "7c0523e8-79c9-45a2-8777-cf0d46bc5432"
 HIDDEN_VOLUME = "224f7648-5956-4b26-80d9-8d771f3dfd5d"
 KANGAROO_VOLUME = "26efde70-0000-0000-0000-000000000000"
+OTHER_HIDDEN = "00000000-0000-0000-0000-00000000000f"
 
 
 def _gh(guid, name="Volume", category="Surface", sub="Analysis", exposure=8, obsolete=False):
@@ -80,16 +81,19 @@ class _Store:
         self.root = root
         self.notes = root / "notes"
         self.notes.mkdir()
+        self.bundled = root / "bundled"
+        self.bundled.mkdir()
         self.tiered = {}
-        monkeypatch.setattr(component_audit, "NOTES_DIR", self.notes)
+        monkeypatch.setattr(component_audit, "BUNDLED_NOTES_DIR", self.bundled)
         monkeypatch.setattr(component_audit, "NOTES_WRITE_DIR", self.notes)
         monkeypatch.setattr(component_audit, "TIERED_PATH", root / "tiered.json")
         monkeypatch.setattr(component_audit, "_resolve_base_url", lambda port=None: "http://test")
 
-    def add(self, note_id, guid, name="Volume", **fields):
+    def add(self, note_id, guid, name="Volume", bundled=False, **fields):
         self.tiered[guid] = {"name": name}
         note = {"note_id": note_id, "name": name, "type_data": {"guid": guid}, **fields}
-        (self.notes / f"{note_id}.json").write_text(json.dumps(note), encoding="utf-8")
+        folder = self.bundled if bundled else self.notes
+        (folder / f"{note_id}.json").write_text(json.dumps(note), encoding="utf-8")
 
     def read(self, note_id):
         return json.loads((self.notes / f"{note_id}.json").read_text(encoding="utf-8"))
@@ -100,9 +104,10 @@ class _Store:
     def audit(self, *, healthy=(), listed=()):
         (self.root / "tiered.json").write_text(
             json.dumps({"components": self.tiered}), encoding="utf-8")
-        self.monkeypatch.setattr(component_audit, "fetch_all_components", lambda port=None: list(healthy))
-        self.monkeypatch.setattr(
-            component_audit, "fetch_audit", lambda port=None: {"components": list(listed)})
+        # Every Grasshopper has hidden components; without one the audit refuses.
+        listed = [*listed, _gh(OTHER_HIDDEN, "Other", exposure=-1)]
+        self.monkeypatch.setattr(component_audit, "fetch_all_components", lambda base: list(healthy))
+        self.monkeypatch.setattr(component_audit, "fetch_audit", lambda base: {"components": listed})
         return component_audit.run_audit()
 
 
@@ -180,13 +185,24 @@ def test_replacement_is_not_an_unrelated_component_with_the_same_name(store):
     assert both["deprecated_in_catalog"][0]["replacement_guid"] == VISIBLE_VOLUME
 
 
-def test_replacement_may_have_moved_to_another_panel_of_the_same_tab(store):
-    store.add("comp_old", HIDDEN_VOLUME, name="RigidBody")
+def test_replacement_is_not_a_same_name_component_on_another_panel(store):
+    """Rhino > Params "Object Linetype" is a parameter; Rhino > Objects has a component."""
+    store.add("comp_param", HIDDEN_VOLUME, name="Object Linetype")
     report = store.audit(
-        healthy=[_gh(VISIBLE_VOLUME, "RigidBody", "Kangaroo2", "Goals-6dof")],
-        listed=[_gh(HIDDEN_VOLUME, "RigidBody", "Kangaroo2", "Goals", exposure=-1)],
+        healthy=[_gh(VISIBLE_VOLUME, "Object Linetype", "Rhino", "Objects")],
+        listed=[_gh(HIDDEN_VOLUME, "Object Linetype", "Rhino", "Params", exposure=-1)],
     )
-    assert report["deprecated_in_catalog"][0]["replacement_guid"] == VISIBLE_VOLUME
+    assert report["deprecated_in_catalog"][0]["replacement_guid"] is None
+
+
+@pytest.mark.parametrize("missing", [None, ""])
+def test_unknown_panels_do_not_count_as_the_same_panel(store, missing):
+    store.add("comp_hidden", HIDDEN_VOLUME)
+    report = store.audit(
+        healthy=[_gh(VISIBLE_VOLUME, category=missing, sub=missing)],
+        listed=[_gh(HIDDEN_VOLUME, category=missing, sub=missing, exposure=-1)],
+    )
+    assert report["deprecated_in_catalog"][0]["replacement_guid"] is None
 
 
 def test_no_replacement_is_guessed_between_two_equal_candidates(store):
@@ -244,27 +260,141 @@ def test_older_plugin_listing_a_visible_component_does_not_deprecate_it(store):
 
     assert [d["guid"] for d in report["deprecated_in_catalog"]] == [HIDDEN_VOLUME]
     assert report["deprecated_in_catalog"][0]["replacement_guid"] == VISIBLE_VOLUME
-    assert report["summary"]["gh_hidden"] == 1
+    assert report["summary"]["gh_hidden"] == 2
 
 
-def test_failed_component_fetch_stops_the_audit(monkeypatch):
+@pytest.mark.parametrize("answer, message", [
+    ({"success": False, "data": "SearchLibrary failed: boom"}, "boom"),
+    ({"success": True, "data": {"components": [], "truncated": True}}, "incomplete"),
+])
+def test_failed_or_cut_off_component_list_stops_the_audit(monkeypatch, answer, message):
     class Response:
         def raise_for_status(self):
             pass
 
         def json(self):
-            return {"success": False, "data": "SearchLibrary failed: boom"}
+            return answer
 
-    monkeypatch.setattr(component_audit, "_resolve_base_url", lambda port=None: "http://test")
     monkeypatch.setattr(component_audit.httpx, "get", lambda *a, **k: Response())
-    with pytest.raises(RuntimeError, match="boom"):
-        component_audit.fetch_all_components()
+    with pytest.raises(RuntimeError, match=message):
+        component_audit.fetch_all_components("http://test")
+
+
+def _audit_raw(store, *, healthy=(), listed=()):
+    """Run the audit on exactly these answers."""
+    store.audit()
+    store.monkeypatch.setattr(component_audit, "fetch_all_components", lambda base: list(healthy))
+    store.monkeypatch.setattr(component_audit, "fetch_audit", lambda base: {"components": list(listed)})
+    return component_audit.run_audit()
+
+
+def test_plugin_that_cannot_see_hidden_components_is_refused(store):
+    """The first plug-ins report exposure 0 throughout and list hidden components as usable."""
+    store.add("comp_hidden", HIDDEN_VOLUME, deprecated=True, deprecated_reason="hidden")
+    with pytest.raises(RuntimeError, match="hidden"):
+        _audit_raw(store, healthy=[_gh(HIDDEN_VOLUME)],
+                   listed=[_gh(KANGAROO_VOLUME, exposure=0, obsolete=True)])
+
+
+@pytest.mark.parametrize("field", ["obsolete", "exposure"])
+def test_incomplete_audit_record_is_refused(store, field):
+    record = _gh(VISIBLE_VOLUME)
+    del record[field]
+    with pytest.raises(RuntimeError, match=field):
+        _audit_raw(store, listed=[record, _gh(OTHER_HIDDEN, exposure=-1)])
+
+
+def test_component_in_both_answers_counts_as_unusable(store):
+    store.add("comp_hidden", HIDDEN_VOLUME, deprecated=True, deprecated_reason="hidden")
+    report = store.audit(healthy=[_gh(HIDDEN_VOLUME)], listed=[_gh(HIDDEN_VOLUME, exposure=-1)])
+    assert report["wrongly_deprecated"] == []
+    assert report["deprecated_in_catalog"][0]["replacement_guid"] is None
+
+
+def test_both_answers_come_from_the_same_rhino(store):
+    store.audit()
+    asked = []
+    store.monkeypatch.setattr(component_audit, "_resolve_base_url",
+                              lambda port=None: f"http://rhino-{len(asked)}")
+    store.monkeypatch.setattr(component_audit, "fetch_all_components",
+                              lambda base: asked.append(base) or [])
+    store.monkeypatch.setattr(
+        component_audit, "fetch_audit",
+        lambda base: asked.append(base) or {"components": [_gh(OTHER_HIDDEN, exposure=-1)]})
+    component_audit.run_audit()
+    assert asked == ["http://rhino-0", "http://rhino-0"]
+
+
+def test_bundled_notes_are_audited_and_changes_go_to_the_writable_copy(store):
+    store.add("comp_visible", VISIBLE_VOLUME, bundled=True, deprecated=True)
+    component_audit.update_catalog(store.audit(healthy=[_gh(VISIBLE_VOLUME)]))
+
+    assert store.deprecation("comp_visible") == {}
+    assert json.loads((store.bundled / "comp_visible.json").read_text())["deprecated"] is True
+    assert store.audit(healthy=[_gh(VISIBLE_VOLUME)])["wrongly_deprecated"] == []
+
+
+def test_link_to_a_usable_but_unrelated_component_is_dropped(store):
+    store.add("comp_hidden", HIDDEN_VOLUME, deprecated=True, deprecated_by=KANGAROO_VOLUME)
+    component_audit.update_catalog(store.audit(
+        healthy=[_gh(KANGAROO_VOLUME, category="Kangaroo2", sub="Goals-Mesh")],
+        listed=[_gh(HIDDEN_VOLUME, exposure=-1)]))
+    assert store.deprecation("comp_hidden") == {"deprecated": True, "deprecated_reason": "hidden"}
+
+
+@pytest.mark.parametrize("target_is_loaded", [True, False])
+def test_replacement_is_never_a_note_that_stays_deprecated(store, target_is_loaded):
+    store.add("comp_a", HIDDEN_VOLUME, deprecated=True, deprecated_by=VISIBLE_VOLUME)
+    store.add("comp_b", VISIBLE_VOLUME, deprecated=True, deprecated_by=HIDDEN_VOLUME,
+              deprecated_reason="shared_runtime_guid_collision")
+    component_audit.update_catalog(store.audit(
+        healthy=[_gh(VISIBLE_VOLUME)] if target_is_loaded else [],
+        listed=[_gh(HIDDEN_VOLUME, exposure=-1)]))
+    assert "deprecated_by" not in store.read("comp_a")
+
+
+@pytest.mark.parametrize("fields", [{"deprecated_reason": ["hidden"]}, {"deprecated_by": 42}])
+@pytest.mark.parametrize("exposure", [-1, 8])
+def test_malformed_deprecation_fields_do_not_stop_the_audit(store, fields, exposure):
+    store.add("comp_a", HIDDEN_VOLUME, deprecated=True, **fields)
+    component_audit.update_catalog(store.audit(listed=[_gh(HIDDEN_VOLUME, exposure=exposure)]))
+
+
+def test_manual_deprecation_made_after_the_report_is_kept(store):
+    store.add("comp_a", VISIBLE_VOLUME, deprecated=True)
+    report = store.audit(healthy=[_gh(VISIBLE_VOLUME)])
+    store.add("comp_a", VISIBLE_VOLUME, deprecated=True, deprecated_reason="by hand")
+    assert component_audit.update_catalog(report) == 0
+
+
+SHIPPED_NOTES = Path(__file__).resolve().parents[2] / "knowledge" / "gh" / "notes"
+
+
+def _shipped(note_id):
+    return json.loads((SHIPPED_NOTES / f"{note_id}.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("usable, hidden", [
+    ("comp_84222c76", ["comp_fb5339bc"]),                   # Volume
+    ("comp_9cc0adac", ["comp_d2a1e0b8"]),                   # Clean Tree
+    ("comp_721292da", ["comp_07a34b21"]),                   # CyclicQuad
+    ("comp_bb62e1bd", ["comp_ec557765"]),                   # SoapFilm
+    ("comp_ab89f681", ["comp_a575c692", "comp_fc845a73"]),  # Grab
+    ("comp_6059f3dc", []),                                  # Construct Domain², four numbers
+    ("comp_c3eb8fee", []),                                  # Integer
+])
+def test_shipped_notes_prefer_the_usable_component(usable, hidden):
+    note = _shipped(usable)
+    assert not note.get("deprecated")
+    for note_id in hidden:
+        old = _shipped(note_id)
+        assert old["deprecated"] is True
+        assert old["deprecated_by"] == note["type_data"]["guid"]
 
 
 def test_shipped_deprecated_notes_never_point_at_a_deprecated_note():
-    notes_dir = Path(__file__).resolve().parents[2] / "knowledge" / "gh" / "notes"
     by_guid = {}
-    for path in notes_dir.glob("comp_*.json"):
+    for path in SHIPPED_NOTES.glob("comp_*.json"):
         note = json.loads(path.read_text(encoding="utf-8"))
         by_guid[note["type_data"].get("guid", "").lower()] = note
 
