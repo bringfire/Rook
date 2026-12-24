@@ -97,7 +97,7 @@ namespace Rook.Handlers
                 }
 
                 var filtered = candidates
-                    .Where(candidate => !candidate.Obsolete && (candidate.Exposure & 16) == 0)
+                    .Where(candidate => !candidate.Obsolete && !IsHiddenExposure(candidate.Exposure))
                     .Where(candidate => !hasCategory ||
                         ContainsOrdinalIgnoreCase(candidate.Category, category!) ||
                         ContainsOrdinalIgnoreCase(candidate.SubCategory, category!))
@@ -186,18 +186,12 @@ namespace Rook.Handlers
                 var obsolete = proxy.GetType().GetProperty("Obsolete")?.GetValue(proxy) as bool? ?? false;
 
                 var exposure = ReadExposure(proxy);
-                var flags = new List<string>();
-                if ((exposure & 1) != 0) flags.Add("primary");
-                if ((exposure & 2) != 0) flags.Add("secondary");
-                if ((exposure & 4) != 0) flags.Add("tertiary");
-                if ((exposure & 8) != 0) flags.Add("quarantine");
-                if ((exposure & 16) != 0) flags.Add("hidden");
-                if ((exposure & 32) != 0) flags.Add("obscure");
-                var exposureLabel = flags.Count > 0 ? string.Join("|", flags) : "none";
+                var hidden = IsHiddenExposure(exposure);
+                var exposureLabel = DescribeExposure(exposure);
 
                 totalScanned++;
                 if (obsolete) obsoleteCount++;
-                if ((exposure & 16) != 0) hiddenCount++;
+                if (hidden) hiddenCount++;
 
                 if (category is { Length: > 0 })
                 {
@@ -217,7 +211,7 @@ namespace Rook.Handlers
                     if (!matches) continue;
                 }
 
-                if (obsolete || (exposure & 16) != 0 || (exposure & 8) != 0)
+                if (obsolete || hidden)
                 {
                     results.Add(new
                     {
@@ -395,6 +389,28 @@ namespace Rook.Handlers
             if (!type.IsEnum)
                 throw new InvalidOperationException("Proxy Exposure was not an enum.");
             return Convert.ToInt32(value);
+        }
+
+        // GH_Exposure.hidden is -1, so compare the whole value instead of testing a bit:
+        // 16 is quarternary, the fourth toolbar row, which holds ordinary components.
+        private static bool IsHiddenExposure(int exposure) => exposure == -1;
+
+        private static string DescribeExposure(int exposure)
+        {
+            if (IsHiddenExposure(exposure))
+                return "hidden";
+
+            var flags = new List<string>();
+            if ((exposure & 2) != 0) flags.Add("primary");
+            if ((exposure & 4) != 0) flags.Add("secondary");
+            if ((exposure & 8) != 0) flags.Add("tertiary");
+            if ((exposure & 16) != 0) flags.Add("quarternary");
+            if ((exposure & 32) != 0) flags.Add("quinary");
+            if ((exposure & 64) != 0) flags.Add("senary");
+            if ((exposure & 128) != 0) flags.Add("septenary");
+            if ((exposure & 256) != 0) flags.Add("octonary");
+            if ((exposure & 65536) != 0) flags.Add("obscure");
+            return flags.Count > 0 ? string.Join("|", flags) : "none";
         }
 
         private static MethodInfo RequireHostMethod(Type ownerType, string methodName, int parameterCount)
@@ -1102,8 +1118,7 @@ namespace Rook.Handlers
                                 throw new InvalidOperationException("Proxy Obsolete was not boolean.");
                             if (obsoleteValue)
                                 continue;
-                            var exposure = ReadExposure(proxy);
-                            if ((exposure & 16) == 0)
+                            if (!IsHiddenExposure(ReadExposure(proxy)))
                                 matches.Add(proxy);
                         }
                         catch
