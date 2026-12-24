@@ -62,7 +62,5 @@
     ],
     "usage_count": 0,
     "stable_key": "kangaroo2|main|grab"
-  },
-  "deprecated": true,
-  "deprecated_by": "4c90aad1-0748-4800-99db-a27d690bb1e1"
+  }
 }

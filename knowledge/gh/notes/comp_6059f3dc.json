@@ -64,7 +64,5 @@
     ],
     "usage_count": 0,
     "stable_key": "maths|domain|construct domain²"
-  },
-  "deprecated": true,
-  "deprecated_by": "8555a743-36c1-42b8-abcc-06d9cb94519f"
+  }
 }

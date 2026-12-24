@@ -2,7 +2,7 @@
   "note_id": "comp_07a34b21",
   "note_type": "component",
   "name": "CyclicQuad",
-  "brief": "CyclicQuad | Inputs: P0, P1, P2, P3 \u2192 C",
+  "brief": "CyclicQuad | Inputs: P0, P1, P2, P3 → C",
   "version": "1.0",
   "created": "2026-02-23T00:43:37.563383Z",
   "context": "Grasshopper component: CyclicQuad. Inputs: P0 (Point), P1 (Point), P2 (Point), P3 (Point), Strength (Number). Outputs: C (Generic Data).",
@@ -75,8 +75,8 @@
     "stable_key": "kangaroo2|goals-mesh|cyclicquad",
     "family": "kangaroo2_goals-mesh"
   },
-  "deprecated": false,
-  "deprecated_reason": null,
-  "deprecated_by": null,
-  "deprecated_replacement_name": null
+  "deprecated": true,
+  "deprecated_reason": "hidden",
+  "deprecated_by": "5d81faae-befc-4c12-b558-beaf2ebee8f1",
+  "deprecated_replacement_name": "CyclicQuad"
 }

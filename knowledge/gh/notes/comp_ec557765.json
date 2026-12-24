@@ -72,5 +72,9 @@
     ],
     "usage_count": 0,
     "stable_key": "kangaroo2|goals-mesh|soapfilm"
-  }
+  },
+  "deprecated": true,
+  "deprecated_reason": "hidden",
+  "deprecated_by": "76ab889c-8593-4892-861d-a80b5311a981",
+  "deprecated_replacement_name": "SoapFilm"
 }

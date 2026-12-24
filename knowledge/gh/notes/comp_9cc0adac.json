@@ -66,7 +66,5 @@
     ],
     "usage_count": 0,
     "stable_key": "sets|tree|clean tree"
-  },
-  "deprecated": true,
-  "deprecated_by": "7991bc5f-8a01-4768-bfb0-a39357ac6b84"
+  }
 }

@@ -54,7 +54,5 @@
     ],
     "usage_count": 0,
     "stable_key": "kangaroo2|goals-mesh|cyclicquad"
-  },
-  "deprecated": true,
-  "deprecated_by": "15ab0db0-5093-4a37-854a-cee70457a847"
+  }
 }
