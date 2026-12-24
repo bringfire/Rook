@@ -281,6 +281,35 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public void Same_name_on_second_and_fourth_toolbar_rows_stays_ambiguous()
+        {
+            const string paramsGuid = "f3000000-0000-0000-0000-000000000001";
+            const string curveGuid = "f3000000-0000-0000-0000-000000000002";
+            var paramsRectangle = Proxy("Rectangle", guid: paramsGuid, exposure: 4, compareRank: 1);
+            var curveRectangle = Proxy("Rectangle", guid: curveGuid, exposure: 16 | 65536, compareRank: 2);
+            var hiddenRectangle = Proxy(
+                "Rectangle",
+                guid: "f3000000-0000-0000-0000-000000000003",
+                obsolete: true,
+                exposure: -1,
+                compareRank: 3);
+            var server = new FakeServer(paramsRectangle, curveRectangle, hiddenRectangle)
+            {
+                SearchResults = new object[] { hiddenRectangle, curveRectangle, paramsRectangle },
+                SearchScores = new[] { 3.0, 2.0, 1.0 }
+            };
+
+            var searched = Components(Search(server, "Rectangle", null, 50, exact: true));
+            var lookup = Assert.Single(Results(Batch(server, "{\"names\":[\"Rectangle\"]}")));
+
+            Assert.Equal(new[] { curveGuid, paramsGuid }, searched
+                .Select(item => item.GetProperty("guid").GetString()).ToArray());
+            Assert.Equal("ambiguous_name", lookup.GetProperty("status").GetString());
+            Assert.Equal(new[] { paramsGuid, curveGuid }, lookup.GetProperty("candidates").EnumerateArray()
+                .Select(item => item.GetProperty("guid").GetString()).ToArray());
+        }
+
+        [Fact]
         public void Exact_name_preserves_native_and_third_party_duplicates()
         {
             var compiled = Proxy("Addition", kind: FakeProxyKind.CompiledObject, compareRank: 1);
