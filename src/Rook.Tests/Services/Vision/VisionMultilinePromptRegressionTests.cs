@@ -317,7 +317,14 @@ namespace Rook.Tests.Services.Vision
             Assert.True(res.Success);
             Assert.Equal("rough stone\nwarm patina", res.Options["texture_prompt"]!.GetValue<string>());
 
-            // Over-2000 trimmed prompt fails in ReconstructionJobManager
+            // ReconstructionOptionsValidator drops explicit texture_prompt when should_texture is false
+            var dropped = ReconstructionOptionsValidator.Validate(
+                new JsonObject { ["should_texture"] = false, ["texture_prompt"] = "rough stone\nwarm patina" },
+                meshy!);
+            Assert.True(dropped.Success);
+            Assert.False(dropped.Options.ContainsKey("texture_prompt"));
+
+            // ReconstructionJobManager accepts valid trimmed 2000-unit multiline prompt and rejects 2001-unit prompt
             var dir = Path.Combine(Path.GetTempPath(), "rook-recon-mgr-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
@@ -333,6 +340,21 @@ namespace Rook.Tests.Services.Vision
                     registry,
                     new ReconstructionPackageMaterializer(store, downloader),
                     new ReconstructionPreprocessMaterializer(store, downloader));
+                var valid2000 = "  " + new string('a', 1998) + "\n" + "b" + "  ";
+                Assert.Equal(2000, valid2000.Trim().Length);
+                var okResult = await manager.SubmitAsync(new ReconstructionSubmitRequest(
+                    SourceArtifactId: Guid.Empty,
+                    SourceRole: "none",
+                    ModelId: "tripo/v3.1/text-to-model",
+                    PreprocessingChain: Array.Empty<ReconstructionPreprocessingStageRequest>(),
+                    Options: new JsonObject(),
+                    EstimateRequested: false)
+                {
+                    Prompt = valid2000,
+                }, CancellationToken.None);
+                // Prompt check passes; without a registered Tripo provider submission fails later with provider error (not prompt).
+                Assert.NotEqual("prompt", okResult.Failure?.Field);
+
                 var tooLong = "  " + new string('a', 1999) + "\n" + "b" + "  ";
                 Assert.Equal(2001, tooLong.Trim().Length);
                 var result = await manager.SubmitAsync(new ReconstructionSubmitRequest(
@@ -347,6 +369,7 @@ namespace Rook.Tests.Services.Vision
                 }, CancellationToken.None);
                 Assert.False(result.Success);
                 Assert.Equal("prompt", result.Failure!.Field);
+                Assert.Contains("2000 characters", result.Failure.Message);
             }
             finally
             {

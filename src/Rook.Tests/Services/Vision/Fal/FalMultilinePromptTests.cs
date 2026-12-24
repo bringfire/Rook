@@ -235,6 +235,35 @@ namespace Rook.Tests.Services.Vision.Fal
             var err = quotes.Validate(qLf, changedReq, changedMedia, new FalSubmitConfirmation(qLf.Fingerprint, qLf.MaximumEstimatedCostUsd));
             Assert.NotNull(err);
             Assert.Equal("quote_stale", err!.ProviderErrorCode);
+
+            // Also verify PixVerse negative_prompt fingerprint and quote_stale
+            var pixOp = catalog.Definitions.Single(d => d.ModelId == "fal-ai/pixverse/v6").Operations.Single();
+            FalQuote EstimatePixVerse(string prompt, string negativePrompt)
+            {
+                var req = normalizer.Normalize(pixOp, new FalModelInput(
+                    new JsonObject { ["prompt"] = prompt },
+                    new JsonObject { ["negative_prompt"] = negativePrompt },
+                    pixOp.OperationId)).Request!;
+                using var media = FalMediaSnapshot.Capture(req, new Dictionary<MediaRef, ResolvedMedia>(), resources);
+                var res = quotes.Estimate(req, media);
+                Assert.True(res.Success, res.Error?.Message);
+                return res.Quote!;
+            }
+
+            var pLf = EstimatePixVerse("shot 1\nshot 2", "blur\njitter");
+            var pLfRepeat = EstimatePixVerse("shot 1\nshot 2", "blur\njitter");
+            var pNegCrlf = EstimatePixVerse("shot 1\nshot 2", "blur\r\njitter");
+            Assert.Equal(pLf.Fingerprint, pLfRepeat.Fingerprint);
+            Assert.NotEqual(pLf.Fingerprint, pNegCrlf.Fingerprint);
+
+            var pixChangedReq = normalizer.Normalize(pixOp, new FalModelInput(
+                new JsonObject { ["prompt"] = "shot 1\nshot 2" },
+                new JsonObject { ["negative_prompt"] = "blur\r\njitter" },
+                pixOp.OperationId)).Request!;
+            using var pixChangedMedia = FalMediaSnapshot.Capture(pixChangedReq, new Dictionary<MediaRef, ResolvedMedia>(), resources);
+            var pixErr = quotes.Validate(pLf, pixChangedReq, pixChangedMedia, new FalSubmitConfirmation(pLf.Fingerprint, pLf.MaximumEstimatedCostUsd));
+            Assert.NotNull(pixErr);
+            Assert.Equal("quote_stale", pixErr!.ProviderErrorCode);
         }
 
         [Fact]
@@ -277,6 +306,34 @@ namespace Rook.Tests.Services.Vision.Fal
             var parsed = JsonNode.Parse(capturedBody!)!.AsObject();
             Assert.Equal(prompt, parsed["prompt"]!.GetValue<string>());
             Assert.Equal(systemPrompt, parsed["system_prompt"]!.GetValue<string>());
+
+            // Also verify PixVerse V6 outbound HTTP POST body preserves multiline prompt and negative_prompt
+            var pixOp = catalog.Definitions.Single(d => d.ModelId == "fal-ai/pixverse/v6").Operations.Single();
+            const string pixPrompt = "drone shot\r\nslow pan\n\tdolly in";
+            const string pixNeg = "blurry\r\nflicker\n\twatermark";
+            var pixReq = new FalModelNormalizer().Normalize(pixOp, new FalModelInput(
+                new JsonObject { ["prompt"] = pixPrompt },
+                new JsonObject { ["negative_prompt"] = pixNeg },
+                pixOp.OperationId)).Request!;
+            using var pixSnapshot = FalMediaSnapshot.Capture(pixReq, new Dictionary<MediaRef, ResolvedMedia>(), resources);
+            string? pixBody = null;
+            using var pixHttp = new HttpClient(new CaptureHandler(async msg =>
+            {
+                pixBody = await msg.Content!.ReadAsStringAsync();
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"request_id\":\"pix-ml-1\",\"status\":\"IN_QUEUE\",\"status_url\":\"https://queue.fal.run/fal-ai/pixverse/requests/pix-ml-1/status\",\"response_url\":\"https://queue.fal.run/fal-ai/pixverse/requests/pix-ml-1\",\"cancel_url\":\"https://queue.fal.run/fal-ai/pixverse/requests/pix-ml-1/cancel\"}", Encoding.UTF8, "application/json")
+                };
+            }));
+            var pixOutcome = await new FalConfiguredExecutor(new FalApiClient(pixHttp), () => "test-key")
+                .SubmitAsync(pixReq, pixSnapshot, new NoopObserver(), CancellationToken.None);
+            Assert.IsType<QueuedSubmitOutcome>(pixOutcome);
+            Assert.NotNull(pixBody);
+            Assert.DoesNotContain('\n', pixBody);
+            Assert.DoesNotContain('\r', pixBody);
+            var pixParsed = JsonNode.Parse(pixBody!)!.AsObject();
+            Assert.Equal(pixPrompt, pixParsed["prompt"]!.GetValue<string>());
+            Assert.Equal(pixNeg, pixParsed["negative_prompt"]!.GetValue<string>());
         }
 
         [Fact]
@@ -287,44 +344,74 @@ namespace Rook.Tests.Services.Vision.Fal
             var resources = new VideoPreparationResources();
 
             // Normal LF/CRLF/TAB roundtrip through Serialize -> Deserialize -> SerializePublic
+            var nbHandle = new ProviderJobHandle(
+                "nb-ml-1",
+                new Uri("https://queue.fal.run/google/nano-banana-3/requests/nb-ml-1/status"),
+                new Uri("https://queue.fal.run/google/nano-banana-3/requests/nb-ml-1"),
+                new Uri("https://queue.fal.run/google/nano-banana-3/requests/nb-ml-1/cancel"),
+                "PUT");
             var req = new FalModelNormalizer().Normalize(op, new FalModelInput(
                 new JsonObject { ["prompt"] = "p1\r\np2\n\tp3" },
                 new JsonObject { ["system_prompt"] = "s1\ns2\r\n\ts3" },
                 op.OperationId)).Request!;
             using var media = FalMediaSnapshot.Capture(req, new Dictionary<MediaRef, ResolvedMedia>(), resources);
-            var snapshot = FalExecutionSnapshot.Create(req, media);
+            var snapshot = FalExecutionSnapshot.Create(req, media).WithDispatchState("accepted", nbHandle);
             var json = FalExecutionSnapshotCodec.Serialize(snapshot);
             var read = FalExecutionSnapshotCodec.Deserialize(json);
             Assert.NotNull(read.Snapshot);
             Assert.Null(read.Diagnostic);
+            Assert.True(read.CleanupAvailable);
             Assert.Equal("p1\r\np2\n\tp3", read.Snapshot!.Request.EffectiveRequestFields["prompt"]!.GetValue<string>());
             Assert.Equal("s1\ns2\r\n\ts3", read.Snapshot.Request.EffectiveOptions["system_prompt"]!.GetValue<string>());
             var pub = FalExecutionSnapshotCodec.SerializePublic(read.Snapshot);
             Assert.Equal("p1\r\np2\n\tp3", pub["effective_request"]!["prompt"]!.GetValue<string>());
 
-            // Pre-change v1 snapshot containing U+2028 + prose heading fails closed under tightened policy
+            // U+2028 compatibility: mutate ONLY system_prompt on a valid snapshot with default-filled options and a valid handle
+            var nbBenign = (JsonObject)json.DeepClone();
+            nbBenign["supplied_options"]!["system_prompt"] = "scene\u2028warm lighting";
+            nbBenign["effective_options"]!["system_prompt"] = "scene\u2028warm lighting";
+            var nbBenignRead = FalExecutionSnapshotCodec.Deserialize(nbBenign);
+            Assert.NotNull(nbBenignRead.Snapshot);
+            Assert.True(nbBenignRead.CleanupAvailable);
+
             const string legacyOption = "scene\u2028Style: cinematic";
             var compatJson = (JsonObject)json.DeepClone();
-            compatJson["supplied_options"] = new JsonObject { ["system_prompt"] = legacyOption };
-            compatJson["effective_options"] = new JsonObject { ["system_prompt"] = legacyOption };
+            compatJson["supplied_options"]!["system_prompt"] = legacyOption;
+            compatJson["effective_options"]!["system_prompt"] = legacyOption;
             var compatRead = FalExecutionSnapshotCodec.Deserialize(compatJson);
             Assert.Null(compatRead.Snapshot);
             Assert.NotNull(compatRead.Diagnostic);
             Assert.False(compatRead.CleanupAvailable);
 
-            // Also verify negative_prompt on PixVerse V6
+            // Also verify negative_prompt on PixVerse V6 (valid baseline -> benign U+2028 -> locator-violating U+2028)
             var pixOp = catalog.Definitions.Single(d => d.ModelId == "fal-ai/pixverse/v6").Operations.Single();
+            var pixHandle = new ProviderJobHandle(
+                "pix-ml-1",
+                new Uri("https://queue.fal.run/fal-ai/pixverse/requests/pix-ml-1/status"),
+                new Uri("https://queue.fal.run/fal-ai/pixverse/requests/pix-ml-1"),
+                new Uri("https://queue.fal.run/fal-ai/pixverse/requests/pix-ml-1/cancel"),
+                "PUT");
             var pixReq = new FalModelNormalizer().Normalize(pixOp, new FalModelInput(
                 new JsonObject { ["prompt"] = "pan\nright" },
                 new JsonObject { ["negative_prompt"] = "blur\nflicker" },
                 pixOp.OperationId)).Request!;
             using var pixMedia = FalMediaSnapshot.Capture(pixReq, new Dictionary<MediaRef, ResolvedMedia>(), resources);
-            var pixSnap = FalExecutionSnapshotCodec.Serialize(FalExecutionSnapshot.Create(pixReq, pixMedia));
+            var pixSnap = FalExecutionSnapshotCodec.Serialize(FalExecutionSnapshot.Create(pixReq, pixMedia).WithDispatchState("accepted", pixHandle));
+            Assert.True(FalExecutionSnapshotCodec.Deserialize(pixSnap).CleanupAvailable);
+
+            var pixBenign = (JsonObject)pixSnap.DeepClone();
+            pixBenign["supplied_options"]!["negative_prompt"] = "blur\u2028flicker";
+            pixBenign["effective_options"]!["negative_prompt"] = "blur\u2028flicker";
+            var pixBenignRead = FalExecutionSnapshotCodec.Deserialize(pixBenign);
+            Assert.NotNull(pixBenignRead.Snapshot);
+            Assert.True(pixBenignRead.CleanupAvailable);
+
             var pixCompat = (JsonObject)pixSnap.DeepClone();
-            pixCompat["supplied_options"] = new JsonObject { ["negative_prompt"] = legacyOption };
-            pixCompat["effective_options"] = new JsonObject { ["negative_prompt"] = legacyOption };
+            pixCompat["supplied_options"]!["negative_prompt"] = legacyOption;
+            pixCompat["effective_options"]!["negative_prompt"] = legacyOption;
             var pixRead = FalExecutionSnapshotCodec.Deserialize(pixCompat);
             Assert.Null(pixRead.Snapshot);
+            Assert.NotNull(pixRead.Diagnostic);
             Assert.False(pixRead.CleanupAvailable);
         }
 
@@ -374,6 +461,26 @@ namespace Rook.Tests.Services.Vision.Fal
                 Assert.NotNull(loadedImg.ConfiguredFalExecution?.Snapshot);
                 Assert.Equal(longPrompt, loadedImg.ConfiguredFalExecution!.Snapshot!.Request.EffectiveRequestFields["prompt"]!.GetValue<string>());
                 Assert.Equal(systemPrompt, loadedImg.ConfiguredFalExecution.Snapshot.Request.EffectiveOptions["system_prompt"]!.GetValue<string>());
+
+                // ImageJobOpHandler list preview truncates at 256 chars while full ledger snapshot remains intact
+                var jobRec = new ImageJobRecord(
+                    loadedImg.JobId,
+                    loadedImg.State,
+                    loadedImg.Model,
+                    loadedImg.Provider,
+                    loadedImg.CreatedAt,
+                    loadedImg.UpdatedAt,
+                    configuredFalExecution: loadedImg.ConfiguredFalExecution);
+                var listHandler = new ImageJobOpHandler(
+                    new SingleJobManager(jobRec),
+                    new VisionHandler(new ArtifactStore(Path.Combine(dir, "artifacts")), new DummySecrets(), new PromptEnhancer(), new ViewportHandler()));
+                var listResp = listHandler.DispatchOffUi("{\"op\":\"image_jobs\",\"limit\":10}");
+                Assert.True(listResp.Success);
+                var listJson = JsonNode.Parse(JsonSerializer.Serialize(listResp.Data))!;
+                var preview = listJson["jobs"]![0]!["request_summary"]!["prompt"]!.GetValue<string>();
+                Assert.EndsWith("...", preview, StringComparison.Ordinal);
+                Assert.Equal(259, preview.Length);
+                Assert.Equal(longPrompt, loadedImg.ConfiguredFalExecution.Snapshot.Request.EffectiveRequestFields["prompt"]!.GetValue<string>());
 
                 // Configured video ledger framing
                 var rawVideoReq = new JsonObject
@@ -448,6 +555,28 @@ namespace Rook.Tests.Services.Vision.Fal
             public Task<GenerationError?> BeforeUploadAsync(CancellationToken ct) => Task.FromResult<GenerationError?>(null);
             public Task<GenerationError?> BeforeDispatchAsync(CancellationToken ct) => Task.FromResult<GenerationError?>(null);
             public Task AcceptedAsync(ProviderJobHandle handle, CancellationToken ct) => Task.CompletedTask;
+        }
+
+        private sealed class SingleJobManager : IImageJobManager
+        {
+            private readonly ImageJobRecord _record;
+            internal SingleJobManager(ImageJobRecord record) => _record = record;
+            public Task<ImageJobSubmitResult> SubmitAsync(ImageJobStartRequest request, CancellationToken ct) => throw new NotSupportedException();
+            public Task<ImageJobStatusResult> GetStatusAsync(Guid jobId, CancellationToken ct) => throw new NotSupportedException();
+            public Task<ImageJobCancelResult> CancelAsync(Guid jobId, CancellationToken ct) => throw new NotSupportedException();
+            public Task<ImageJobFetchResult> FetchResultAsync(Guid jobId, CancellationToken ct) => throw new NotSupportedException();
+            public Task<ImageJobListResult> ListJobsAsync(int limit, CancellationToken ct)
+                => Task.FromResult(new ImageJobListResult(new[] { _record }, limit));
+            public void ReconcileInterruptedJobs() { }
+        }
+
+        private sealed class DummySecrets : IGenerationSecretStore
+        {
+            public string? GetSecret(string key) => null;
+            public bool HasSecret(string key) => false;
+            public string? GetPreview(string key) => null;
+            public void SetSecret(string key, string value) { }
+            public void RemoveSecret(string key) { }
         }
     }
 }

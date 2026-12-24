@@ -1924,6 +1924,8 @@ test("renderModelOptions renders kind:'string' descriptors (e.g. texture_prompt)
 
     await h.run("Reconstruct.onEnter()");
     await new Promise(r => setImmediate(r));
+    h.run("Reconstruct.presetSource({ artifact_id: 'art-src-1', kind: 'imported_image', files: [{ role: 'image', mime_type: 'image/png' }] }, 'image')");
+    await new Promise(r => setImmediate(r));
 
     const dyn = h.get("reconstruct-dynamic-options");
     const inputs = [];
@@ -1944,18 +1946,23 @@ test("renderModelOptions renders kind:'string' descriptors (e.g. texture_prompt)
     texPrompt.value = "brushed bronze\nweathered patina";
     await texPrompt.fire("input");
 
-    // Verify ignored_when disables & hides textarea when should_texture === false
+    // Verify ignored_when disables & hides textarea and omits texture_prompt on submit when should_texture === false
     texToggle.checked = false;
     await texToggle.fire("change");
     assert.equal(texPrompt.disabled, true);
+    assert.equal(texPrompt.parentNode.classList.contains("hidden"), true);
+    await h.get("reconstruct-submit-btn").fire("click");
+    const disabledSubmit = h.calls.filter(c => c.args.op === "submit_job").at(-1);
+    assert.ok(disabledSubmit, "Expected disabled submit_job call");
+    assert.equal(Object.prototype.hasOwnProperty.call(disabledSubmit.args.options || {}, "texture_prompt"), false);
 
     // Re-enable and verify submit payload carries multiline texture_prompt
     texToggle.checked = true;
     await texToggle.fire("change");
     assert.equal(texPrompt.disabled, false);
-    h.run("Reconstruct.presetSource({ artifact_id: 'art-src-1', kind: 'imported_image', files: [{ role: 'image', mime_type: 'image/png' }] }, 'image')");
+    assert.equal(texPrompt.parentNode.classList.contains("hidden"), false);
     await h.get("reconstruct-submit-btn").fire("click");
-    const submitCall = h.calls.find(c => c.args.op === "submit_job");
-    assert.ok(submitCall, "Expected submit_job call");
-    assert.equal(submitCall.args.options.texture_prompt, "brushed bronze\nweathered patina");
+    const enabledSubmit = h.calls.filter(c => c.args.op === "submit_job").at(-1);
+    assert.ok(enabledSubmit, "Expected enabled submit_job call");
+    assert.equal(enabledSubmit.args.options.texture_prompt, "brushed bronze\nweathered patina");
 });
