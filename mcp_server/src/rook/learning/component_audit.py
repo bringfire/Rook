@@ -5,7 +5,7 @@ Usage:
 
 Port is auto-discovered from %TEMP%/rook/ discovery files. Use --port to override.
 
-Calls /gh/library?audit=true to get deprecated/hidden/quarantine components
+Calls /gh/library?audit=true to get obsolete/hidden components
 from the live GH instance, then cross-references with our tiered_knowledge.json
 and component notes to identify deprecated components in our catalog.
 """
@@ -248,10 +248,8 @@ def print_report(report: dict) -> None:
             flags = []
             if d["obsolete"]:
                 flags.append("OBSOLETE")
-            if d["exposure"] & 16:
+            if d["exposure"] == -1:  # GH_Exposure.hidden
                 flags.append("HIDDEN")
-            if d["exposure"] & 8:
-                flags.append("QUARANTINE")
             flag_str = f" [{', '.join(flags)}]" if flags else ""
             print(f"  {d['name']:<40} {d['guid'][:12]}...{flag_str}{repl}")
 

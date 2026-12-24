@@ -240,18 +240,44 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void Ordinary_eligibility_excludes_hidden_and_obsolete_only()
         {
-            var visible = Proxy("Visible", exposure: 1, compareRank: 1);
-            var quarantined = Proxy("Quarantined", exposure: 8, compareRank: 2);
-            var obscure = Proxy("Obscure", exposure: 32, compareRank: 3);
-            var hidden = Proxy("Hidden", exposure: 16, compareRank: 4);
-            var obsolete = Proxy("Obsolete", obsolete: true, compareRank: 5);
-            var server = new FakeServer(visible, quarantined, obscure, hidden, obsolete);
+            var primary = Proxy("Primary", exposure: 2, compareRank: 1);
+            var tertiary = Proxy("Tertiary", exposure: 8, compareRank: 2);
+            var quarternary = Proxy("Quarternary", exposure: 16, compareRank: 3);
+            var obscure = Proxy("Obscure Quarternary", exposure: 16 | 65536, compareRank: 4);
+            var octonary = Proxy("Octonary", exposure: 256, compareRank: 5);
+            var hidden = Proxy("Hidden", exposure: -1, compareRank: 6);
+            var obsolete = Proxy("Obsolete", obsolete: true, compareRank: 7);
+            var server = new FakeServer(
+                primary, tertiary, quarternary, obscure, octonary, hidden, obsolete);
 
             var names = Components(Search(server, null, null, 50, exact: false))
                 .Select(item => item.GetProperty("name").GetString())
                 .ToArray();
 
-            Assert.Equal(new[] { "Visible", "Quarantined", "Obscure" }, names);
+            Assert.Equal(
+                new[] { "Primary", "Tertiary", "Quarternary", "Obscure Quarternary", "Octonary" },
+                names);
+        }
+
+        [Theory]
+        [InlineData(16)]
+        [InlineData(16 | 65536)]
+        public void Name_lookup_finds_fourth_toolbar_row_component(int exposure)
+        {
+            const string guid = "f2000000-0000-0000-0000-000000000001";
+            var proxy = Proxy(
+                "Larger Than",
+                guid: guid,
+                exposure: exposure,
+                libraryGuid: "f2000000-0000-0000-0000-000000000002",
+                componentFactory: () => new FakeComponent(Guid.Parse(guid)));
+            var server = new FakeServer(proxy);
+            server.AddAssembly(proxy.LibraryGuid, AssemblyInfo());
+
+            var result = Assert.Single(Results(Batch(server, "{\"names\":[\"Larger Than\"]}")));
+
+            Assert.Equal("success", result.GetProperty("status").GetString());
+            Assert.Equal(guid, result.GetProperty("guid").GetString());
         }
 
         [Fact]
@@ -353,11 +379,16 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void Audit_branch_shape_and_source_path_remain_unchanged()
         {
-            var visible = Proxy("Visible", guid: "00000000-0000-0000-0000-000000000001", exposure: 1);
-            var obsolete = Proxy("Obsolete", guid: "00000000-0000-0000-0000-000000000002", obsolete: true);
-            var hidden = Proxy("Hidden", guid: "00000000-0000-0000-0000-000000000003", exposure: 16);
-            var quarantined = Proxy("Quarantined", guid: "00000000-0000-0000-0000-000000000004", exposure: 8);
-            var server = new FakeServer(visible, obsolete, hidden, quarantined);
+            var visible = Proxy("Visible", guid: "00000000-0000-0000-0000-000000000001", exposure: 2);
+            var obsolete = Proxy(
+                "Obsolete",
+                guid: "00000000-0000-0000-0000-000000000002",
+                obsolete: true,
+                exposure: 16 | 65536);
+            var hidden = Proxy("Hidden", guid: "00000000-0000-0000-0000-000000000003", exposure: -1);
+            var tertiary = Proxy("Tertiary", guid: "00000000-0000-0000-0000-000000000004", exposure: 8);
+            var quarternary = Proxy("Quarternary", guid: "00000000-0000-0000-0000-000000000005", exposure: 16);
+            var server = new FakeServer(visible, obsolete, hidden, tertiary, quarternary);
 
             var response = Audit(server, null, null, exact: false);
             var data = Data(response);
@@ -366,34 +397,27 @@ namespace Rook.Tests.Handlers
             Assert.Equal(
                 new[] { "totalScanned", "deprecatedCount", "obsoleteCount", "hiddenCount", "components" },
                 data.EnumerateObject().Select(property => property.Name).ToArray());
-            Assert.Equal(4, data.GetProperty("totalScanned").GetInt32());
-            Assert.Equal(3, data.GetProperty("deprecatedCount").GetInt32());
+            Assert.Equal(5, data.GetProperty("totalScanned").GetInt32());
+            Assert.Equal(2, data.GetProperty("deprecatedCount").GetInt32());
             Assert.Equal(1, data.GetProperty("obsoleteCount").GetInt32());
             Assert.Equal(1, data.GetProperty("hiddenCount").GetInt32());
             var components = data.GetProperty("components").EnumerateArray().ToArray();
-            Assert.Equal(new[] { "Obsolete", "Hidden", "Quarantined" }, components
+            Assert.Equal(new[] { "Obsolete", "Hidden" }, components
                 .Select(component => component.GetProperty("name").GetString()).ToArray());
             AssertAuditComponent(
                 components[0],
                 "Obsolete",
                 "00000000-0000-0000-0000-000000000002",
                 obsolete: true,
-                exposure: 1,
-                exposureLabel: "primary");
+                exposure: 16 | 65536,
+                exposureLabel: "quarternary|obscure");
             AssertAuditComponent(
                 components[1],
                 "Hidden",
                 "00000000-0000-0000-0000-000000000003",
                 obsolete: false,
-                exposure: 16,
+                exposure: -1,
                 exposureLabel: "hidden");
-            AssertAuditComponent(
-                components[2],
-                "Quarantined",
-                "00000000-0000-0000-0000-000000000004",
-                obsolete: false,
-                exposure: 8,
-                exposureLabel: "quarantine");
             Assert.Equal(0, server.FindObjectsCalls);
         }
 
@@ -428,7 +452,7 @@ namespace Rook.Tests.Handlers
             var hiddenDuplicate = Proxy(
                 "Duplicate",
                 guid: "30000000-0000-0000-0000-000000000003",
-                exposure: 16);
+                exposure: -1);
             var server = new FakeServer(unique, duplicateTwo, hiddenDuplicate, duplicateOne);
             server.AddAssembly(unique.LibraryGuid, AssemblyInfo());
 
@@ -470,7 +494,7 @@ namespace Rook.Tests.Handlers
             var proxy = Proxy(
                 "Selected",
                 guid: guid,
-                exposure: 16,
+                exposure: -1,
                 libraryGuid: "40000000-0000-0000-0000-000000000002",
                 componentFactory: () => new FakeComponent(Guid.Parse(guid)));
             var server = new FakeServer(proxy);
@@ -1067,7 +1091,7 @@ namespace Rook.Tests.Handlers
             string? guid = null,
             FakeProxyKind kind = FakeProxyKind.CompiledObject,
             bool obsolete = false,
-            int exposure = 1,
+            int exposure = 2,
             int compareRank = 0,
             bool compareThrows = false,
             FakeExposureProjection exposureProjection = FakeExposureProjection.Enum,
@@ -1097,14 +1121,19 @@ namespace Rook.Tests.Handlers
         }
 
         [Flags]
+        // Values mirror Grasshopper.Kernel.GH_Exposure in Grasshopper 8.
         private enum FakeExposure
         {
-            Primary = 1,
-            Secondary = 2,
-            Tertiary = 4,
-            Quarantine = 8,
-            Hidden = 16,
-            Obscure = 32
+            Hidden = -1,
+            Primary = 2,
+            Secondary = 4,
+            Tertiary = 8,
+            Quarternary = 16,
+            Quinary = 32,
+            Senary = 64,
+            Septenary = 128,
+            Octonary = 256,
+            Obscure = 65536
         }
 
         public enum FakeExposureProjection
