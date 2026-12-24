@@ -158,11 +158,12 @@ def load_catalog_guids() -> dict[str, dict]:
     return guid_map
 
 
-def load_component_notes() -> dict[str, dict]:
+def load_component_notes() -> dict[str, list[dict]]:
     """Return component notes by component GUID, as UnifiedStore sees them.
 
     Writable notes replace bundled ones with the same note_id; files that
-    cannot be read are skipped, so they never hide a bundled note.
+    cannot be read are skipped, so they never hide a bundled note. A component
+    can have several notes, e.g. one made by the consolidator's repair mode.
     """
     by_note_id: dict[str, dict] = {}
     for folder in (BUNDLED_NOTES_DIR, NOTES_WRITE_DIR):
@@ -173,11 +174,11 @@ def load_component_notes() -> dict[str, dict]:
             except Exception as e:
                 print(f"Warning: skipped unreadable note {path}: {e}")
 
-    by_guid: dict[str, dict] = {}
+    by_guid: dict[str, list[dict]] = {}
     for note in by_note_id.values():
         guid = (note.get("type_data") or {}).get("guid")
         if note.get("note_type", "component") == "component" and isinstance(guid, str) and guid:
-            by_guid[guid.lower()] = note
+            by_guid.setdefault(guid.lower(), []).append(note)
     return by_guid
 
 
@@ -231,7 +232,8 @@ def run_audit(port: int | None = None) -> dict:
     notes = load_component_notes()
     # Notes this audit will not restore are no use as a replacement
     stays_deprecated = {
-        guid for guid, note in notes.items()
+        guid for guid, same_guid in notes.items()
+        for note in same_guid
         if note.get("deprecated")
         and not (guid in usable_by_guid and _is_audit_deprecation(note))
     }
@@ -255,17 +257,18 @@ def run_audit(port: int | None = None) -> dict:
             if replacement is None:
                 # Keep an existing link if its target's plugin is not loaded, or
                 # if it is a usable component on the same tab.
-                note = notes.get(guid, {})
-                linked = _linked_guid(note)
-                target = usable_by_guid.get(linked)
-                if (
-                    linked
-                    and linked not in gh_deprecated_by_guid
-                    and linked not in stays_deprecated
-                    and (target is None or target.get("category") == gh_comp.get("category"))
-                ):
-                    replacement_guid = linked
-                    replacement_name = note.get("deprecated_replacement_name")
+                for note in notes.get(guid, []):
+                    linked = _linked_guid(note)
+                    target = usable_by_guid.get(linked)
+                    if (
+                        linked
+                        and linked not in gh_deprecated_by_guid
+                        and linked not in stays_deprecated
+                        and (target is None or target.get("category") == gh_comp.get("category"))
+                    ):
+                        replacement_guid = linked
+                        replacement_name = note.get("deprecated_replacement_name")
+                        break
             deprecated_in_catalog.append({
                 "name": name,
                 "guid": guid,
@@ -288,7 +291,8 @@ def run_audit(port: int | None = None) -> dict:
     # Find notes that call a usable component deprecated
     wrongly_deprecated = [
         {"name": note.get("name", ""), "guid": guid, "deprecated_by": note.get("deprecated_by")}
-        for guid, note in notes.items()
+        for guid, same_guid in notes.items()
+        for note in same_guid
         if note.get("deprecated") and guid in usable_by_guid and guid not in stays_deprecated
     ]
 
@@ -403,30 +407,28 @@ def _restore(note: dict) -> dict:
 def update_catalog(report: dict, dry_run: bool = False) -> int:
     """Bring note deprecations in line with the report. Returns count of changed notes."""
     notes = load_component_notes()
-    print(f"Loaded {len(notes)} component notes")
+    print(f"Loaded notes for {len(notes)} components")
     changes: list[tuple[dict, str]] = []
 
-    # Restore first: a replacement must not be a note that stays deprecated.
-    for entry in report["wrongly_deprecated"]:
-        note = notes.get(entry["guid"])
-        if note and note.get("deprecated") and _is_audit_deprecation(note):
-            notes[entry["guid"]] = _restore(note)
-            changes.append((notes[entry["guid"]], f"restore {entry['name']}"))
+    # Restore first: a replacement must not have a note that stays deprecated.
+    for guid in dict.fromkeys(entry["guid"] for entry in report["wrongly_deprecated"]):
+        for i, note in enumerate(notes.get(guid, [])):
+            if note.get("deprecated") and _is_audit_deprecation(note):
+                notes[guid][i] = _restore(note)
+                changes.append((notes[guid][i], f"restore {note.get('name', '')}"))
 
     for entry in report["deprecated_in_catalog"]:
-        note = notes.get(entry["guid"])
-        if not note:
-            continue
-        if note.get("deprecated") and not _is_audit_deprecation(note):
-            print(f"  Left alone: {note['note_id']} ({entry['name']}), "
-                  f"deprecated for another reason: {note['deprecated_reason']}")
-            continue
-        if notes.get(entry["replacement_guid"], {}).get("deprecated"):
+        if any(n.get("deprecated") for n in notes.get(entry["replacement_guid"], [])):
             entry = {**entry, "replacement_guid": None, "replacement_name": None}
-        updated = _deprecate(note, entry)
-        if updated != note:
-            repl = f" -> {updated['deprecated_by']}" if updated.get("deprecated_by") else ""
-            changes.append((updated, f"deprecate {entry['name']}{repl}"))
+        for note in notes.get(entry["guid"], []):
+            if note.get("deprecated") and not _is_audit_deprecation(note):
+                print(f"  Left alone: {note['note_id']} ({entry['name']}), "
+                      f"deprecated for another reason: {note['deprecated_reason']}")
+                continue
+            updated = _deprecate(note, entry)
+            if updated != note:
+                repl = f" -> {updated['deprecated_by']}" if updated.get("deprecated_by") else ""
+                changes.append((updated, f"deprecate {entry['name']}{repl}"))
 
     for note, action in changes:
         print(f"  {'Would update' if dry_run else 'Updating'}: {note['note_id']} ({action})")

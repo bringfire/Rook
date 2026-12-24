@@ -366,6 +366,33 @@ def test_component_notes_made_by_repair_mode_are_updated(store):
     assert store.read("repair_224f7648")["deprecated"] is True
 
 
+def test_every_note_for_the_same_component_is_updated(store):
+    """A repair note can stand beside the original once that is back."""
+    store.add("comp_a", HIDDEN_VOLUME)
+    store.add("repair_a", HIDDEN_VOLUME)
+    store.add("comp_b", VISIBLE_VOLUME, deprecated=True, deprecated_by=HIDDEN_VOLUME)
+    store.add("repair_b", VISIBLE_VOLUME)
+    live = dict(healthy=[_gh(VISIBLE_VOLUME)], listed=[_gh(HIDDEN_VOLUME, exposure=-1)])
+
+    assert component_audit.update_catalog(store.audit(**live)) == 3
+    assert store.deprecation("comp_b") == store.deprecation("repair_b") == {}
+    for note_id in ("comp_a", "repair_a"):
+        assert store.read(note_id)["deprecated_by"] == VISIBLE_VOLUME
+    assert component_audit.update_catalog(store.audit(**live)) == 0
+
+
+@pytest.mark.parametrize("by_hand", ["comp_b", "repair_b"])
+def test_one_manual_deprecation_is_enough_to_rule_out_a_replacement(store, by_hand):
+    store.add("comp_a", HIDDEN_VOLUME)
+    for note_id in ("comp_b", "repair_b"):
+        fields = {"deprecated": True, "deprecated_reason": "by hand"} if note_id == by_hand else {}
+        store.add(note_id, VISIBLE_VOLUME, **fields)
+    component_audit.update_catalog(store.audit(
+        healthy=[_gh(VISIBLE_VOLUME)], listed=[_gh(HIDDEN_VOLUME, exposure=-1)]))
+    assert "deprecated_by" not in store.read("comp_a")
+    assert store.read(by_hand)["deprecated_reason"] == "by hand"
+
+
 def test_existing_link_to_another_panel_of_the_same_tab_is_kept(store):
     store.add("comp_old", HIDDEN_VOLUME, name="RigidBody", deprecated=True, deprecated_by=VISIBLE_VOLUME)
     component_audit.update_catalog(store.audit(
