@@ -156,9 +156,12 @@ def ensure_local_replay(config_dir: Path, lock_dir: Path, *, wait_seconds: float
 def _exact(text: str) -> float:
     """Writing a number back must not change it."""
     number = float(text)
-    if Decimal(text) != Decimal(repr(number)):
-        raise ValueError("number out of range")
-    return number
+    try:
+        if Decimal(text) == Decimal(repr(number)):
+            return number
+    except ArithmeticError:  # too long even for Decimal
+        pass
+    raise ValueError("number out of range")
 
 
 def _no_duplicates(pairs: list) -> dict:

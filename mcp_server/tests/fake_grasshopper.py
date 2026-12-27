@@ -35,17 +35,32 @@ class Goo:
 
 
 class _Data:
-    def __init__(self, items):
-        self.items = items
+    def __init__(self, items, sizes=None):
+        """sizes: how many of the items are in each branch, if there are several."""
+        self.items, self.sizes = items, sizes or ([len(items)] if items else [])
 
     DataCount = property(lambda self: len(self.items))
-    PathCount = property(lambda self: 1 if self.items else 0)
+    PathCount = property(lambda self: len(self.sizes))
+    Paths = property(lambda self: ["{%d}" % n for n in range(len(self.sizes))])
+
+    def Write(self, chunk):
+        chunk.content = repr([self.sizes, [(x.GetType().Name, x.Value) for x in self.items]])
+        return True
 
     def AllData(self, _skip):
         return list(self.items)
 
     def get_Branch(self, _index):
         return _Branch(self.items)
+
+
+class _Chunk:
+    """What Grasshopper saves of something."""
+
+    content = ""
+
+    def Serialize_Binary(self):
+        return self.content.encode()
 
 
 class _Branch(list):
@@ -208,9 +223,11 @@ class Canvas:
         )
         clr = types.ModuleType("clr")
         clr.AddReference = lambda _name: None
+        gh_io = types.ModuleType("GH_IO")
+        gh_io.Serialization = types.SimpleNamespace(GH_LooseChunk=lambda name: _Chunk())
         context = types.ModuleType("scriptcontext")
         context.sticky = self.sticky
-        fakes = {"scriptcontext": context, "clr": clr, "Grasshopper": grasshopper, "Rhino": rhino, "Rhino.Geometry": geometry, "System": system}
+        fakes = {"GH_IO": gh_io, "scriptcontext": context, "clr": clr, "Grasshopper": grasshopper, "Rhino": rhino, "Rhino.Geometry": geometry, "System": system}
         before = {name: sys.modules.get(name) for name in fakes}
         sys.modules.update(fakes)
         printed = io.StringIO()

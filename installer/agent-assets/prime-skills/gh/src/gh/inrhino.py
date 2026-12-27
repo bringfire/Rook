@@ -1,7 +1,7 @@
 # Runs inside Rhino through rhino_execute. JOB is filled in by gh/__init__.py.
 import clr, hashlib, json, traceback, scriptcontext
-clr.AddReference("Grasshopper")
-import Grasshopper as G, Rhino, System
+clr.AddReference("Grasshopper"); clr.AddReference("GH_IO")
+import Grasshopper as G, GH_IO, Rhino, System
 import Rhino.Geometry as rg
 JOB = json.loads(r'''@@JOB@@''')
 canvas = G.Instances.ActiveCanvas
@@ -185,36 +185,41 @@ def outside(ids):
     return W
 
 
+def data(p):
+    """The values set in an input itself. "print" covers all of it, as Grasshopper would save it; the rest is only for showing and comparing."""
+    if not hasattr(p, "PersistentData"): return None
+    D = p.PersistentData; c = GH_IO.Serialization.GH_LooseChunk("data"); D.Write(c)
+    items = list(D.AllData(True)); T = {"GH_Number": float, "GH_Integer": int, "GH_String": str, "GH_Boolean": bool}
+    r = {"print": hashlib.sha1(bytes(bytearray(c.Serialize_Binary()))).hexdigest(), "show": [str(x)[:60] for x in items[:10]], "count": len(items)}
+    if len(items) <= 100 and D.PathCount <= 1 and all(str(x) == "{0}" for x in D.Paths) and all(x is not None and tn(x) in T for x in items):
+        r["plain"] = [T[tn(x)](x.Value) for x in items]     # one plain list, which a program can hold
+    return r
+
+
 def state(ids):
-    """Everything about these components that a user may have changed by hand, apart from their place on the canvas."""
+    """Everything about these components that a user may have changed by hand, apart from their looks. None: it could not be read."""
     def how(p): return " ".join([str(getattr(p, "DataMapping", "None"))] + [k for k in ("Reverse", "Simplify") if getattr(p, k, False)])
-    def data(p):
-        try: return [str(x) for x in p.PersistentData.AllData(True)][:100]
-        except Exception: return None      # this kind of input holds no values of its own
     def source(q):
         o = owner(q)
         return [str(o.InstanceGuid), [str(p.InstanceGuid) for p in ports(o)[1]].index(str(q.InstanceGuid))]
     S = {}
     for g in ids:
-        o = find(g)
-        if o is None: continue
-        ins, outs = ports(o); t = tn(o)
-        s = S[g] = {"locked": bool(getattr(o, "Locked", False)), "out": [how(p) for p in outs],
-                    "in": [{"from": [source(q) for q in p.Sources], "how": how(p), "data": data(p)} for p in ins]}
-        if t == "GH_NumberSlider": s["value"] = [float(str(x)) for x in (o.Slider.Value, o.Slider.Minimum, o.Slider.Maximum)]
-        elif t == "GH_BooleanToggle": s["value"] = bool(o.Value)
-        elif t == "GH_Panel": s["value"] = str(getattr(o, "UserText", ""))
+        try:
+            o = find(g)
+            if o is None: continue
+            ins, outs = ports(o); t = tn(o)
+            s = {"locked": bool(getattr(o, "Locked", False)), "out": [how(p) for p in outs],
+                 "in": [{"from": [source(q) for q in p.Sources], "how": how(p), "data": data(p)} for p in ins]}
+            if t == "GH_NumberSlider": s["value"] = [float(str(x)) for x in (o.Slider.Value, o.Slider.Minimum, o.Slider.Maximum)]
+            elif t == "GH_BooleanToggle": s["value"] = bool(o.Value)
+            elif t == "GH_Panel": s["value"] = str(getattr(o, "UserText", ""))
+            S[g] = s
+        except Exception: S[g] = None
     return S
 
 
-def digest(ids):
-    return hashlib.sha1(json.dumps(state(ids), sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def note(ids):
-    """Remember how these components were left, to recognise later what the user changed."""
-    try: OUT["state"] = state(ids)
-    except Exception: pass
+def digest(S):
+    return hashlib.sha1(json.dumps(S, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def reached(ids, own):
@@ -268,8 +273,10 @@ def documents():
     return [x for x in [canvas.Document if canvas is not None else None] if x is not None] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]
 
 
-def undo(ids):
-    """Take the parts of an unfinished build off again, only in the document they were made for. In any other they are the user's."""
+def undo(ids, late=False):
+    """Take the parts of an unfinished build off again, only in the document they were made for. In any other they are the user's.
+
+    late: some time has passed, so the user may have changed them. Then they stay, and only what is there is reported."""
     global d
     active = d; home = None; OUT["elsewhere"] = []
     for x in documents():
@@ -283,11 +290,15 @@ def undo(ids):
         d = home
         here = alive(ids)
         OUT["found"] = len(here)
+        was = {}        # how those that stay were left. Not known if someone was at them already
         try:
-            if here and not outside(here): remove(here, "Rook: take off an unfinished build")
-        finally: OUT["stay"] = alive(ids)
+            if here and not late and not outside(here):
+                was = state(here)
+                remove(here, "Rook: take off an unfinished build")
+        finally:
+            OUT["stay"] = alive(ids)
+            OUT["state"] = {g: was[g] for g in OUT["stay"] if was.get(g)}
         OUT["leftover"] = len(alive(JOB.get("stray", [])))
-        note(OUT["stay"])
     finally: d = active
 
 
@@ -352,12 +363,12 @@ try:
         if RESULTS.get(JOB["recall"]) == "waiting":     # from here on it can never start
             record = JOB["recall"]; RESULTS[record] = UNKNOWN
             OUT["stop"] = "never ran"
-            undo(list(JOB["nodes"].values()))
+            undo(list(JOB["nodes"].values()), late=True)
         else:
             OUT = json.loads(RESULTS.get(JOB["recall"], UNKNOWN))
             if OUT.get("stop") == "unknown":
                 for d in documents():
-                    if key(d) == JOB["doc"]: OUT["alive"] = alive(JOB["own"]); note(OUT["alive"]); break
+                    if key(d) == JOB["doc"]: OUT["alive"] = alive(JOB["own"]); break
         raise Stop(OUT.get("stop"))
     if "discard" in JOB:    # Rook made only some of the parts
         undo(JOB["discard"])
@@ -373,7 +384,7 @@ try:
         own = JOB["builds"].get(OUT["doc"], [])
         OUT["own"] = alive(own)
         OUT["outside"] = outside(own)
-        OUT["state"] = state(own); OUT["digest"] = digest(own)
+        OUT["state"] = state(own); OUT["digest"] = digest(OUT["state"])
         b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
         OUT["bottom"] = float(max(b)) if b else None
     if JOB["nodes"] and OUT["paused"]: raise Stop("paused")
@@ -391,14 +402,14 @@ try:
         if not present(): raise Stop("incomplete")
         OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
-        if digest(JOB["retire"]) != JOB["digest"]: raise Stop("changed")
+        if digest(state(JOB["retire"])) != JOB["digest"]: raise Stop("changed")
         if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
         if any(x.get("errors") for x in OUT["nodes"].values()):
             for w in JOB["working"]:
                 w = [find(g) for g in w if find(g) is not None]
                 if w and not any(errors(o) for o in w): raise Stop("errors")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
-        note(list(JOB["nodes"].values()) + OUT["left"])
+        OUT["state"] = state(list(JOB["nodes"].values()) + OUT["left"])     # to recognise later what the user changed
     OUT["leftover"] = len(OUT["left"] if "left" in OUT else alive(JOB.get("stray", [])))
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:

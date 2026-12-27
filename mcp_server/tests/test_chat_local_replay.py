@@ -84,7 +84,7 @@ TWICE = '{"providers": {"a": {"models": []}, "a": {"api": "openai-completions", 
 HUGE = '{"x": 1e400, "providers": {"a": {"api": "openai-completions", "baseUrl": "http://localhost:1/v1"}}}'
 
 
-@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}', TWICE, HUGE, HUGE.replace("1e400", "1e-400")])
+@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}', TWICE, HUGE, HUGE.replace("1e400", "1e-400"), HUGE.replace("1e400", "1.5e" + "9" * 23)])
 def test_missing_or_unreadable_settings_are_left_to_prime(tmp_path, text):
     config, locks = _config(tmp_path, {})
     path = config / "models.json"

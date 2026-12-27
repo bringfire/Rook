@@ -641,11 +641,16 @@ def test_a_step_that_never_ran_can_not_run_later(gh, wired) -> None:
         return ""
 
     rook.canvas.run = delayed
-    assert _build(gh, rook).startswith("NOT BUILT. This did not touch the previous build.")
+    report = _build(gh, rook)
+    assert report.startswith("NOT BUILT. This did not touch the previous build.") and "4 of them were left on the canvas" in report
     after = _guids(rook)
     run(late[0])
     assert _guids(rook) == after and good <= after
-    assert len(after) == (9 if wired else 4)
+    assert len(after) == (9 if wired else 8)
+    rook.canvas.run = run
+    if not wired:
+        assert _build(gh, rook).startswith("NOT BUILT, the canvas is unchanged") and _guids(rook) == after
+        assert _build(gh, rook, overwrite=True).startswith("BUILT 4 of 4") and len(_guids(rook)) == 4
 
 
 def test_a_finished_step_does_not_run_twice(gh) -> None:
@@ -697,10 +702,11 @@ def test_without_a_record_nothing_is_removed(gh, finished) -> None:
     assert _check(gh).startswith("0 errors" if finished else "STILL ON THE CANVAS")
     keep = there if finished else good
     _spoil_new_parts(rook, there, errors=["bad C"])
-    assert _build(gh, rook).startswith("NOT BUILT.")
+    assert _build(gh, rook, overwrite=True).startswith("NOT BUILT.")
     assert keep <= _guids(rook)
     rook.after_edit = None
-    assert _build(gh, rook).startswith("BUILT 4 of 4")
+    assert _build(gh, rook).startswith("NOT BUILT, the canvas is unchanged")  # the user may have changed them meanwhile
+    assert _build(gh, rook, overwrite=True).startswith("BUILT 4 of 4")
     assert len(rook.doc.Objects) == 4 and not there & _guids(rook)
 
 
@@ -848,7 +854,7 @@ def test_an_unconfirmed_clean_build_is_named_as_the_reason(gh) -> None:
     rook.canvas.sticky.clear()
     _check(gh)
     _spoil_new_parts(rook, _guids(rook), errors=["bad C"])
-    report = _build(gh, rook)
+    report = _build(gh, rook, overwrite=True)
     assert report.startswith("NOT BUILT.") and "the previous build has none" not in report and "without errors" in report
 
 
@@ -913,6 +919,229 @@ def test_what_the_user_changed_in_a_build_is_never_lost_silently(gh, what) -> No
         assert _build(gh, rook, ONE, overwrite=True).startswith("BUILT")
     assert not before & _guids(rook)
     assert _build(gh, rook, keeps or ONE).startswith("BUILT")  # settled
+
+
+LIST = "a = Slider(3, 1, 9)\nb = Slider(6, 1, 9)\ni = Series(C=[a, b])\n"
+
+
+def test_the_order_of_wires_is_not_lost(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, LIST)
+    _by_nick(rook, "Series").Params.Input[2].Sources.reverse()
+    before = _guids(rook)
+    report = _build(gh, rook, LIST)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "order" in report and "b, a" in report
+    assert _guids(rook) == before
+    assert _build(gh, rook, LIST.replace("[a, b]", "[b, a]")).startswith("BUILT")
+    assert _build(gh, rook, LIST).startswith("BUILT")  # now it is the program that changes it
+
+
+NUMBERS = [Goo("GH_Number", n) for n in range(1, 102)]
+
+
+@pytest.mark.parametrize(
+    "data, program",
+    [
+        (_Data(NUMBERS), f"[{', '.join(map(str, range(1, 101)))}]"),  # one is missing
+        (_Data([Goo("GH_Number", 3), Goo("GH_Number", 4)], [1, 1]), "[3, 4]"),  # in two branches
+        (_Data([Goo("GH_Number", 3), Goo("GH_Number", 4)]), '"3\\n4"'),  # one text, not two numbers
+        (_Data([Goo("GH_Number", 3.14159265358979)]), "3.14159"),
+        (_Data([Goo("GH_Curve", "Planar Curve")]), '"Planar Curve"'),
+    ],
+)
+def test_values_that_only_look_the_same_are_not_taken_for_the_users(gh, data, program) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = data
+    report = _build(gh, rook, f"count = Slider(5, 1, 9)\ni = Series(N={program}, C=count)\n")
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "i.N" in report
+
+
+def test_a_long_list_of_values_that_changes_during_the_build_is_noticed(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    port = _by_nick(rook, "Series").Params.Input[1]
+    port.PersistentData = _Data(NUMBERS[:100])
+    rook.after_edit = lambda: setattr(port, "PersistentData", _Data(NUMBERS))
+    assert "changed meanwhile" in _build(gh, rook, ONE, overwrite=True)
+
+
+@pytest.mark.parametrize("value", ["False", "True", 1, None])
+def test_only_a_real_true_drops_the_users_changes(gh, value) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    before = _guids(rook)
+    report = _build(gh, rook, ONE, overwrite=value)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "overwrite" in report
+    assert _guids(rook) == before
+
+
+def test_a_range_can_change_around_the_value_the_user_chose(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "count").Slider.Value = 7
+    assert _build(gh, rook, "count = Slider(7, 1, 20)\ni = Series(C=count)\n").startswith("BUILT")
+    _by_nick(rook, "count").Slider.Maximum = 30
+    assert _build(gh, rook, "count = Slider(8, 1, 20)\ni = Series(C=count)\n").startswith("NOT BUILT")
+    assert _build(gh, rook, "count = Slider(8, 1, 30)\ni = Series(C=count)\n").startswith("BUILT")
+
+
+def test_a_fault_with_an_old_part_does_not_leave_the_new_ones_unprotected(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    old, find = _guids(rook), rook.doc.FindObject
+
+    def fails(guid, top):
+        if str(guid) in old and not old & _guids(rook):
+            raise RuntimeError("busy")
+        return find(guid, top)
+
+    rook.doc.FindObject = fails
+    assert _build(gh, rook, ONE).startswith("BUILT")
+    rook.doc.FindObject = find
+    wire(_by_nick(rook, "count"), 0, _by_nick(rook, "Series"), 0)
+    before = _guids(rook)
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "count -> i.S" in report
+    assert _guids(rook) == before
+
+
+def test_a_part_whose_state_was_never_read_is_not_removed_unasked(gh) -> None:
+    rook = FakeRook()
+
+    def unreadable():
+        node = _by_nick(rook, "Series")
+        node.Params.Input[1].PersistentData = types.SimpleNamespace()
+
+    rook.after_edit = unreadable
+    assert _build(gh, rook, ONE).startswith("BUILT")
+    rook.after_edit = None
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = _Data([Goo("GH_Number", 3)])
+    before = _guids(rook)
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "i: " in report and "not known" in report
+    assert _guids(rook) == before
+    assert _build(gh, rook, ONE, overwrite=True).startswith("BUILT")
+
+
+def test_a_part_that_cannot_be_read_now_is_not_called_changed(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    port = _by_nick(rook, "Series").Params.Input[1]
+    port.PersistentData = types.SimpleNamespace()
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "could not be read" in report and "now empty" not in report
+    port.PersistentData = _Data([])
+    del port.PersistentData
+    assert _build(gh, rook, ONE).startswith("BUILT")
+
+
+def _cut_off(rook):
+    """The last step of the next build never reaches Rhino, and neither does the question how it ended."""
+    run = rook.canvas.run
+    rook.canvas.run = lambda code: "" if '"retire": [' in code or '"recall": "' in code else run(code)
+    return run
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_unfinished_parts_the_user_changed_are_not_removed(gh, forgotten) -> None:
+    rook = FakeRook()
+    run = _cut_off(rook)
+    assert "NOT KNOWN" in _build(gh, rook, ONE)
+    rook.canvas.run = run
+    if forgotten:
+        rook.canvas.sticky.clear()
+    wire(_by_nick(rook, "count"), 0, _by_nick(rook, "Series"), 0)
+    before = _guids(rook)
+    _check(gh)
+    assert _guids(rook) == before
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "overwrite=True" in report
+    assert _guids(rook) == before
+    assert _build(gh, rook, ONE, overwrite=True).startswith("BUILT") and len(_guids(rook)) == 2
+
+
+def test_a_wire_into_an_unfinished_build_is_not_lost(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    good, count = _guids(rook), _by_nick(rook, "count")
+
+    def join():
+        new = next(o for o in rook.doc.Objects if o.InstanceGuid not in good and o.kind == "component")
+        wire(count, 0, new, 0)
+
+    rook.after_edit = join
+    assert _build(gh, rook, ONE).startswith("NOT BUILT.")
+    rook.after_edit, before = None, _guids(rook)
+    assert len(before) == 4
+    assert _build(gh, rook, ONE).startswith("NOT BUILT, the canvas is unchanged")
+    assert _guids(rook) == before
+
+
+def test_a_part_that_survives_a_failed_cleanup_keeps_the_users_changes(gh) -> None:
+    rook = FakeRook()
+    record = rook.doc.UndoUtil.RecordRemoveObjectEvent
+
+    def fails(*_):
+        raise RuntimeError("busy")
+
+    rook.doc.UndoUtil.RecordRemoveObjectEvent, rook.edit_fault = fails, "late"
+    assert _build(gh, rook, ONE).startswith("NOT BUILT")
+    rook.doc.UndoUtil.RecordRemoveObjectEvent = record
+    _by_nick(rook, "count").Slider.Value = 7
+    before = _guids(rook)
+    assert len(before) == 2
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "is now 7" in report
+    assert _guids(rook) == before
+
+
+def test_a_lost_build_whose_parts_are_all_gone(gh) -> None:
+    rook = FakeRook()
+    run = _cut_off(rook)
+    _build(gh, rook, ONE)
+    rook.canvas.run = run
+    rook.canvas.sticky.clear()
+    rook.doc.Objects.clear()
+    assert "Nothing of it is on the canvas" in _check(gh)
+    assert _build(gh, rook, ONE).startswith("BUILT")
+
+
+def test_parts_that_could_not_be_looked_up_are_not_called_present(gh) -> None:
+    rook = FakeRook()
+    find = rook.doc.FindObject
+
+    def fails(guid, top):
+        if not rook.doc.Objects:
+            raise RuntimeError("busy")
+        return find(guid, top)
+
+    rook.doc.FindObject, rook.edit_fault = fails, "late"
+    assert "possibly still on the canvas" in _build(gh, rook, ONE)
+
+
+def test_a_call_from_another_event_loop_waits_for_the_whole_queue(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    other = []
+
+    async def yielding(name, args):  # so that the second call gets into the queue
+        await asyncio.sleep(0)
+        return await rook(name, args)
+
+    async def first():
+        report = str(await gh.build(ONE))
+        with concurrent.futures.ThreadPoolExecutor() as pool:  # this call has ended, the next one did not go on yet
+            other.append(str(pool.submit(lambda: asyncio.run(gh.build(TWO))).result()))
+        return report
+
+    async def queue():
+        return [str(r) for r in await asyncio.gather(first(), gh.build(ONE))]
+
+    gh._caller = yielding
+    assert all(r.startswith("BUILT") for r in asyncio.run(queue()))
+    assert "still running" in other[0]
+    assert len(rook.doc.Objects) == 2
 
 
 def test_a_change_during_the_build_is_not_lost_either(gh) -> None:

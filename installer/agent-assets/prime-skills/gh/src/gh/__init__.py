@@ -8,6 +8,7 @@ import functools
 import json
 import math
 import re
+import threading
 import uuid
 from pathlib import Path
 
@@ -416,7 +417,7 @@ def _layout(g, top=60):
 
 
 # ---------------------------------------------------------------- build and check
-_lock = None
+_lock, _queue, _guard = None, [None, 0], threading.Lock()       # whose event loop it is, and how many calls run or wait there
 
 
 def _one_at_a_time(f):
@@ -425,9 +426,15 @@ def _one_at_a_time(f):
     async def g(*a, **k):
         global _lock
         loop = asyncio.get_running_loop()
-        if _lock and _lock[0] is not loop and _lock[1].locked(): return Report("NOT DONE, nothing was changed. Another call of gh.build() or gh.check() is still running. Wait for it.")
-        if not _lock or _lock[0] is not loop: _lock = (loop, asyncio.Lock())
-        async with _lock[1]: return await f(*a, **k)
+        with _guard:
+            if _queue[0] is not loop:
+                if _queue[1]: return Report("NOT DONE, nothing was changed. Another call of gh.build() or gh.check() is still running. Wait for it.")
+                _queue[0], _lock = loop, asyncio.Lock()
+            _queue[1] += 1; lock = _lock
+        try:
+            async with lock: return await f(*a, **k)
+        finally:
+            with _guard: _queue[1] -= 1
     return g
 
 
@@ -436,6 +443,7 @@ async def build(program, overwrite=False):
     """Build a whole definition from a text program, replacing the one this skill built before. Returns the same report as check().
 
     overwrite: also undo what the user changed in the previous build by hand. Only if the user agreed."""
+    if not isinstance(overwrite, bool): return Report("NOT BUILT, the canvas is unchanged. overwrite must be True or False, without quotes.")
     program = re.sub(r"^\s*```\w*\n|\n```\s*$", "", program)
     try: tree = _merge(ast.parse(program))
     except SyntaxError as e: return Report(f"NOT BUILT, the canvas is unchanged.\nline {e.lineno}: {e.msg}: {(e.text or '').strip()[:100]}")
@@ -459,8 +467,8 @@ async def build(program, overwrite=False):
                       + _wires(look["outside"], before) + "\nChange the existing components with Rook's gh_edit instead, or ask the user to disconnect them first.")
     undone = _undone(before, look["state"], g) if before and not overwrite else []
     if undone:
-        return Report("NOT BUILT, the canvas is unchanged. The previous build was changed after it was made, by the user or with another tool, and this program would undo that:\n  " + "\n  ".join(undone)
-                      + "\nTake it over into the program, under the same variable names, and build again. If that is not possible, ask the user. Only if they agree to lose it: gh.build(program, overwrite=True)")
+        return Report("NOT BUILT, the canvas is unchanged. Replacing the previous build could undo what the user, or another tool, changed in it after it was made:\n  " + "\n  ".join(undone)
+                      + "\nTake each change over into the program, under the same variable names, and build again. Where that is not possible, ask the user. Only if they agree to lose it: gh.build(program, overwrite=True)")
     pos = _layout(g, 60 if look["bottom"] is None else look["bottom"] + 80); T = {n: f"T{i + 1}" for i, n in enumerate(g.nodes)}; create = []
     for n, x in g.nodes.items():
         c = {"temp_id": T[n], "pos": pos[n]}
@@ -511,16 +519,17 @@ async def _settle(doc, r=None):
         _builds[doc] = {"ids": ids, "graph": g, "stray": r["left"], "state": r.get("state", {})}
         return Report(f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires.\n" + _text_of(r, g, ids, ()))
     if stop == "unknown":       # nothing may be removed. A later build must not replace either of them with errors
-        alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "good": [*_good(before), new], "state": {**r.get("state", {}), **(before or {}).get("state", {})}}
+        alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "good": [*_good(before), new], "state": (before or {}).get("state", {})}     # how the new ones were left is not known
         if not alive: del _builds[doc]
         elif before and set(before["ids"].values()) & set(alive): _builds[doc] = {**before, **there, "stray": [i for i in alive if i not in before["ids"].values()]}
         else: _builds[doc] = {"ids": ids, "graph": g, **there}
-        n = len(set(new) & set(alive))
-        return Report("It is NOT KNOWN whether the build was finished: Rhino has no record of it. Nothing more was removed. " + (
-            f"On the canvas are {n} of its {len(new)} components and {len(alive) - n} of the build before. gh.check() now shows {'the build before' if _builds[doc]['ids'] != ids else 'this one'}. Tell the user." if "alive" in r else "Its document is closed."))
+        n = len(set(new) & set(alive)); sure = "possibly " if r.get("doubt") else ""
+        says = "Its document is closed." if "alive" not in r else "Nothing of it is on the canvas any more, nor of a build before." if not alive else (
+            f"On the canvas are {sure}{n} of its {len(new)} components and {len(alive) - n} of the build before. gh.check() now shows {'the build before' if _builds[doc]['ids'] != ids else 'this one'}. Tell the user.")
+        return Report("It is NOT KNOWN whether the build was finished: Rhino has no record of it. Nothing more was removed. " + says)
     if before: _builds[doc] = before
     else: del _builds[doc]
-    off, left = _off(doc, new, r), _left(r); r["leftover"] = 0
+    off, left = _off(doc, new, r, stop == "never ran"), _left(r); r["leftover"] = 0
     if stop == "outside": why = "The user has wired something to the previous build meanwhile:\n" + _wires(r["outside"], before)
     elif stop == "errors": why = "They gave errors, and " + ("a build without errors" if before.get("good") else "the previous build has none, so it") + " stays. Fix them and build again. The new parts gave:\n" + _text_of(r, g, ids, ())
     elif stop == "unsolved": why = "The calculation was interrupted, so nothing is known about the new parts:\n" + _text_of(r, g, ids, ())
@@ -541,20 +550,34 @@ def _kept(before, alive):
 
 def _undone(b, now, g):
     """What was changed in the previous build since it was made and is not in the new program."""
-    name = {i: n for n, i in b["ids"].items()}; was = b.get("state", {}); out = []
-    num = lambda x: f"{x:g}"
+    name = {i: n for n, i in b["ids"].items()}; was = b.get("state", {}); out = []; unsure = []; unread = []
+    num = lambda x: f"{x:.15g}"
+    same = lambda x, y: math.isclose(float(x), y, rel_tol=1e-9, abs_tol=1e-12)
+    def held(port, plain):
+        """Whether the program puts exactly these values into this input."""
+        feeds = [g.nodes[a] for a, _, m, j in g.wires if (m, j) == port]
+        if plain is None or len(feeds) != 1 or feeds[0]["kind"] != "panel": return False
+        text = feeds[0]["text"].split("\n") if feeds[0]["items"] else [feeds[0]["text"]]
+        def equal(t, v):
+            if isinstance(v, str): return t == v
+            if isinstance(v, bool): return t.strip().lower() == str(v).lower()
+            try: return same(t, v)
+            except ValueError: return False
+        return len(text) == len(plain) and all(map(equal, text, plain))
+    def values(d): return ("empty" if not d["count"] else ", ".join(d["show"]) + (f" and {d['count'] - len(d['show'])} more" if d["count"] > len(d["show"]) else "") + ("" if "plain" in d else " (a program cannot hold these)")) if d else "empty"
     def port(i, k, side):
         n = name.get(i)
         x = b["graph"].nodes[n] if n else None
         ps = _names(_info[x["entry"]["guid"]]["i" if side == "I" else "o"], side) if x and x["kind"] == "comp" else []
         return (n or "a leftover component") + (f".{ps[k]}" if k < len(ps) and (side == "I" or len(ps) > 1) else "")
-    for i, old in was.items():
-        if i not in now: continue
-        new, n = now[i], name.get(i, "a leftover component"); x = g.nodes.get(n, {})
+    for i, new in now.items():      # what is there now decides: nothing is replaced without knowing how it was left
+        old, n = was.get(i), name.get(i, "a leftover component"); x = g.nodes.get(n, {})
+        if not new or not old: (unsure if new else unread).append(n); continue
         if old.get("value") != new.get("value"):
             v = new["value"]
             if isinstance(v, list):
-                if x.get("kind") != "slider" or any(abs(float(x[k]) - y) > 1e-6 for k, y in zip(("value", "min", "max"), v)): out.append(f"{n} is now {num(v[0])}, range {num(v[1])} to {num(v[2])} (it was {num(old['value'][0])}, range {num(old['value'][1])} to {num(old['value'][2])})")
+                if any(a != c and not (x.get("kind") == "slider" and same(x[k], c)) for k, a, c in zip(("value", "min", "max"), old["value"], v)):
+                    out.append(f"{n} is now {num(v[0])}, range {num(v[1])} to {num(v[2])} (it was {num(old['value'][0])}, range {num(old['value'][1])} to {num(old['value'][2])})")
             elif isinstance(v, bool):
                 if x.get("value") is not v: out.append(f"{n} is now {v}")
             elif x.get("text") != v: out.append(f"the text of {n} is now {json.dumps(v)[:200]}")
@@ -564,11 +587,17 @@ def _undone(b, now, g):
                 added = w in q["from"]
                 if not added and w[0] not in now: continue       # its source was deleted
                 if ((name.get(w[0]), w[1], name.get(i), k) in g.wires) != added: out.append(f"the wire {port(*w, 'O')} -> {port(i, k, 'I')} was {'added' if added else 'removed'}")
-            if p["data"] != q["data"] and not any((m, j) == (n, k) and g.nodes[a].get("text", "").split("\n") == q["data"] for a, _, m, j in g.wires): out.append(f"the value set in {port(i, k, 'I')} is now {', '.join(q['data'] or ['empty'])[:200]}")
+            if p["from"] != q["from"]:
+                want, have = [(a, o) for a, o, m, j in g.wires if (m, j) == (n, k)], [(name.get(w[0]), w[1]) for w in q["from"]]
+                if [w for w in want if w in have] != [w for w in have if w in want]: out.append(f"the order of the wires into {port(i, k, 'I')} is now {', '.join(port(*w, 'O') for w in q['from'])}")
+            if p["data"] != q["data"] and not held((n, k), (q["data"] or {}).get("plain")): out.append(f"the value set in {port(i, k, 'I')} is now {values(q['data'])}")
             if p["how"] != q["how"]: out.append(f"{port(i, k, 'I')} is now set to: {q['how']} (it was: {p['how']})")
         for k, (p, q) in enumerate(zip(old["out"], new["out"])):
             if p != q: out.append(f"{port(i, k, 'O')} is now set to: {q} (it was: {p})")
         if len(old["in"]) != len(new["in"]) or len(old["out"]) != len(new["out"]): out.append(f"{n} has other inputs or outputs now")
+    count = lambda L: ", ".join(dict.fromkeys(L))
+    if unsure: out.append(f"{count(unsure)}: it is not known how the skill left them, so a change cannot be ruled out. Ask the user")
+    if unread: out.append(f"{count(unread)}: could not be read just now. Try again first")
     return out
 
 
@@ -594,13 +623,14 @@ async def _discard(doc, ids, before):
     return t + (". " + _left(r).strip().rstrip(".") if _left(r) else "")
 
 
-def _off(doc, ids, r):
-    """What became of the parts of a failed build. Those still there stay ours, so the next build there removes them."""
+def _off(doc, ids, r, late=False):
+    """What became of the parts of a failed build. Those still there stay ours, so the next build there removes them, if nobody changed them."""
     stay = r.get("stay", ids)
     if stay: _builds.setdefault(doc, {"ids": {}, "graph": None, "stray": []})["stray"] += stay
     if stay: _builds[doc]["state"] = {**_builds[doc].get("state", {}), **r.get("state", {})}
     if "stay" not in r: t = ", but their document is closed now" if r.get("closed") else ", and it is NOT KNOWN whether they were taken off again"
-    elif stay: t = f"; {len(stay)} of them could not be taken off again and are still on the canvas"
+    elif stay and late: t = f"; {len(stay)} of them were left on the canvas, because the user may have changed them by now"
+    elif stay: t = f"; {len(stay)} of them could not be taken off again and are {'possibly ' if r.get('doubt') else ''}still on the canvas"
     else: t = ", and they were taken off again" if r["found"] else ", and are no longer on the canvas"
     E = r.get("elsewhere")
     if E: t += f"; there are also some in {'another open copy' if len(E) == 1 else str(len(E)) + ' other open copies'} of this file: {', '.join(map(str, E))}. Those were left alone. Tell the user"
@@ -633,7 +663,7 @@ async def _ask(doc, job, names=()):
 
 def _left(r):
     n = r.get("leftover")
-    return f"{'POSSIBLY ' if r.get('doubt') else ''}STILL ON THE CANVAS: {n} component{'s' if n > 1 else ''} from another build with this skill, not part of this report. The next finished build tries again to remove them.\n" if n else ""
+    return f"{'POSSIBLY ' if r.get('doubt') else ''}STILL ON THE CANVAS: {n} component{'s' if n > 1 else ''} from another build with this skill, not part of this report. The next finished build removes them, unless they may have been changed by hand.\n" if n else ""
 
 
 def _text_of(r, g, ids, names):
