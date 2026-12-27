@@ -200,7 +200,8 @@ Each conversation uses one exact, manifest-verified Prime runtime. New
 conversations read and validate `prime/current.json` once, then record that runtime
 ID; reopen uses the recorded runtime. RookChat supplies a service-owned ACP MCP
 declaration named exactly `rook`, injects the strictly decoded verified contents of
-`rook-full/SKILL.md`, and excludes ambient Prime project resources. Prime owns
+`rook-full/SKILL.md` and, when the runtime carries it, `gh/SKILL.md` (the skill that
+builds a new Grasshopper definition from a short text program), and excludes ambient Prime project resources. Prime owns
 credentials. RookChat neither reads nor forwards Rook's legacy `.env` credentials;
 users authenticate by opening Prime interactively and running `/login` there.
 

@@ -81,7 +81,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise artifact.RuntimeUnavailable("reviewed source identity or cleanliness differs")
         if args.output.exists() or args.output.is_symlink():
             raise artifact.RuntimeUnavailable("identity report already exists")
-        for relative in ("mcp_server/src/rook", "installer/agent-assets/prime-skills/rook-full"):
+        for relative in ("mcp_server/src/rook", "installer/agent-assets/prime-skills"):
             if git(source, "rev-parse", f"{expected}:{relative}") != git(source, "rev-parse", f"{verifier_commit}:{relative}"):
                 raise artifact.RuntimeUnavailable("product or skill tree differs between reviewed commits")
         # Verify the Rook verifier itself against the admitted checkout before
@@ -140,6 +140,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         installed_skill = artifact.payload_rows(verified.root / "skills/rook-full")
         if skill_rows != installed_skill:
             raise artifact.RuntimeUnavailable("installed Rook skill differs from reviewed source")
+        grasshopper_skill = verified.root / "skills/gh"
+        # Schema 1 payloads predate this skill; schema 2 releases must carry it.
+        if verified.manifest["schemaVersion"] == 2 or grasshopper_skill.exists():
+            source_skill = source / "installer/agent-assets/prime-skills/gh"
+            if not grasshopper_skill.is_dir() or artifact.payload_rows(source_skill) != artifact.payload_rows(grasshopper_skill):
+                raise artifact.RuntimeUnavailable("installed Grasshopper skill differs from reviewed source")
         if artifact.read_current_runtime_id(prime) != runtime_id or git(source, "rev-parse", "HEAD") != verifier_commit or git(source, "status", "--porcelain"):
             raise artifact.RuntimeUnavailable("identity changed during installed verification")
         schema = verified.manifest["schemaVersion"]
@@ -183,6 +189,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         else:
             raise artifact.RuntimeUnavailable("unsupported runtime schemaVersion")
+        if grasshopper_skill.exists():
+            paths["grasshopperSkill"] = str(grasshopper_skill)
         report = {
             "sourceCommit": expected,
             "verifierCommit": verifier_commit,

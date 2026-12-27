@@ -678,6 +678,52 @@ def test_adoption_keeps_historical_selection_and_configuration_binding(tmp_path,
     assert catalog.latest().runtime_id == new_id
 
 
+def _v2_contract(tmp_path: Path, extra: dict[str, bytes]):
+    install_root = tmp_path / "prime"
+    kernel_root = install_root / "kernel-venvs" / ("A" * 64)
+    (kernel_root / "Scripts").mkdir(parents=True)
+    (kernel_root / "Scripts/python.exe").write_bytes(b"cpython-3.11.9 fixture")
+    artifact.write_kernel_env_manifest(kernel_root, kernel_env_id="A" * 64, kernel_lock_sha256="B" * 64)
+    incoming, runtime_id = materialize_v2(
+        install_root / ".incoming/v2",
+        files={**PAYLOAD_V2, **extra},
+        kernel_env_id="A" * 64,
+        kernel_lock_sha256="B" * 64,
+    )
+    artifact.promote_incoming_runtime(incoming, install_root)
+    return load_and_verify_runtime(install_root, runtime_id)
+
+
+def _skill_args(contract, tmp_path: Path) -> tuple[list[str], str]:
+    argv = build_prime_argv(contract, tmp_path / "s.jsonl", None, None, False, daemon_socket=r"\\.\pipe\t")
+    return [argv[i + 1] for i, v in enumerate(argv) if v == "--skill"], _pair(argv, "--append-system-prompt")
+
+
+def test_the_grasshopper_skill_is_loaded_and_its_text_is_in_the_prompt(tmp_path: Path) -> None:
+    contract = _v2_contract(tmp_path, {"skills/gh/SKILL.md": b"# Grasshopper from text\n"})
+    skills, prompt = _skill_args(contract, tmp_path)
+    assert skills == [str(contract.goal_skill_path), str(contract.rook_skill_path), str(contract.grasshopper_skill_path)]
+    assert contract.grasshopper_skill_path == contract.rook_skill_path.parent / "gh"
+    assert prompt == "# Rook Full\n\n# Grasshopper from text\n"
+
+
+def test_an_installed_runtime_without_the_grasshopper_skill_still_launches(tmp_path: Path) -> None:
+    contract = _v2_contract(tmp_path, {})
+    skills, prompt = _skill_args(contract, tmp_path)
+    assert contract.grasshopper_skill_path is None
+    assert skills == [str(contract.goal_skill_path), str(contract.rook_skill_path)]
+    assert prompt == "# Rook Full\n"
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [(b"x" * (16 * 1024 + 1), "root_skill_too_large"), (b"\xff", "root_skill_invalid_utf8")],
+)
+def test_an_unusable_grasshopper_skill_is_refused_at_packaging(tmp_path: Path, data: bytes, reason: str) -> None:
+    with pytest.raises(RuntimeUnavailable, match=reason):
+        _v2_contract(tmp_path, {"skills/gh/SKILL.md": data})
+
+
 def test_v2_runtime_contract_argv_and_scrubbed_environment(tmp_path: Path) -> None:
     install_root = tmp_path / "prime"
     kernel_env_id = "A" * 64

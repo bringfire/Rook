@@ -574,6 +574,7 @@ or as `PrimeRuntimePayload` in the release build (see *Building the Installer*).
    Python) giving it that zip and SHA, the pinned `uv` Windows archive and its two
    license files from the `uv` repository at the pinned version,
    `third_party/prime-agent/LICENSE`, `installer/agent-assets/prime-skills/rook-full`,
+   (for `--schema-version 2`) `--grasshopper-skill installer/agent-assets/prime-skills/gh`,
    and an empty `runtimes` output directory. Verify the result with the same
    `prime_runtime_artifact verify` command, publish the archive as a release asset,
    and update the pin. `mcp_server/tests/test_prime_runtime_source_pin.py` fails until

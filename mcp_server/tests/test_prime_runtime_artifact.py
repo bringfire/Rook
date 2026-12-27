@@ -58,8 +58,8 @@ def metadata(files: dict[str, bytes] | None = None):
     return artifact.RuntimeManifestMetadata(1, "0.12.1", subtree_id(PAYLOAD if files is None else files, "skills/rook-full/"))
 
 
-def materialize(root: Path) -> tuple[Path, str]:
-    write_payload(root)
+def materialize(root: Path, files: dict[str, bytes] | None = None) -> tuple[Path, str]:
+    write_payload(root, PAYLOAD if files is None else files)
     return root, artifact.create_runtime_manifest(root, metadata())
 
 

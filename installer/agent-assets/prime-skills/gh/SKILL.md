@@ -1,0 +1,66 @@
+---
+name: gh
+description: Build and check a new Grasshopper definition from a short text program. Use for every request to create a definition from native components, and to change one this skill built in this conversation.
+---
+
+# Grasshopper from a text program
+
+`gh` is already installed in the Python REPL. It has three commands:
+
+```python
+import gh
+print(await gh.ports("Series", "Divide Curve", "Loft"))   # exact inputs and outputs, many at once
+print(await gh.build("""..."""))                           # build the whole definition, solve it, report
+print(await gh.check("ribs", set={"count": 24}))           # look closer, or try a control value
+```
+
+## When not to use it
+
+- To change a definition `gh` did not build in this conversation, such as the user's own, use Rook's `gh_snapshot` and `gh_edit`. `gh.build` never touches it: it puts new work below what is already on the canvas.
+- For script or Chirp components, clusters and saved files, use Rook's own tools.
+- `gh` forgets its build when the Python session restarts. Then remove the old components with `gh_edit` before building again, or there will be two copies.
+- A readonly conversation refuses it.
+
+## Way of working
+
+1. Decide the stages of the definition: controls, layout, geometry, result.
+2. Call `gh.ports(...)` ONCE with every component you plan to use. You do not need to search first: write the names you know, and a wrong name comes back with the closest real ones.
+3. Write the program and call `gh.build(...)`.
+4. Read the report: counts, sizes, boxes, closed or open. Compare them with numbers you work out yourself from the request. "0 errors" only means it ran.
+5. Fix the program and build again. Each `gh.build` replaces the whole previous build, so always pass the complete program.
+6. Try each control with `gh.check(set={...})` and confirm the right thing changes and nothing breaks.
+7. Stop when the numbers match the request. Say what you built, its controls and your assumptions.
+
+## The program
+
+One `name = Component(...)` per line. Component names are Grasshopper's own names without spaces.
+
+```python
+gh.build("""
+count = Slider(8, 3, 30)             # value, min, max: whole numbers give a whole-number slider
+radius = Slider(6.0, 1.0, 20.0)      # decimals give a decimal slider
+height = Slider(3.0, 0.5, 10.0)
+i = Series(0, 1, count)              # inputs in order ...
+angle = i / count * 2 * pi
+base = ConstructPoint(X=radius * Cosine(angle), Y=radius * Sine(angle), Z=0)   # ... or by name
+top = Move(base, UnitZ(height)).G    # .G picks an output; without it the first output is used
+posts = Line(base, top)
+""")
+```
+
+- `+ - * / ** % > >= < <= ==` become components. `(x, y, z)` becomes a point. `x[0]` becomes List Item. `sin cos tan sqrt abs min max` work, and so do plain number expressions such as `2 * pi / 3`.
+- A list of plain values such as `[0, 2.5, 4]` can go into any input. `Toggle(True)` is an on/off control.
+- There are no loops, functions or conditions. A component runs once for every item it is given, so feed it a list.
+- An input you leave out keeps Grasshopper's own default.
+- Every number the user should be able to change must be a `Slider`, and everything that depends on it must be computed from it.
+
+## Lists and branches
+
+- Two lists into one component are matched item by item; the shorter one repeats its last item.
+- An input marked LIST takes a whole branch at once: `Loft` or `PolyLine` makes ONE result per branch. For several results, put each group in its own branch.
+- `GraftTree(x)` puts every item in its own branch. Feeding a grafted list and a plain list together gives every combination, one branch per grafted item.
+- `CrossReference(a, b)` gives every combination in two matched flat lists, `.A` and `.B`. `a` changes fastest: with 3 and 2 items, `.A` is 0 1 2 0 1 2 and `.B` is 0 0 0 1 1 1.
+- `FlattenTree(x)` puts everything in one list. `FlipMatrix(x)` swaps rows and columns. `PartitionList(x, n)` cuts a list into branches of n.
+- The report shows branches, for example "40 point in 8 branches of 5". Check that it is what the next component needs.
+
+Angles are in radians; `Radians(x)` converts degrees.

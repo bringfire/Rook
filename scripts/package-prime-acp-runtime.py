@@ -40,7 +40,7 @@ PRIME_LICENSE_V2_SHA256 = "CAFCE18C9774A282B03EA824236BACE778F35726399EF1965F89B
 UV_LICENSE_APACHE_SHA256 = "C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4"
 UV_LICENSE_MIT_SHA256 = "860E3D7A86B84E6A7012C7A635FC64DF475CEBC6CCE34DFEB73A5982EC58176C"
 RESERVED = ("runtime-manifest.json", "skills/rook-full", "tools/uv", "notices/prime-agent")
-RESERVED_V2 = ("runtime-manifest.json", "skills/rook-full", "notices/prime-agent")
+RESERVED_V2 = ("runtime-manifest.json", "skills/rook-full", "skills/gh", "notices/prime-agent")
 REQUIRED_FILES_V2_ARCHIVE = {
     "prime-agent.exe",
     "package.json",
@@ -262,6 +262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         required=True,
     )
     parser.add_argument("--rook-skill", required=True, type=Path)
+    parser.add_argument("--grasshopper-skill", type=Path, default=None)
     parser.add_argument("--output-runtimes-root", required=True, type=Path)
     parser.add_argument("--uv-zip", type=Path, default=None)
     parser.add_argument("--uv-license-apache", type=Path, default=None)
@@ -293,6 +294,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise RuntimeUnavailable("kernelEnvId is invalid or missing")
             if not args.kernel_lock_sha256 or not ID_PATTERN.fullmatch(args.kernel_lock_sha256):
                 raise RuntimeUnavailable("kernelLockSha256 is invalid or missing")
+            if args.grasshopper_skill is None:
+                raise RuntimeUnavailable("schemaVersion 2 requires --grasshopper-skill (the Grasshopper skill)")
+            grasshopper_skill = require_direct_path(args.grasshopper_skill, directory=True)
+            if not any(row["path"] == "SKILL.md" for row in payload_rows(grasshopper_skill)):
+                raise RuntimeUnavailable("root Grasshopper skill is absent")
             expected_license_sha = PRIME_LICENSE_V2_SHA256
 
         prime_archive = bounded_file(args.prime_archive, MAX_PRIME_ZIP_BYTES)
@@ -367,6 +373,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if not (stage / "THIRD-PARTY-NOTICES.txt").is_file() and notices_txt_data is None:
                     raise RuntimeUnavailable("Prime third-party notices are absent")
                 shutil.copytree(skill, stage / "skills/rook-full")
+                shutil.copytree(
+                    grasshopper_skill,
+                    stage / "skills/gh",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
                 if notice_data is not None:
                     _write_exact_or_match(stage / "LICENSE", notice_data, "Prime LICENSE")
                 else:

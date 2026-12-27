@@ -22,7 +22,7 @@ def load_verifier():
     return module
 
 
-def fixture(tmp_path, monkeypatch, *, windows_checkout=False):
+def fixture(tmp_path, monkeypatch, *, windows_checkout=False, gh_skill=None):
     module = load_verifier()
     source = tmp_path / "source"
     installed = tmp_path / "Rook/app"
@@ -44,6 +44,9 @@ def fixture(tmp_path, monkeypatch, *, windows_checkout=False):
             path = skill / name.removeprefix("skills/rook-full/")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+    gh_source = source / "installer/agent-assets/prime-skills/gh/SKILL.md"
+    gh_source.parent.mkdir(parents=True)
+    gh_source.write_bytes(b"# GH\n")
     (source / "mcp_server/pyproject.toml").write_text('[project]\nversion="1.2.3"\n')
     subprocess.run(["git", "init", "-q", str(source)], check=True)
     subprocess.run(["git", "-C", str(source), "config", "core.autocrlf", "true" if windows_checkout else "false"], check=True)
@@ -57,7 +60,8 @@ def fixture(tmp_path, monkeypatch, *, windows_checkout=False):
         subprocess.run(["git", "-C", str(source), "checkout-index", "--", "mcp_server/src/rook/__main__.py"], check=True)
     (installed / "mcp_server").mkdir(parents=True)
     shutil.copytree(package, site / "rook")
-    incoming, runtime_id = materialize(installed / "prime/.incoming/fixture")
+    files = {**PAYLOAD, **({} if gh_skill is None else {"skills/gh/SKILL.md": gh_skill})}
+    incoming, runtime_id = materialize(installed / "prime/.incoming/fixture", files)
     artifact.promote_incoming_runtime(incoming, installed / "prime")
     (installed / "python-runtime-manifest.json").write_text(json.dumps({"rook_git_sha": commit, "release_version": "1.2.3"}))
     chat = tmp_path / "plugin/net8.0/RookChatService.json"
@@ -139,6 +143,17 @@ def test_failed_comparison_never_publishes_report(tmp_path, monkeypatch, damage)
     else: Path(origins["serviceOrigin"]).write_bytes(b"stale installed code")
     assert module.main(argv) != 0
     assert not report.exists()
+
+
+@pytest.mark.parametrize(("installed_skill", "code"), [(b"# GH\n", 0), (b"# something else\n", 1)])
+def test_the_installed_grasshopper_skill_must_match_the_source(tmp_path, monkeypatch, capsys, installed_skill, code):
+    module, argv, *_, report, _, _, runtime_id = fixture(tmp_path, monkeypatch, gh_skill=installed_skill)
+    assert module.main(argv) == code
+    if code:
+        assert "Grasshopper skill differs" in capsys.readouterr().err
+        assert not report.exists()
+    else:
+        assert json.loads(report.read_bytes())["paths"]["grasshopperSkill"].endswith("gh")
 
 
 def large_manifest(installed):

@@ -21,6 +21,7 @@ final runtime publication and `current.json`; file-copy rules never write them.
 | `skills/goal/SKILL.md` | Complete upstream skills |
 | `dist/prime-agent-runtime/**` *(Prime schema v1)* / `prime-agent-runtime/**` *(Prime schema v2)* | Complete upstream Python runtime subtree |
 | `skills/rook-full/**` | Tracked Rook Markdown skill |
+| `skills/gh/**` | Tracked Grasshopper text-program skill (schema 2 runtimes) |
 | `tools/uv/uv.exe` *(Prime schema v1)* | Preadmitted official uv archive |
 | `tools/uv/LICENSE-APACHE` and `tools/uv/LICENSE-MIT` *(Prime schema v1)* | Preadmitted uv notices |
 | `notices/prime-agent/LICENSE` *(v1 & v2)* and `notices/prime-agent/THIRD-PARTY-NOTICES.txt` *(Prime schema v2)* | Reviewed tracked Prime legal notices |

@@ -29,6 +29,7 @@ UV_SOURCE = "https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-
 UV_ARCHIVE_SHA256 = "B23350C79E8AD0192B8124AF13A0F17E8D4E4549524785E1AEF389AE5A06990E"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_ROOT_SKILL_UTF8_BYTES = 16 * 1024
+GRASSHOPPER_SKILL_FILE = "skills/gh/SKILL.md"
 MAX_FILE_ROWS = 100_000
 ID_PATTERN = re.compile(r"[A-F0-9]{64}\Z")
 COMMIT_PATTERN = re.compile(r"[a-f0-9]{40}\Z")
@@ -88,6 +89,7 @@ class VerifiedRuntimePayload:
     runtime_id: str
     manifest: Mapping[str, object]
     rook_skill_system_prompt: str
+    grasshopper_skill_system_prompt: str | None = None
 
 
 def canonical_json_bytes(value: object) -> bytes:
@@ -302,14 +304,14 @@ def _validate_manifest(manifest: Mapping, rows: list[dict[str, object]]) -> None
         raise RuntimeUnavailable("runtime field schemaVersion is unsupported")
 
 
-def _verified_root_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> str:
+def _verified_skill_text(root: Path, rows: Sequence[Mapping[str, object]], relative: str) -> str:
     try:
-        path = require_direct_path(root / "skills/rook-full/SKILL.md")
+        path = require_direct_path(root / relative)
         with path.open("rb") as stream:
             data = stream.read(MAX_ROOT_SKILL_UTF8_BYTES + 1)
         if len(data) > MAX_ROOT_SKILL_UTF8_BYTES:
             raise RuntimeUnavailable("root_skill_too_large")
-        row = next(row for row in rows if row["path"] == "skills/rook-full/SKILL.md")
+        row = next(row for row in rows if row["path"] == relative)
         if len(data) != row["bytes"] or sha256_bytes(data) != row["sha256"]:
             raise RuntimeUnavailable("root Rook skill changed after verification")
         return data.decode("utf-8", "strict")
@@ -319,9 +321,21 @@ def _verified_root_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> st
         raise RuntimeUnavailable("root Rook skill is unavailable") from exc
 
 
+def _verified_root_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> str:
+    return _verified_skill_text(root, rows, "skills/rook-full/SKILL.md")
+
+
+def _verified_grasshopper_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> str | None:
+    """Text of the `gh` skill, or None for a payload packaged before it existed."""
+    if not any(row["path"] == GRASSHOPPER_SKILL_FILE for row in rows):
+        return None
+    return _verified_skill_text(root, rows, GRASSHOPPER_SKILL_FILE)
+
+
 def _write_manifest_file(root: Path, manifest: Mapping[str, object], rows: list[dict[str, object]]) -> str:
     _validate_manifest(manifest, rows)
     _verified_root_skill(root, rows)
+    _verified_grasshopper_skill(root, rows)
     data = canonical_json_bytes(manifest)
     if len(data) > MAX_MANIFEST_BYTES:
         raise RuntimeUnavailable("runtime manifest exceeds byte limit")
@@ -449,7 +463,9 @@ def verify_runtime_payload(runtime_root: Path, expected_runtime_id: str | None =
             raise RuntimeUnavailable("runtime_id differs from manifest")
         rows = payload_rows(root)
         _validate_manifest(manifest, rows)
-        return VerifiedRuntimePayload(root, runtime_id, manifest, _verified_root_skill(root, rows))
+        return VerifiedRuntimePayload(
+            root, runtime_id, manifest, _verified_root_skill(root, rows), _verified_grasshopper_skill(root, rows)
+        )
     except OSError as exc:
         raise RuntimeUnavailable("runtime payload cannot be read") from exc
 
