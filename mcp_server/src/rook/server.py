@@ -3851,7 +3851,10 @@ def _project_gh_batch_component_info_result(
         return result
 
     data = result.get("data")
-    if type(data) is not dict or set(data) != {"count", "errors", "results"}:
+    # A document-locked target stamps its ghDocumentId on every answer; custody reads it later.
+    if type(data) is not dict or set(data) - {"ghDocumentId"} != {"count", "errors", "results"}:
+        return malformed
+    if "ghDocumentId" in data and not _is_canonical_lower_guid(data["ghDocumentId"]):
         return malformed
     count = data["count"]
     errors = data["errors"]

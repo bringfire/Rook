@@ -1,0 +1,111 @@
+"""Local model servers must never be sent an assistant message with null content."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from rook.agent.chat.configuration_storage import admit_configuration_storage
+from rook.agent.chat.local_replay import config_lock_path, ensure_local_replay
+
+FLAG = "requiresAssistantAfterToolResult"
+
+
+def _config(tmp_path: Path, providers: dict) -> tuple[Path, Path]:
+    config = tmp_path / "prime-config"
+    admit_configuration_storage(config)
+    config.mkdir(exist_ok=True)
+    (config / "models.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+    return config, tmp_path / "locks"
+
+
+def _provider(url: str, **extra) -> dict:
+    return {"baseUrl": url, "api": "openai-completions", "models": [{"id": "m"}], **extra}
+
+
+def _saved(config: Path) -> dict:
+    return json.loads((config / "models.json").read_text(encoding="utf-8"))["providers"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:1234/v1",
+        "http://[::1]:8080/v1",
+        "http://192.168.1.20:11434/v1",
+        "http://studio.local:8000/v1",
+        "http://macbook:11434/v1",
+    ],
+)
+def test_local_servers_get_the_setting_and_keep_everything_else(tmp_path, url):
+    entry = _provider(url, headers={"X-Test": "kept"}, compat={"supportsReasoningEffort": True})
+    config, locks = _config(tmp_path, {"p": entry})
+
+    assert ensure_local_replay(config, locks) is True
+
+    saved = _saved(config)["p"]
+    assert saved.pop("compat") == {"supportsReasoningEffort": True, FLAG: True}
+    assert saved == {k: v for k, v in entry.items() if k != "compat"}
+    admit_configuration_storage(config)
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+    assert list(locks.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _provider("https://openrouter.ai/api/v1"),
+        _provider("https://api.example.com/v1"),
+        {**_provider("http://127.0.0.1:9/v1"), "api": "anthropic-messages"},
+        _provider("http://127.0.0.1:11434/v1", compat={FLAG: False}),
+        _provider("http://127.0.0.1:11434/v1", compat={FLAG: True}),
+        {"models": [{"id": "m"}]},
+        "not an object",
+    ],
+)
+def test_everything_else_is_left_byte_for_byte(tmp_path, entry):
+    config, locks = _config(tmp_path, {"p": entry})
+    before = (config / "models.json").read_bytes()
+
+    assert ensure_local_replay(config, locks) is False
+    assert (config / "models.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}'])
+def test_missing_or_unreadable_settings_are_left_to_prime(tmp_path, text):
+    config, locks = _config(tmp_path, {})
+    path = config / "models.json"
+    path.unlink()
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+
+    assert ensure_local_replay(config, locks) is False
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == text
+
+
+def test_a_save_in_progress_is_never_overwritten(tmp_path):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+
+    assert ensure_local_replay(config, locks, wait_seconds=0.1) is False
+    assert (config / "models.json").read_bytes() == before
+    assert held.is_dir()
+
+
+def test_a_lock_left_by_a_crash_does_not_block_forever(tmp_path):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+    old = time.time() - 60
+    os.utime(held, (old, old))
+
+    assert ensure_local_replay(config, locks, wait_seconds=0.1) is True
+    assert _saved(config)["p"]["compat"][FLAG] is True
+    assert not held.exists()

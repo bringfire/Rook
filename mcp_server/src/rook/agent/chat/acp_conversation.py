@@ -26,6 +26,7 @@ from .acp_presentation import (
 )
 from .acp_process import OwnedAcpProcess, PrimeLaunch
 from .configuration_storage import ConfigurationStorageRefused, admit_configuration_storage
+from .local_replay import ensure_local_replay
 from .acp_storage import (
     AssociationStore,
     ConversationAssociation,
@@ -250,7 +251,13 @@ class PreparedV2AcpLaunch:
         try:
             if self.daemon_manager is None:
                 raise RuntimeUnavailable("private daemon manager is unavailable")
-            admit_configuration_storage(self.daemon_manager.data_root / "prime-config")
+            data_root = self.daemon_manager.data_root
+            admit_configuration_storage(data_root / "prime-config")
+            await asyncio.to_thread(
+                ensure_local_replay,
+                data_root / "prime-config",
+                data_root / "rookchat/acp/v1/prime-auth-locks",
+            )
             daemon_gen = await self.daemon_manager.ensure_running(self.contract)
             argv = build_prime_argv(
                 self.contract,
