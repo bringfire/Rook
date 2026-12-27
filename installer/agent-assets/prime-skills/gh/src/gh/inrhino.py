@@ -4,7 +4,8 @@ clr.AddReference("Grasshopper")
 import Grasshopper as G, Rhino, System
 import Rhino.Geometry as rg
 JOB = json.loads(r'''@@JOB@@''')
-d = G.Instances.ActiveCanvas.Document
+canvas = G.Instances.ActiveCanvas
+d = canvas.Document if canvas is not None else None
 L = G.Kernel.GH_RuntimeMessageLevel
 
 
@@ -77,24 +78,27 @@ def output(p, deep):
         bb = rg.BoundingBox.Empty
         for x in geo: bb.Union(x.Boundingbox)
         r["box"] = [xyz(bb.Min), xyz(bb.Max)]
-        cs = [as_curve(x) for x in geo[:300]]
+        cs = [as_curve(x) for x in geo]
         cs = [c for c in cs if c is not None]
-        if cs:
-            r["length"] = rng([c.GetLength() for c in cs])
+        if cs:      # counts cover everything; slow measurements stop early and say so
+            r["length"] = rng([c.GetLength() for c in cs[:300]])
+            if len(cs) > 300: r["length_of"] = [300, len(cs)]
             r["closed"] = "%d of %d" % (sum(1 for c in cs if c.IsClosed), len(cs))
-        sol = [x for x in geo[:80] if tn(x) in ("GH_Brep", "GH_Surface", "GH_Box", "GH_Mesh")]
+        sol = [x for x in geo if tn(x) in ("GH_Brep", "GH_Surface", "GH_Box", "GH_Mesh")]
         if sol:
             A = []; V = []; S = 0
-            for x in sol:
+            for i, x in enumerate(sol):
                 t = tn(x)
                 b = x.Value if t != "GH_Box" else x.Value.ToBrep()
                 solid = b.IsClosed if t == "GH_Mesh" else b.IsSolid
                 S += 1 if solid else 0
+                if i >= 80: continue
                 m = rg.AreaMassProperties.Compute(b)
                 if m: A.append(m.Area)
                 if solid:
                     m = rg.VolumeMassProperties.Compute(b)
                     if m: V.append(abs(m.Volume))
+            if len(sol) > 80: r["mass_of"] = [80, len(sol)]
             r["closed_solids"] = "%d of %d" % (S, len(sol))
             if A: r["area"] = rng(A)
             if V: r["volume"] = rng(V)
@@ -135,11 +139,98 @@ def read():
     return R
 
 
+class Stop(Exception):
+    """Nothing was changed; the text says why."""
+
+
+def outside(ids):
+    """Wires between these components and anything else on the canvas."""
+    own = set(ids); W = []
+    for g in ids:
+        o = find(g)
+        if o is None: continue
+        ins, outs = (o.Params.Input, o.Params.Output) if hasattr(o, "Params") else ([o], [o])
+        for ps, side in ((ins, "Sources"), (outs, "Recipients")):
+            for p in ps:
+                for q in getattr(p, side):
+                    t = q.Attributes.GetTopLevel.DocObject
+                    if str(t.InstanceGuid) not in own: W.append({"mine": g, "other": str(t.NickName or t.Name), "from_mine": side == "Recipients"})
+    return W
+
+
+def remove(ids):
+    """Take components off the canvas as one undo step. Returns those still there."""
+    L = System.Collections.Generic.List[G.Kernel.IGH_DocumentObject]()
+    for g in ids:
+        o = find(g)
+        if o is not None: L.Add(o)
+    if len(list(L)):
+        d.UndoUtil.RecordRemoveObjectEvent("Rook: replace the previous build", L)
+        for o in list(L): d.RemoveObject(o, False)
+    return [g for g in ids if find(g) is not None]
+
+
+def value(o):
+    return o.Slider.Value if tn(o) == "GH_NumberSlider" else o.Value
+
+
+def assign(o, v):
+    if tn(o) == "GH_NumberSlider": o.SetSliderValue(v)
+    else: o.Value = v
+    o.ExpireSolution(False)
+
+
+def solve_and_read():
+    """Try the control values in JOB, solve, read, and always put the controls back."""
+    want = []
+    for g, v in JOB.get("set", {}).items():
+        o = find(g)
+        if o is None: OUT.setdefault("gone", []).append(g)
+        else: want.append((g, o, v))
+    if OUT.get("gone"): raise Stop("gone")
+    old = []
+    try:
+        for g, o, v in want:
+            old.append((g, o, value(o)))
+            if tn(o) == "GH_NumberSlider":
+                if v < float(str(o.Slider.Minimum)) or v > float(str(o.Slider.Maximum)): OUT.setdefault("clipped", []).append(g)
+                assign(o, System.Decimal(float(v)))
+            else: assign(o, bool(v))
+        if JOB.get("fresh"):    # only our own components, and what is wired to them
+            for g in JOB["nodes"].values():
+                o = find(g)
+                if o is not None: o.ExpireSolution(False)
+        d.NewSolution(False)
+        OUT["nodes"] = read()
+        OUT["canvas_objects"] = d.ObjectCount
+    finally:
+        OUT["not_restored"] = []
+        for g, o, v in old:
+            try:
+                assign(o, v)
+                ok = value(o) == v
+            except Exception: ok = False
+            if not ok: OUT["not_restored"].append(g)
+        if old: d.NewSolution(False)
+
+
 OUT = {}
 try:
-    for g in JOB.get("remove", []):
-        o = find(g)
-        if o is not None: d.RemoveObject(o, False)
+    if d is None: raise Stop("no document")
+    # A saved copy keeps the document id and every component id; the runtime id tells it apart.
+    OUT["doc"] = "%s/%s" % (d.DocumentID, d.RuntimeID)
+    OUT["document_id"] = str(d.DocumentID)
+    if JOB.get("doc") not in (None, OUT["doc"]): raise Stop("other document")
+    OUT["paused"] = not (G.Kernel.GH_Document.EnableSolutions and d.Enabled)
+    if "builds" in JOB:     # look before building: whose wires are at stake, and where is there room
+        own = JOB["builds"].get(OUT["doc"], [])
+        OUT["outside"] = outside(own)
+        b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
+        OUT["bottom"] = float(max(b)) if b else None
+    if JOB.get("remove"):
+        OUT["outside"] = outside(JOB["remove"])
+        if OUT["outside"]: raise Stop("outside")
+        OUT["left"] = remove(JOB["remove"])
     for g in JOB.get("lists", []):
         o = find(g)
         o.Properties.Multiline = False
@@ -149,30 +240,11 @@ try:
         o.Type = G.GUI.Base.GH_SliderAccuracy.Integer if s["integer"] else G.GUI.Base.GH_SliderAccuracy.Float
         o.DecimalPlaces = 0 if s["integer"] else 3
         o.Minimum = System.Decimal(s["min"]); o.Maximum = System.Decimal(s["max"]); o.Value = System.Decimal(s["value"])
-    if JOB.get("place"):    # where the next build can go without covering anything
-        b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None]
-        OUT["bottom"] = float(max(b)) if b else None
     if JOB["nodes"]:
-        old = {}
-        for g, v in JOB.get("set", {}).items():
-            o = find(g)
-            old[g] = o.Slider.Value if tn(o) == "GH_NumberSlider" else o.Value
-            if tn(o) == "GH_NumberSlider":
-                if v < float(str(o.Slider.Minimum)) or v > float(str(o.Slider.Maximum)): OUT.setdefault("clipped", []).append(g)
-                o.SetSliderValue(System.Decimal(float(v)))
-            else: o.Value = bool(v)
-            o.ExpireSolution(False)
-        d.Enabled = True
-        d.NewSolution(bool(JOB.get("lists") or JOB.get("sliders") or JOB.get("fresh")))
-        OUT["nodes"] = read()
-        OUT["canvas_objects"] = d.ObjectCount
-        if old:
-            for g, v in old.items():
-                o = find(g)
-                if tn(o) == "GH_NumberSlider": o.SetSliderValue(v)
-                else: o.Value = v
-                o.ExpireSolution(False)
-            d.NewSolution(False)
+        if OUT["paused"]: raise Stop("paused")
+        solve_and_read()
+except Stop as e:
+    OUT["stop"] = str(e)
 except Exception:
     OUT["crash"] = traceback.format_exc()[-900:]
 print("GHJSON" + json.dumps(OUT))

@@ -694,13 +694,16 @@ def _v2_contract(tmp_path: Path, extra: dict[str, bytes]):
     return load_and_verify_runtime(install_root, runtime_id)
 
 
+GH_SKILL = {f"skills/gh/{name}": b"# gh\n" for name in ("SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py")}
+
+
 def _skill_args(contract, tmp_path: Path) -> tuple[list[str], str]:
     argv = build_prime_argv(contract, tmp_path / "s.jsonl", None, None, False, daemon_socket=r"\\.\pipe\t")
     return [argv[i + 1] for i, v in enumerate(argv) if v == "--skill"], _pair(argv, "--append-system-prompt")
 
 
 def test_the_grasshopper_skill_is_loaded_and_its_text_is_in_the_prompt(tmp_path: Path) -> None:
-    contract = _v2_contract(tmp_path, {"skills/gh/SKILL.md": b"# Grasshopper from text\n"})
+    contract = _v2_contract(tmp_path, {**GH_SKILL, "skills/gh/SKILL.md": b"# Grasshopper from text\n"})
     skills, prompt = _skill_args(contract, tmp_path)
     assert skills == [str(contract.goal_skill_path), str(contract.rook_skill_path), str(contract.grasshopper_skill_path)]
     assert contract.grasshopper_skill_path == contract.rook_skill_path.parent / "gh"
@@ -721,7 +724,14 @@ def test_an_installed_runtime_without_the_grasshopper_skill_still_launches(tmp_p
 )
 def test_an_unusable_grasshopper_skill_is_refused_at_packaging(tmp_path: Path, data: bytes, reason: str) -> None:
     with pytest.raises(RuntimeUnavailable, match=reason):
-        _v2_contract(tmp_path, {"skills/gh/SKILL.md": data})
+        _v2_contract(tmp_path, {**GH_SKILL, "skills/gh/SKILL.md": data})
+
+
+@pytest.mark.parametrize("missing", ["SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py"])
+def test_a_grasshopper_skill_with_a_missing_part_is_refused(tmp_path: Path, missing: str) -> None:
+    files = {name: data for name, data in GH_SKILL.items() if name != f"skills/gh/{missing}"}
+    with pytest.raises(RuntimeUnavailable, match="Grasshopper skill is incomplete"):
+        _v2_contract(tmp_path, files)
 
 
 def test_v2_runtime_contract_argv_and_scrubbed_environment(tmp_path: Path) -> None:

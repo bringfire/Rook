@@ -761,7 +761,7 @@ async def test_the_grasshopper_skill_works_in_the_real_kernel(
         "print('GH_FILE=' + gh.__file__)\n"
         "print(await gh.build('i = 1 +'))\n"
         "r = await gh._call('rook_tools_read', {'name': 'gh_status'})\n"
-        "print('ROOK_ANSWERED=' + str('gh_status' in str(r)))\n"
+        "print('ROOK_ANSWERED=' + str(r.get('name') == 'gh_status' and r['input_schema']['type'] == 'object'))\n"
     )
 
     def responder(_index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:

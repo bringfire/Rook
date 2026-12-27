@@ -21,6 +21,7 @@ from rook.agent.chat.prime_runtime_artifact import (
     RuntimeUnavailable,
     create_runtime_manifest,
     create_runtime_manifest_v2,
+    grasshopper_skill_source_rows,
     payload_rows,
     publish_runtime_directory,
     require_direct_path,
@@ -297,8 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.grasshopper_skill is None:
                 raise RuntimeUnavailable("schemaVersion 2 requires --grasshopper-skill (the Grasshopper skill)")
             grasshopper_skill = require_direct_path(args.grasshopper_skill, directory=True)
-            if not any(row["path"] == "SKILL.md" for row in payload_rows(grasshopper_skill)):
-                raise RuntimeUnavailable("root Grasshopper skill is absent")
+            grasshopper_files = [str(row["path"]) for row in grasshopper_skill_source_rows(grasshopper_skill)]
             expected_license_sha = PRIME_LICENSE_V2_SHA256
 
         prime_archive = bounded_file(args.prime_archive, MAX_PRIME_ZIP_BYTES)
@@ -373,11 +373,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if not (stage / "THIRD-PARTY-NOTICES.txt").is_file() and notices_txt_data is None:
                     raise RuntimeUnavailable("Prime third-party notices are absent")
                 shutil.copytree(skill, stage / "skills/rook-full")
-                shutil.copytree(
-                    grasshopper_skill,
-                    stage / "skills/gh",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-                )
+                for name in grasshopper_files:
+                    target = stage / "skills/gh" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(grasshopper_skill / name, target)
                 if notice_data is not None:
                     _write_exact_or_match(stage / "LICENSE", notice_data, "Prime LICENSE")
                 else:

@@ -6,6 +6,7 @@ import io
 import json
 import stat
 import tarfile
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -239,6 +240,8 @@ def inputs_v2(
     (gh / "src/gh").mkdir(parents=True, exist_ok=True)
     (gh / "SKILL.md").write_bytes(b"# GH\n")
     (gh / "src/gh/__init__.py").write_bytes(b"# gh\n")
+    (gh / "src/gh/inrhino.py").write_bytes(b"# in Rhino\n")
+    (gh / "pyproject.toml").write_bytes(b"[project]\n")
     packager = load_packager()
     if monkeypatch is not None:
         monkeypatch.setattr(packager, "PRIME_LICENSE_V2_SHA256", digest(PAYLOAD_V2["LICENSE"]))
@@ -280,14 +283,40 @@ def test_packager_v2_targz_wrapped_and_zip_and_identical_reuse(tmp_path, monkeyp
     assert packager.main(argv) == 0
 
 
-@pytest.mark.parametrize("damage", ["omitted", "no_root_file"])
+def test_packager_v2_takes_only_the_files_that_belong_to_the_grasshopper_skill(tmp_path, monkeypatch):
+    """Git ignores local settings and Python's caches, so a clean checkout can still hold them."""
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    gh = value(argv, "--grasshopper-skill")
+    (gh / ".env").write_bytes(b"SECRET=1")
+    (gh / "src/gh/__pycache__").mkdir()
+    (gh / "src/gh/__pycache__/inrhino.pyc").write_bytes(b"cache")
+    assert packager.main(argv) == 0
+    packaged = runtime_dirs(tmp_path)[0] / "skills/gh"
+    assert {p.relative_to(packaged).as_posix() for p in packaged.rglob("*") if p.is_file()} == {
+        "SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py"
+    }
+
+
+def test_the_packaged_file_list_is_the_whole_grasshopper_skill():
+    """A file added to the skill but not to the list would be missing from every release."""
+    from rook.agent.chat.prime_runtime_artifact import GRASSHOPPER_SKILL_FILES
+
+    repo = Path(__file__).resolve().parents[2]
+    folder = "installer/agent-assets/prime-skills/gh"
+    tracked = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--", folder], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert {name.removeprefix(folder + "/") for name in tracked} == set(GRASSHOPPER_SKILL_FILES)
+
+
+@pytest.mark.parametrize("damage", ["omitted", "SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py"])
 def test_packager_v2_needs_the_grasshopper_skill(tmp_path, monkeypatch, capsys, damage):
     argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
     if damage == "omitted":
         at = argv.index("--grasshopper-skill")
         del argv[at:at + 2]
     else:
-        (value(argv, "--grasshopper-skill") / "SKILL.md").unlink()
+        (value(argv, "--grasshopper-skill") / damage).unlink()
     assert packager.main(argv) == 1
     assert "Grasshopper skill" in capsys.readouterr().err
     assert not runtime_dirs(tmp_path)

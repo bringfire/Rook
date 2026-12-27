@@ -1,0 +1,194 @@
+"""A small stand-in for a Grasshopper canvas, so scripts written for Rhino can really run in a test."""
+
+from __future__ import annotations
+
+import contextlib
+import decimal
+import io
+import sys
+import types
+import uuid
+
+
+class _Type:
+    def __init__(self, name):
+        self.Name = name
+
+
+class Goo:
+    """One value on a wire."""
+
+    IsValid = True
+
+    def __init__(self, type_name, value):
+        self._type, self.Value = type_name, value
+
+    def GetType(self):
+        return _Type(self._type)
+
+    @property
+    def Boundingbox(self):
+        return None
+
+
+class _Data:
+    def __init__(self, items):
+        self.items = items
+
+    DataCount = property(lambda self: len(self.items))
+    PathCount = property(lambda self: 1 if self.items else 0)
+
+    def AllData(self, _skip):
+        return list(self.items)
+
+    def get_Branch(self, _index):
+        return _Branch(self.items)
+
+
+class _Branch(list):
+    Count = property(len)
+
+
+class Param:
+    def __init__(self, owner, name, items=()):
+        self.NickName, self.Sources, self.Recipients = name, _Branch(), _Branch()
+        self.VolatileData = _Data(list(items))
+        self.Attributes = types.SimpleNamespace(GetTopLevel=types.SimpleNamespace(DocObject=owner))
+
+
+class Obj:
+    """A component, or (kind slider/toggle/panel) a floating parameter that is its own port."""
+
+    def __init__(self, kind, nick, y=0.0, inputs=(), outputs=(), value=None):
+        self.kind, self.NickName, self.Name, self.InstanceGuid = kind, nick, nick, str(uuid.uuid4())
+        self.expired = 0
+        self.Attributes = types.SimpleNamespace(
+            Bounds=types.SimpleNamespace(Bottom=y + 20), GetTopLevel=types.SimpleNamespace(DocObject=self)
+        )
+        if kind == "component":
+            self.Params = types.SimpleNamespace(
+                Input=[Param(self, n) for n in inputs], Output=[Param(self, n, items) for n, items in outputs]
+            )
+        else:
+            self.Sources, self.Recipients, self.VolatileData = _Branch(), _Branch(), _Data([])
+            self.Properties = types.SimpleNamespace(Multiline=True)
+        if kind == "slider":
+            self.Slider = types.SimpleNamespace(
+                Value=decimal.Decimal(str(value)), Minimum=decimal.Decimal(0), Maximum=decimal.Decimal(100)
+            )
+        elif kind == "toggle":
+            self.Value = value
+
+    def GetType(self):
+        return _Type({"slider": "GH_NumberSlider", "toggle": "GH_BooleanToggle", "panel": "GH_Panel"}.get(self.kind, "Component"))
+
+    def SetSliderValue(self, value):
+        self.Slider.Value = value
+
+    def ExpireSolution(self, _recompute):
+        self.expired += 1
+
+    def RuntimeMessages(self, _level):
+        return []
+
+    def port(self, side, index):
+        return getattr(self.Params, side)[index] if self.kind == "component" else self
+
+
+def wire(a, i, b, j):
+    source, target = a.port("Output", i), b.port("Input", j)
+    source.Recipients.append(target)
+    target.Sources.append(source)
+
+
+class Document:
+    def __init__(self, document_id=None, runtime_id=0):
+        self.DocumentID, self.RuntimeID, self.Enabled = document_id or str(uuid.uuid4()), runtime_id, True
+        self.Objects, self.undo, self.solutions, self.solve_error = [], [], [], None
+        self.stuck = set()  # components Grasshopper refuses to remove
+        self.UndoUtil = types.SimpleNamespace(
+            RecordRemoveObjectEvent=lambda _name, objects: self.undo.append([o.InstanceGuid for o in objects])
+        )
+
+    ObjectCount = property(lambda self: len(self.Objects))
+
+    def add(self, obj):
+        self.Objects.append(obj)
+        return obj
+
+    def FindObject(self, guid, _top_level):
+        return next((o for o in self.Objects if o.InstanceGuid == str(guid)), None)
+
+    def RemoveObject(self, obj, _update):
+        if obj.InstanceGuid in self.stuck:
+            return False
+        self.Objects.remove(obj)
+        for other in self.Objects:
+            for param in [*other.Params.Input, *other.Params.Output] if other.kind == "component" else [other]:
+                for side in ("Sources", "Recipients"):
+                    keep = [q for q in getattr(param, side) if q.Attributes.GetTopLevel.DocObject is not obj]
+                    setattr(param, side, _Branch(keep))
+        return True
+
+    def NewSolution(self, expire_all):
+        self.solutions.append(expire_all)
+        if self.solve_error:
+            error, self.solve_error = self.solve_error, None
+            raise RuntimeError(error)
+
+
+class Canvas:
+    """What is open in Grasshopper: `document` is the active one, or None."""
+
+    def __init__(self, document=None):
+        self.document, self.solver_on = document, True
+
+    def run(self, code: str) -> str:
+        """Run a script the way Rook's rhino_execute does and return what it printed."""
+
+        class _List(list):
+            Add = list.append
+
+            def __class_getitem__(cls, _item):
+                return cls
+
+        geometry = types.ModuleType("Rhino.Geometry")
+        geometry.BoundingBox = types.SimpleNamespace(
+            Empty=types.SimpleNamespace(
+                Union=lambda _b: None, Min=types.SimpleNamespace(X=0, Y=0, Z=0), Max=types.SimpleNamespace(X=1, Y=1, Z=1)
+            )
+        )
+        geometry.AreaMassProperties = types.SimpleNamespace(Compute=lambda b: types.SimpleNamespace(Area=b.area))
+        geometry.VolumeMassProperties = types.SimpleNamespace(Compute=lambda b: types.SimpleNamespace(Volume=b.area))
+        rhino = types.ModuleType("Rhino")
+        rhino.Geometry = geometry
+        system = types.ModuleType("System")
+        system.Guid, system.Decimal = str, lambda v: decimal.Decimal(str(v))
+        system.Collections = types.SimpleNamespace(Generic=types.SimpleNamespace(List=_List))
+        level = types.SimpleNamespace(Error="error", Warning="warning")
+        grasshopper = types.ModuleType("Grasshopper")
+        grasshopper.Instances = types.SimpleNamespace(ActiveCanvas=types.SimpleNamespace(Document=self.document))
+        grasshopper.Kernel = types.SimpleNamespace(
+            GH_RuntimeMessageLevel=level,
+            GH_Document=types.SimpleNamespace(EnableSolutions=self.solver_on),
+            IGH_DocumentObject=object,
+        )
+        grasshopper.GUI = types.SimpleNamespace(
+            Base=types.SimpleNamespace(GH_SliderAccuracy=types.SimpleNamespace(Integer="int", Float="float"))
+        )
+        clr = types.ModuleType("clr")
+        clr.AddReference = lambda _name: None
+        fakes = {"clr": clr, "Grasshopper": grasshopper, "Rhino": rhino, "Rhino.Geometry": geometry, "System": system}
+        before = {name: sys.modules.get(name) for name in fakes}
+        sys.modules.update(fakes)
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                exec(compile(code, "inrhino", "exec"), {"__name__": "__main__"})
+        finally:
+            for name, module in before.items():
+                if module is None:
+                    del sys.modules[name]
+                else:
+                    sys.modules[name] = module
+        return printed.getvalue()

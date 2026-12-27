@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from rook.agent.chat.configuration_storage import admit_configuration_storage
+from rook.agent.chat import local_replay
 from rook.agent.chat.local_replay import config_lock_path, ensure_local_replay
 
 FLAG = "requiresAssistantAfterToolResult"
@@ -109,3 +110,62 @@ def test_a_lock_left_by_a_crash_does_not_block_forever(tmp_path):
     assert ensure_local_replay(config, locks, wait_seconds=0.1) is True
     assert _saved(config)["p"]["compat"][FLAG] is True
     assert not held.exists()
+
+
+def _during_the_write(monkeypatch, action):
+    """Run `action` after the new text is written but before it replaces models.json."""
+    fsync = os.fsync
+
+    def hook(descriptor):
+        fsync(descriptor)
+        action()
+
+    monkeypatch.setattr(local_replay.os, "fsync", hook)
+
+
+def test_a_save_made_meanwhile_is_kept(tmp_path, monkeypatch):
+    """An editor that ignores Prime's lock can save at any moment."""
+    local = _provider("http://127.0.0.1:11434/v1")
+    config, locks = _config(tmp_path, {"p": local})
+    saves = [json.dumps({"providers": {"p": local, "added": _provider("https://api.example.com/v1")}})]
+    _during_the_write(
+        monkeypatch, lambda: saves and (config / "models.json").write_text(saves.pop(), encoding="utf-8")
+    )
+
+    assert ensure_local_replay(config, locks) is True
+    assert _saved(config)["added"] == _provider("https://api.example.com/v1")
+    assert _saved(config)["p"]["compat"][FLAG] is True
+
+
+def test_a_file_that_keeps_changing_is_left_alone(tmp_path, monkeypatch):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    count = iter(range(100))
+
+    def save():
+        providers = {"p": _provider("http://127.0.0.1:11434/v1"), "n": next(count)}
+        (config / "models.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+
+    _during_the_write(monkeypatch, save)
+    assert ensure_local_replay(config, locks) is False
+    assert "compat" not in _saved(config)["p"]
+    assert next(count) < 5
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+    assert list(locks.iterdir()) == []
+
+
+def test_a_lock_someone_else_took_over_is_respected(tmp_path, monkeypatch):
+    """Prime takes over a lock it finds older than ten seconds, for example after the computer slept."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+    held, late, clock = config_lock_path(config / "models.json", locks), [0.0], time.monotonic
+
+    def taken_over():
+        late[0] = 11.0
+        held.rmdir()
+        held.mkdir()
+
+    monkeypatch.setattr(local_replay.time, "monotonic", lambda: clock() + late[0])
+    _during_the_write(monkeypatch, taken_over)
+    assert ensure_local_replay(config, locks) is False
+    assert (config / "models.json").read_bytes() == before
+    assert held.is_dir()

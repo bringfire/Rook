@@ -11,6 +11,10 @@ open conversation.
 The same flag makes Prime put one short assistant line between a tool result and a
 user message that directly follows it. That is harmless to a local model.
 
+A save by someone who does not use Prime's lock is kept: the file is read again just
+before it is replaced, and nothing is written if it changed. Only a save that lands
+between that read and the replacement, one system call later, could still be lost.
+
 Only local ``openai-completions`` servers are touched, an explicit value is always
 kept, and nothing read from the file is logged: it may hold request headers.
 """
@@ -31,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 _FLAG = "requiresAssistantAfterToolResult"
 _STALE_LOCK_SECONDS = 10.0  # Prime's own threshold for models.json
+_OWN_LOCK_SECONDS = 8.0  # stop relying on our lock well before Prime may take it over
+_ATTEMPTS = 3
 
 
 def _is_local(url: object) -> bool:
@@ -64,15 +70,20 @@ def config_lock_path(file: Path, lock_dir: Path) -> Path:
 
 @contextlib.contextmanager
 def _config_lock(file: Path, lock_dir: Path, wait_seconds: float):
-    """Yield whether Prime's lock for this file was obtained."""
+    """Yield a function that tells whether we hold Prime's lock for this file."""
     lock_dir.mkdir(parents=True, exist_ok=True)
     path = config_lock_path(file, lock_dir)
     deadline = time.monotonic() + wait_seconds
-    held = False
-    while not held:
+    since = None
+
+    def held() -> bool:
+        return since is not None and time.monotonic() - since < _OWN_LOCK_SECONDS
+
+    while since is None:
         try:
+            before = time.monotonic()
             path.mkdir()
-            held = True
+            since = before
         except FileExistsError:
             with contextlib.suppress(OSError):
                 if time.time() - path.stat().st_mtime > _STALE_LOCK_SECONDS:
@@ -84,7 +95,7 @@ def _config_lock(file: Path, lock_dir: Path, wait_seconds: float):
     try:
         yield held
     finally:
-        if held:
+        if held():  # otherwise it may be someone else's by now, and Prime clears an old one
             with contextlib.suppress(OSError):
                 path.rmdir()
 
@@ -94,16 +105,27 @@ def ensure_local_replay(config_dir: Path, lock_dir: Path, *, wait_seconds: float
 
     Never raises for a missing, unreadable or busy file: Prime reports those itself.
     """
+    for _ in range(_ATTEMPTS):
+        changed = _apply_once(config_dir, lock_dir, wait_seconds)
+        if changed is not None:
+            return changed
+    logger.warning("models.json kept changing; local replay setting was not applied")
+    return False
+
+
+def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool | None:
+    """Whether the file was changed, or None if someone else saved it meanwhile."""
     path = config_dir / "models.json"
     temporary = config_dir / f".models-{uuid.uuid4().hex}.tmp"
     try:
         if not path.is_file():
             return False
         with _config_lock(path, lock_dir, wait_seconds) as held:
-            if not held:
+            if not held():
                 logger.warning("models.json is busy; local replay setting was not checked")
                 return False
-            document = json.loads(path.read_text(encoding="utf-8"))
+            original = path.read_bytes()
+            document = json.loads(original.decode("utf-8"))
             providers = document.get("providers") if isinstance(document, dict) else None
             changed = False
             for entry in providers.values() if isinstance(providers, dict) else ():
@@ -121,6 +143,11 @@ def ensure_local_replay(config_dir: Path, lock_dir: Path, *, wait_seconds: float
                 json.dump(document, stream, ensure_ascii=False, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if not held():
+                logger.warning("models.json took too long to write; local replay setting was not applied")
+                return False
+            if path.read_bytes() != original:
+                return None
             os.replace(temporary, path)
             return True
     except (OSError, ValueError, RecursionError) as exc:

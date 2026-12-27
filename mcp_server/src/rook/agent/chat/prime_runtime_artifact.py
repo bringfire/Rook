@@ -29,7 +29,7 @@ UV_SOURCE = "https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-
 UV_ARCHIVE_SHA256 = "B23350C79E8AD0192B8124AF13A0F17E8D4E4549524785E1AEF389AE5A06990E"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_ROOT_SKILL_UTF8_BYTES = 16 * 1024
-GRASSHOPPER_SKILL_FILE = "skills/gh/SKILL.md"
+GRASSHOPPER_SKILL_FILES = ("SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py")
 MAX_FILE_ROWS = 100_000
 ID_PATTERN = re.compile(r"[A-F0-9]{64}\Z")
 COMMIT_PATTERN = re.compile(r"[a-f0-9]{40}\Z")
@@ -327,9 +327,20 @@ def _verified_root_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> st
 
 def _verified_grasshopper_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> str | None:
     """Text of the `gh` skill, or None for a payload packaged before it existed."""
-    if not any(row["path"] == GRASSHOPPER_SKILL_FILE for row in rows):
+    present = {str(row["path"]) for row in rows if str(row["path"]).startswith("skills/gh/")}
+    if not present:
         return None
-    return _verified_skill_text(root, rows, GRASSHOPPER_SKILL_FILE)
+    if not {f"skills/gh/{name}" for name in GRASSHOPPER_SKILL_FILES} <= present:
+        raise RuntimeUnavailable("Grasshopper skill is incomplete")
+    return _verified_skill_text(root, rows, "skills/gh/SKILL.md")
+
+
+def grasshopper_skill_source_rows(source: Path) -> list[dict[str, object]]:
+    """The files of the `gh` skill in a source folder, ignoring caches and local files beside them."""
+    try:
+        return [file_row(source / name, name) for name in sorted(GRASSHOPPER_SKILL_FILES)]
+    except (OSError, RuntimeUnavailable) as exc:
+        raise RuntimeUnavailable("Grasshopper skill is incomplete") from exc
 
 
 def _write_manifest_file(root: Path, manifest: Mapping[str, object], rows: list[dict[str, object]]) -> str:
