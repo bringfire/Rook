@@ -1,5 +1,5 @@
 # Runs inside Rhino through rhino_execute. JOB is filled in by gh/__init__.py.
-import clr, hashlib, json, traceback, scriptcontext
+import clr, decimal, hashlib, json, traceback, scriptcontext
 clr.AddReference("Grasshopper"); clr.AddReference("GH_IO")
 import Grasshopper as G, GH_IO, Rhino, System
 import Rhino.Geometry as rg
@@ -217,7 +217,7 @@ def state(ids):
             ins, outs = ports(o); t = tn(o)
             s = {"locked": bool(getattr(o, "Locked", False)), "out": [how(p) for p in outs],
                  "in": [{"from": [source(q) for q in p.Sources], "how": how(p), **own(p)} for p in ins]}
-            if t == "GH_NumberSlider": s["value"] = [float(str(x)) for x in (o.Slider.Value, o.Slider.Minimum, o.Slider.Maximum)]
+            if t == "GH_NumberSlider": s["value"] = [format(decimal.Decimal(str(x)).normalize(), "f") for x in (o.Slider.Value, o.Slider.Minimum, o.Slider.Maximum)]
             elif t == "GH_BooleanToggle": s["value"] = bool(o.Value)
             elif t == "GH_Panel": s["value"] = [str(getattr(o, "UserText", "")), bool(o.Properties.Multiline)]
             S[g] = s
@@ -237,6 +237,7 @@ def lost():
     for n, (g, what) in enumerate(JOB["keep"]):
         try:
             a, b = was[g], now[same[g]]
+            if a is None or b is None: raise ValueError("not readable")
             if what[0] == "value": ok = a["value"] == b["value"] if len(what) == 1 else a["value"][what[1]] == b["value"][what[1]]
             elif what[0] == "from": ok = [[same.get(s), i] for s, i in a["in"][what[1]]["from"]] == b["in"][what[1]]["from"]
             else:       # values set in the input itself: the same has to arrive at the new input
@@ -294,8 +295,13 @@ def key(x):
 
 
 def documents():
-    """The active document first, then the other open ones."""
-    return [x for x in [canvas.Document if canvas is not None else None] if x is not None] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]
+    """The active document first, then the other open ones. One that cannot be read is left out, and OUT says so."""
+    L = []
+    for x in [canvas.Document if canvas is not None else None] + list(G.Instances.DocumentServer):
+        try:
+            if x is not None and key(x) not in [k for k, _ in L]: L.append((key(x), x))
+        except Exception: OUT["skipped"] = True
+    return [x for _, x in L]
 
 
 def undo(ids, late=False):
@@ -311,7 +317,7 @@ def undo(ids, late=False):
         except Exception: continue      # not ours, whatever is wrong there
         if n: OUT["elsewhere"].append(n)
     try:
-        if home is None: OUT["closed"] = True; return     # no "stay", so nothing is claimed
+        if home is None: OUT["closed"] = not OUT.get("skipped"); return     # no "stay", so nothing is claimed
         d = home
         here = alive(ids)
         OUT["found"] = len(here)
@@ -394,6 +400,7 @@ try:
             if OUT.get("stop") == "unknown":
                 for d in documents():
                     if key(d) == JOB["doc"]: OUT["alive"] = alive(JOB["own"]); break
+                if "alive" not in OUT and OUT.get("skipped"): raise RuntimeError("an open document could not be read")
         raise Stop(OUT.get("stop"))
     if "discard" in JOB:    # Rook made only some of the parts
         undo(JOB["discard"])

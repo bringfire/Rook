@@ -705,10 +705,10 @@ def test_without_a_record_nothing_is_removed(gh, finished) -> None:
     assert _check(gh).startswith("0 errors" if finished else "STILL ON THE CANVAS")
     keep = there if finished else good
     _spoil_new_parts(rook, there, errors=["bad C"])
+    assert _build(gh, rook).startswith("NOT BUILT, the canvas is unchanged")  # the user may have changed them meanwhile
     assert _build(gh, rook, overwrite=True).startswith("NOT BUILT.")
     assert keep <= _guids(rook)
     rook.after_edit = None
-    assert _build(gh, rook).startswith("NOT BUILT, the canvas is unchanged")  # the user may have changed them meanwhile
     assert _build(gh, rook, overwrite=True).startswith("BUILT 4 of 4")
     assert len(rook.doc.Objects) == 4 and not there & _guids(rook)
 
@@ -857,6 +857,7 @@ def test_an_unconfirmed_clean_build_is_named_as_the_reason(gh) -> None:
     rook.canvas.sticky.clear()
     _check(gh)
     _spoil_new_parts(rook, _guids(rook), errors=["bad C"])
+    _build(gh, rook)
     report = _build(gh, rook, overwrite=True)
     assert report.startswith("NOT BUILT.") and "the previous build has none" not in report and "without errors" in report
 
@@ -988,20 +989,141 @@ def test_text_is_not_taken_for_a_number_where_both_fit(gh) -> None:
 
 
 def test_only_what_grasshopper_saves_counts_not_how_it_shows_it(gh) -> None:
+    rook, value = FakeRook(), Goo("GH_Number", 3)
+    rook.after_edit = lambda: setattr(_by_nick(rook, "Series").Params.Input[1], "PersistentData", _Data([value]))
+    _build(gh, rook, ONE)
+    rook.after_edit = None
+    value.__class__ = type("Other", (Goo,), {"__str__": lambda self: "3.00"})
+    assert _build(gh, rook, ONE).startswith("BUILT")
+
+
+def test_consent_covers_only_what_was_listed(gh) -> None:
+    """Agreeing to lose one change must not cost another one."""
     rook = FakeRook()
     _build(gh, rook, ONE)
-    port = _by_nick(rook, "Series").Params.Input[1]
-    port.PersistentData = _Data([Goo("GH_Number", 3)])
-    program = "count = Slider(5, 1, 9)\ni = Series(N=3, C=count)\n"
-    assert _build(gh, rook, program).startswith("BUILT")
+    ports = _by_nick(rook, "Series").Params.Input
+    ports[1].PersistentData, ports[2].DataMapping = _Data([Goo("GH_Number", 3), None, Goo("GH_Number", 4)]), "Graft"
+    before, program = _guids(rook), "count = Slider(5, 1, 9)\ni = Series(N=[3, 4], C=count)\n"
+    report = _build(gh, rook, program, overwrite=True)  # nothing was listed yet
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "Graft" in report and "3, null, 4" in report
+    _by_nick(rook, "count").Slider.Value = 7  # and this came later
+    report = _build(gh, rook, program, overwrite=True)
+    assert report.startswith("NOT BUILT") and "count is now 7" in report and _guids(rook) == before
+    _by_nick(rook, "count").Slider.Value = 8
+    report = _build(gh, rook, program, overwrite=True)
+    assert report.startswith("NOT BUILT") and "count is now 8" in report and _guids(rook) == before
+    assert _build(gh, rook, program, overwrite=True).startswith("BUILT")
+
+
+def test_a_later_change_may_also_be_kept_while_the_listed_one_goes(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[2].DataMapping = "Graft"
+    _build(gh, rook, ONE)
+    _by_nick(rook, "count").Slider.Value = 7
+    assert _build(gh, rook, ONE.replace("(5", "(7"), overwrite=True).startswith("BUILT")
+
+
+def test_a_refusal_after_building_lists_every_change_too(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = _Data([Goo("GH_Number", 3), None, Goo("GH_Number", 4)])
+    _by_nick(rook, "count").Slider.Value = 7
+    report = _build(gh, rook, "count = Slider(7, 1, 9)\ni = Series(N=[3, 4], C=count)\n")
+    assert report.startswith("NOT BUILT. ") and "3, null, 4" in report.split("keeps")[0] and "count is now 7" in report.split("keeps")[1]
+    assert _build(gh, rook, ONE, overwrite=True).startswith("BUILT")
+
+
+def test_removing_unfinished_parts_does_not_cost_a_change_in_the_good_build(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    good, run = _by_nick(rook, "count"), _cut_off(rook)
+    _build(gh, rook, ONE)
+    rook.canvas.run = run
+    good.Slider.Value = 7
+    assert "overwrite=True" not in _check(gh)
+    before = _guids(rook)
+    report = _build(gh, rook, ONE, overwrite=True)
+    assert report.startswith("NOT BUILT") and "count is now 7" in report and "not known" in report
+    assert _guids(rook) == before
+
+
+def test_new_parts_that_cannot_be_read_do_not_count_as_keeping_a_change(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    old = _by_nick(rook, "Series")
+    old.Params.Input[1].PersistentData = _Data([Goo("GH_Number", 3)])
+
+    def unreadable():
+        new = next(o for o in rook.doc.Objects if o.kind == "component" and o is not old)
+        new.Params.Input[0].PersistentData = data = _Data([])
+        data.broken = True
+
+    rook.after_edit, before = unreadable, _guids(rook)
+    assert _build(gh, rook, "count = Slider(5, 1, 9)\ni = Series(N=3, C=count)\n").startswith("NOT BUILT.")
+    assert _guids(rook) == before
+
+
+def test_a_value_typed_in_place_of_a_wire_can_be_taken_over(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
     port = _by_nick(rook, "Series").Params.Input[2]
-    port.PersistentData = shown = _Data([Goo("GH_Number", 10)])
-    assert _build(gh, rook, program, overwrite=True).startswith("BUILT")
-    port = _by_nick(rook, "Series").Params.Input[0]
-    port.PersistentData = shown = _Data([Goo("GH_Number", 1)])
-    assert _build(gh, rook, program, overwrite=True).startswith("BUILT")
-    rook.after_edit = lambda: setattr(shown.items[0], "__class__", type("Other", (Goo,), {"__str__": lambda self: "1.00"}))
-    assert _build(gh, rook, program).startswith("BUILT")
+    port.Sources.clear()
+    _by_nick(rook, "count").Recipients.clear()
+    port.PersistentData = _Data([Goo("GH_Number", 3)])
+    report = _build(gh, rook, ONE)
+    assert "was removed" in report and "i.C is now 3" in report
+    assert _build(gh, rook, "count = Slider(5, 1, 9)\ni = Series(C=4)\n").startswith("NOT BUILT")
+    assert _build(gh, rook, "count = Slider(5, 1, 9)\ni = Series(C=3)\n").startswith("BUILT")
+
+
+def test_an_added_wire_is_named_with_its_place(gh) -> None:
+    rook = FakeRook()
+    program = LIST.replace("i = ", "c = Slider(2, 1, 9)\ni = ")
+    _build(gh, rook, program)
+    port = _by_nick(rook, "Series").Params.Input[2]
+    port.Sources.reverse()
+    wire(_by_nick(rook, "c"), 0, _by_nick(rook, "Series"), 2)
+    assert "i.C is now b, a, c" in _build(gh, rook, program)
+    assert _build(gh, rook, program.replace("[a, b]", "[b, a, c]")).startswith("BUILT")
+
+
+def test_a_calculated_slider_value_is_compared_as_the_slider_has_it(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, "x = Slider(0.5, 0.0, 1.0)\ni = Series(C=x)\n")
+    _by_nick(rook, "x").Slider.Value = 0.3
+    assert _build(gh, rook, "x = Slider(0.1 + 0.2, 0.0, 1.0)\ni = Series(C=x)\n").startswith("BUILT")
+
+
+def test_a_document_that_cannot_be_read_does_not_make_the_open_one_closed(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    run = _cut_off(rook)
+    _build(gh, rook, ONE)
+    rook.canvas.run = run
+    rook.canvas.sticky.clear()
+
+    class Broken:
+        @property
+        def DocumentID(self):
+            raise RuntimeError("busy")
+
+    rook.canvas.documents.insert(0, Broken())
+    report = _check(gh)
+    assert "closed" not in report and "2 of its 2 components, 2 of the build before" in report
+    home, rook.canvas.document = rook.doc, Document(runtime_id=5)
+    rook.canvas.documents.remove(home)
+    rook.canvas.document = home
+
+
+def test_a_component_without_outputs_is_described_as_such(gh, monkeypatch) -> None:
+    monkeypatch.setitem(COMPONENTS, "Preview", ("Display", "G", []))
+    rook = FakeRook()
+    gh._caller = rook
+    assert "no outputs" in str(asyncio.run(gh.ports("Preview")))
+    report = _build(gh, rook, "p = Preview(1)\ni = Series(C=p)\n")
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "Preview" in report and "no output" in report
+    assert _build(gh, rook, "p = Preview(1)\n").startswith("BUILT")
 
 
 def test_values_grasshopper_could_not_save_are_not_known(gh) -> None:
@@ -1098,7 +1220,7 @@ def test_unfinished_parts_that_cannot_be_looked_up_are_not_called_present(gh) ->
 
     rook.doc.FindObject = fails
     report = _check(gh)
-    assert "possibly" in report and "overwrite=True" in report
+    assert "possibly" in report and "Build again" in report
     rook.doc.FindObject = find
 
 
@@ -1107,6 +1229,7 @@ def test_a_long_list_of_values_that_changes_during_the_build_is_noticed(gh) -> N
     _build(gh, rook, ONE)
     port = _by_nick(rook, "Series").Params.Input[1]
     port.PersistentData = _Data(NUMBERS[:100])
+    _build(gh, rook, ONE)
     rook.after_edit = lambda: setattr(port, "PersistentData", _Data(NUMBERS))
     assert "changed meanwhile" in _build(gh, rook, ONE, overwrite=True)
 

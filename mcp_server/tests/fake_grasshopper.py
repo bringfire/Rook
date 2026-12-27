@@ -136,6 +136,8 @@ class Obj:
             text = getattr(self, "UserText", "")
             self.VolatileData = _Data([Goo("GH_String", t) for t in ([text] if self.Properties.Multiline else text.split("\n"))])
         elif self.kind == "slider":
+            if hasattr(self.Slider, "DecimalPlaces"):  # set by the skill: the slider rounds to it
+                self.Slider.Value = round(self.Slider.Value, self.Slider.DecimalPlaces)
             self.VolatileData = _Data([Goo("GH_Number", float(self.Slider.Value))])
         for param in self.Params.Input if self.kind == "component" else ():
             if param.Sources:
