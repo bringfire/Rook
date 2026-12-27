@@ -45,6 +45,7 @@ struct ObjectSnapshot {
     bool layerVisible = true;  // false when the object's layer is turned off
     bool layerLocked = false;  // true when the object's layer is locked
     BBoxSnapshot bbox;
+    std::string bboxMethod;    // How bbox was read; see ReadObjectBounds
     std::optional<ColorSnapshot> color;  // Only set when ColorSource == FromObject
     std::string blockName;           // Non-empty only for InstanceReference
     std::string blockDefinitionId;   // Non-empty only for InstanceReference
@@ -188,6 +189,7 @@ struct GeometrySnapshot {
     bool layerVisible = true;
     bool layerLocked = false;
     BBoxSnapshot bbox;
+    std::string bboxMethod;    // How bbox was read; see ReadObjectBounds
     std::optional<ColorSnapshot> color;
 
     // Geometry-specific

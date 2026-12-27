@@ -942,8 +942,11 @@ void HandleObjectsWithHistory(const httplib::Request& req, httplib::Response& re
             if (!historyRecord)
                 continue;
 
+            // Only the requested page is reported, so only it is measured.
             ObjectHistorySummary summary;
-            summary.snapshot = CaptureObjectSnapshot(obj, pDoc);
+            const int index = static_cast<int>(matches.size());
+            if (index >= offset && index - offset < limit)
+                summary.snapshot = CaptureObjectSnapshot(obj, pDoc);
             summary.commandId = UuidToString(historyRecord->m_hr.m_command_id);
             summary.historyVersion = historyRecord->HistoryVersion();
 
