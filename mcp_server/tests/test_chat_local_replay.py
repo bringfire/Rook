@@ -77,7 +77,11 @@ def test_everything_else_is_left_byte_for_byte(tmp_path, entry):
     assert (config / "models.json").read_bytes() == before
 
 
-@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}'])
+# Saving this again would silently drop the first "a".
+TWICE = '{"providers": {"a": {"models": []}, "a": {"api": "openai-completions", "baseUrl": "http://localhost:1/v1"}}}'
+
+
+@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}', TWICE])
 def test_missing_or_unreadable_settings_are_left_to_prime(tmp_path, text):
     config, locks = _config(tmp_path, {})
     path = config / "models.json"

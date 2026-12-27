@@ -106,7 +106,8 @@ async def _rhino(job):
     code = _SCRIPT.replace("@@JOB@@", json.dumps({"nodes": {}, "show": [], "deep": [], "own": [], **job}).replace("'", "\\u0027"))
     r = await _call("rhino_execute", {"code": code})
     m = re.search(r"GHJSON(\{.*\})", (r.get("output") or "") if isinstance(r, dict) else "")
-    return json.loads(m.group(1)) if m else {"crash": json.dumps(r)[:600]}
+    try: return json.loads(m.group(1))
+    except (AttributeError, ValueError): return {"crash": json.dumps(r)[:600]}      # no answer, or only a piece of one
 
 
 # ---------------------------------------------------------------- component names and ports
@@ -422,10 +423,10 @@ async def build(program):
         need = {re.match(r"line \d+: (\w+) (?:has no|takes)", p).group(1) for p in g.problems if re.match(r"line \d+: (\w+) (?:has no|takes)", p)}
         tail = "\n\nPorts of the components above:\n" + "\n".join(_line(e) for e in used if e["call"] in need) if need else ""
         return Report("NOT BUILT, the canvas is unchanged. Fix all of these:\n" + "\n".join(g.problems) + tail)
-    for d in [d for d, b in _builds.items() if "step" in b]:
-        if not await _settle(d): return Report("NOT BUILT, the canvas is unchanged. " + _LOST)
-    look = await _rhino({"builds": {k: _owned(b) for k, b in _builds.items()}})
+    step = uuid.uuid4().hex
+    look = await _rhino({"begin": step, "builds": {k: _owned(b) for k, b in _builds.items()}})
     if look.get("crash") or look.get("stop"): return Report("NOT BUILT. Is a Grasshopper document open? Rook's gh_document_new opens one. Rook answered: " + (look.get("crash") or look["stop"]))
+    if "step" in _builds.get(look["doc"], {}): return Report("This program was not built, because the answer about the build before it was lost. " + await _ended(look["doc"], "gh.build() again"))
     if look["paused"]: return Report("NOT BUILT, the canvas is unchanged. " + _PAUSED)
     doc, before = look["doc"], _builds.get(look["doc"])
     if look["outside"]:
@@ -455,36 +456,51 @@ async def build(program):
         return Report(f"NOT BUILT.{kept} Rook made {len(ids)} of {len(create)} components and {wired} of {len(connect)} wires" + await _discard(doc, list(ids.values()))
                       + ".\nROOK REPORTED: " + ("; ".join(errs) or str(_error(r) or "a failure without a reason")[:400]))
     ids = {back[t]: i for t, i in ids.items()}
-    step = uuid.uuid4().hex
     _builds[doc] = {"ids": ids, "graph": g, "stray": look["own"], "previous": before, "step": step, "wired": wired}     # both, until it is known which one stays
-    r = await _ask(doc, {"step": step, "retire": look["own"], "working": list(before["ids"].values()) if before else [],
+    r = await _ask(doc, {"step": step, "retire": look["own"], "working": _good(before),
                          "wires": [[ids[a], i, ids[b], j] for a, i, b, j in g.wires],
                          "lists": [ids[n] for n, x in g.nodes.items() if x.get("items")],
                          "sliders": {ids[n]: {k: x[k] for k in ("integer", "min", "max", "value")} for n, x in g.nodes.items() if x["kind"] == "slider"}})
     return await _settle(doc, r) or Report("It is NOT KNOWN whether the build was finished. " + _LOST)
 
 
+async def _ended(doc, then):
+    ended = await _settle(doc)
+    return f"This is how that build ended:\n{ended}\nNow call {then}." if ended else _LOST
+
+
 async def _settle(doc, r=None):
     """Conclude the last build in this document from the result of its last step. None: Rook does not answer.
 
-    The step is never repeated: a lost answer is looked up in Rhino, which ran it or did not."""
-    b = _builds[doc]; ids, g, before = b["ids"], b["graph"], b["previous"]
-    if not r or "doc" not in r and "stop" not in r: r = await _rhino({"recall": b["step"]})
-    if "doc" not in r and "stop" not in r: return None
+    That step finishes the build or undoes it, in one go. It is never repeated: a lost answer is looked up in Rhino."""
+    b = _builds[doc]; ids, g, before = b["ids"], b["graph"], b["previous"]; new = list(ids.values())
+    clear = lambda r: r and r.get("stop") != "spent" and ("doc" in r or "stop" in r)
+    if not clear(r): r = await _rhino({"recall": b["step"], "doc": doc, "nodes": ids, "own": _owned(b)})
+    if not clear(r): return None
+    stop = r.get("stop")
     if "left" in r:
-        left = r["left"]; _builds[doc] = {"ids": ids, "graph": g, "stray": left}
-        head = f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires."
-        if left: head += f"\nFROM THE PREVIOUS BUILD, STILL ON THE CANVAS: {len(left)} component{'s' if len(left) > 1 else ''} that could not be removed. The next build tries again."
-        return Report(head + "\n" + _text_of(r, g, ids, ()))
+        _builds[doc] = {"ids": ids, "graph": g, "stray": r["left"]}
+        return Report(f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires.\n" + _text_of(r, g, ids, ()))
+    if stop == "unknown":       # nothing may be removed. A later build must not replace either of them with errors
+        alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "good": [*_good(before), new]}
+        if not alive: del _builds[doc]
+        elif before and set(before["ids"].values()) & set(alive): _builds[doc] = {**before, **there, "stray": [i for i in alive if i not in before["ids"].values()]}
+        else: _builds[doc] = {"ids": ids, "graph": g, **there}
+        n = len(set(new) & set(alive))
+        return Report("It is NOT KNOWN whether the build was finished: Rhino has no record of it. Nothing was removed. " + (
+            f"On the canvas are {n} of its {len(new)} components and {len(alive) - n} of the build before. Tell the user." if "alive" in r else "Its document is closed."))
     if before: _builds[doc] = before
     else: del _builds[doc]
-    off, stop = await _discard(doc, list(ids.values())), r.get("stop")
+    off = _off(doc, new, r)
     if stop == "outside": why = "The user has wired something to the previous build meanwhile:\n" + _wires(r["outside"], before)
     elif stop == "errors": why = "They gave errors and the previous build has none. Fix them and build again. The new parts gave:\n" + _text_of(r, g, ids, ())
     elif stop == "unsolved": why = "The calculation was interrupted, so nothing is known about the new parts:\n" + _text_of(r, g, ids, ())
     else: why = {"paused": _PAUSED, "other document": _OTHER, "no document": "No Grasshopper document was open any more.", "never ran": "Rhino never ran the last step. Build again.",
                  "incomplete": "Some of the new parts were gone before the last step."}.get(stop) or "It could not be solved: " + str(r.get("crash"))
     return Report(f"NOT BUILT.{_kept(before)} The new parts were made{off}. {why}")
+
+
+def _good(b): return (b.get("good") or [list(b["ids"].values())]) if b else []
 
 
 def _kept(before): return " The previous build is unchanged." if before and before["ids"] else ""
@@ -494,7 +510,7 @@ _PAUSED = "Grasshopper's solver is switched off, so nothing can be calculated or
 _OTHER = "Another Grasshopper document became active in the meantime. Ask the user which one to use."
 
 
-_LOST = "Rook's answer was lost, so nothing was changed after that. Call gh.check(): it asks Rhino how the last build ended."
+_LOST = "Rook's answer was lost, so nothing was changed after that. Call gh.check(): it asks Rhino how that build ended."
 
 
 def _owned(b): return [*b["ids"].values(), *b["stray"]] if b else []
@@ -507,14 +523,18 @@ def _wires(W, b):
 
 async def _discard(doc, ids):
     """Take the parts of a failed build off again, and say how that went."""
-    r = await _rhino({"discard": ids, "doc": doc})
-    left = r.get("left") if r.get("stop") == "discarded" else None
-    if r.get("copies"): return "; they are now in two open copies of this file, or only in another open copy, so they were left alone. Tell the user to delete them"
-    for k, L in ({doc: ids} if left is None else left).items():     # still ours, so the next build there removes them
-        _builds.setdefault(k, {"ids": {}, "graph": None, "stray": []})["stray"] += L
-    if left is None: return ", and it is NOT KNOWN whether they were taken off again"
-    n = sum(map(len, left.values()))
-    return f"; {n} of them could not be taken off again and are still on the canvas" if n else ", and they were taken off again"
+    return _off(doc, ids, await _rhino({"discard": ids, "doc": doc}))
+
+
+def _off(doc, ids, r):
+    """What became of the parts of a failed build. Those still there stay ours, so the next build there removes them."""
+    stay = r.get("stay", ids)
+    if stay: _builds.setdefault(doc, {"ids": {}, "graph": None, "stray": []})["stray"] += stay
+    if "stay" not in r: t = ", but their document is closed now" if "elsewhere" in r and "undo" not in r else ", and it is NOT KNOWN whether they were taken off again"
+    elif stay: t = f"; {len(stay)} of them could not be taken off again and are still on the canvas"
+    else: t = ", and they were taken off again" if r["found"] else ", and are no longer on the canvas"
+    if r.get("elsewhere"): t += f"; {r['elsewhere']} of them are in another open copy of this file and were left alone. Tell the user to delete them there"
+    return t
 
 
 def _fmt(o):
@@ -543,8 +563,10 @@ async def _ask(doc, job, names=()):
 
 def _text_of(r, g, ids, names):
     """The report. A fault in it must not hide what happened on the canvas."""
-    try: return _write(r, g, ids, names)
-    except Exception as e: return f"The results could not be shown: {type(e).__name__} {e}. Look with Rook's gh_snapshot."
+    n = r.get("leftover")
+    left = f"STILL ON THE CANVAS: {n} component{'s' if n > 1 else ''} from another build with this skill, not part of this report. The next finished build removes them.\n" if n else ""
+    try: return left + _write(r, g, ids, names)
+    except Exception as e: return f"{left}The results could not be shown: {type(e).__name__} {e}. Look with Rook's gh_snapshot."
 
 
 def _write(r, g, ids, names):
@@ -574,10 +596,12 @@ async def check(*names, set=None):
     where = await _rhino({}) if _builds else {}
     b = _builds.get(where.get("doc"))
     if where.get("crash"): return Report("NOT CHECKED. Rook answered: " + where["crash"])
-    if not b or not b["ids"]: return Report("Nothing has been built with gh.build() in the Grasshopper document that is open now.")
+    if not b or not b["ids"]:
+        return Report("Nothing has been built with gh.build() in the Grasshopper document that is open now."
+                      + (" The answer about a build in another Grasshopper document was lost. To learn how it ended, make that document active and call gh.check()." if any("step" in x for x in _builds.values()) else ""))
     if "step" in b:     # nothing else before the model knows which build is there
-        ended = await _settle(where["doc"])
-        return Report(("NOT TRIED. " if set else "") + (f"Rook's answer about the last build was lost. This is how it ended:\n{ended}\nNow call gh.check() again." if ended else "NOT CHECKED. " + _LOST))
+        t = await _ended(where["doc"], "gh.check() again")
+        return Report(("NOT TRIED. " if set else "NOT CHECKED. ") + ("" if t == _LOST else "Rook's answer about the last build was lost. ") + t)
     ids, g = b["ids"], b["graph"]
     controls = {n: x["kind"] for n, x in g.nodes.items() if x["kind"] in ("slider", "toggle")}
     wrong = []

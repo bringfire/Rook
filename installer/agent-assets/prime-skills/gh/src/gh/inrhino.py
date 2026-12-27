@@ -223,6 +223,30 @@ def key(x):
     return "%s/%s" % (x.DocumentID, x.RuntimeID)
 
 
+def documents():
+    """The active document first, then the other open ones."""
+    return [x for x in [canvas.Document if canvas is not None else None] if x is not None] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]
+
+
+def undo(ids):
+    """Take the parts of an unfinished build off again, only in the document they were made for. In any other they are the user's."""
+    global d
+    active = d; home = None; OUT["elsewhere"] = 0
+    for x in documents():
+        d = x
+        if key(x) == JOB["doc"]: home = x
+        else: OUT["elsewhere"] = max(OUT["elsewhere"], sum(1 for g in ids if find(g) is not None))
+    try:
+        if home is None: return     # closed: no "stay", so nothing is claimed
+        d = home
+        here = [g for g in ids if find(g) is not None]
+        OUT["found"] = len(here)
+        try:
+            if here and not outside(here): remove(here, "Rook: take off an unfinished build")
+        finally: OUT["stay"] = [g for g in ids if find(g) is not None]
+    finally: d = active
+
+
 def value(o):
     return o.Slider.Value if tn(o) == "GH_NumberSlider" else o.Value
 
@@ -265,31 +289,35 @@ def solve_and_read():
 
 
 OUT = {}
-RESULTS = scriptcontext.sticky.setdefault("rook_gh_results", {})     # stays in Rhino, so a lost answer can be asked for again
+# How every build ended, kept in Rhino so that a lost answer can be asked for again. "waiting": its last step did not start yet.
+# Parts are only ever removed by the script that decides it: the last step itself, or the one that stops it from starting.
+RESULTS = scriptcontext.sticky.setdefault("rook_gh_results", {})
+UNKNOWN = '{"stop": "unknown"}'
+record = None
 try:
-    if "recall" in JOB:     # only look up how the last step of a build ended
-        OUT = json.loads(RESULTS.get(JOB["recall"]) or '{"stop": "never ran"}')
+    if "step" in JOB:
+        if RESULTS.get(JOB["step"]) != "waiting": raise Stop("spent")      # it ran before, or was called off
+        record = JOB["step"]; RESULTS[record] = UNKNOWN
+    if "recall" in JOB:
+        if RESULTS.get(JOB["recall"]) == "waiting":     # from here on it can never start
+            record = JOB["recall"]; RESULTS[record] = UNKNOWN
+            OUT["stop"] = "never ran"
+            undo(list(JOB["nodes"].values()))
+        else:
+            OUT = json.loads(RESULTS.get(JOB["recall"], UNKNOWN))
+            if OUT.get("stop") == "unknown":
+                for d in documents():
+                    if key(d) == JOB["doc"]: OUT["alive"] = [g for g in JOB["own"] if find(g) is not None]
         raise Stop(OUT.get("stop"))
-    if "discard" in JOB:    # parts of a build that failed: they are in whichever document was active then
-        left = {}; copies = []
-        for x in [d] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]:
-            d = x
-            if d is None: continue
-            here = [g for g in JOB["discard"] if find(g) is not None]
-            if here: left[key(d)] = here; copies.append(d)
-        # In two open copies of a file nobody can tell which one is ours, and a copy may be the user's when ours is closed
-        certain = len(copies) == 1 and any(x is not None and key(x) == JOB["doc"] for x in [canvas.Document if canvas is not None else None] + list(G.Instances.DocumentServer))
-        if certain:
-            d = copies[0]; here = left.pop(key(d))
-            if not outside(here): here = remove(here, "Rook: take off an unfinished build")
-            if here: left[key(d)] = here
-        OUT["left"] = left; OUT["copies"] = bool(copies) and not certain
+    if "discard" in JOB:    # Rook made only some of the parts
+        undo(JOB["discard"])
         raise Stop("discarded")
     if d is None: raise Stop("no document")
     OUT["doc"] = key(d)
     OUT["document_id"] = str(d.DocumentID)
     if JOB.get("doc") not in (None, OUT["doc"]): raise Stop("other document")
     OUT["paused"] = not (G.Kernel.GH_Document.EnableSolutions and d.Enabled)
+    if "begin" in JOB: RESULTS[JOB["begin"]] = "waiting"
     if "builds" in JOB:     # look before building: whose wires are at stake, and where is there room
         own = JOB["builds"].get(OUT["doc"], [])
         OUT["own"] = [g for g in own if find(g) is not None]
@@ -312,15 +340,24 @@ try:
         OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
         if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
-        working = [find(g) for g in JOB["working"] if find(g) is not None]
-        if working and not any(errors(o) for o in working) and any(x.get("errors") for x in OUT["nodes"].values()): raise Stop("errors")
+        if any(x.get("errors") for x in OUT["nodes"].values()):
+            for w in JOB["working"]:
+                w = [find(g) for g in w if find(g) is not None]
+                if w and not any(errors(o) for o in w): raise Stop("errors")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
+    mine = list(JOB["nodes"].values())
+    OUT["leftover"] = sum(1 for g in JOB["own"] if g not in mine and find(g) is not None)
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:
     if e.args[0]: OUT["stop"] = str(e)
 except Exception:
     OUT["crash"] = traceback.format_exc()[-900:]
-if "step" in JOB:
-    for k in list(RESULTS)[:-20]: del RESULTS[k]
-    RESULTS[JOB["step"]] = json.dumps(OUT)
+if "step" in JOB and record and "left" not in OUT:      # refused or failed: undone in the same go, so nothing can come between
+    try: undo(list(JOB["nodes"].values()))
+    except Exception: OUT["undo"] = traceback.format_exc()[-300:]
+if record:
+    for k in list(RESULTS)[:-20]:       # old results keep how it ended, but not the values
+        if len(RESULTS[k]) > 2000:
+            old = json.loads(RESULTS[k]); old.pop("nodes", None); RESULTS[k] = json.dumps(old)
+    RESULTS[record] = json.dumps(OUT)
 print("GHJSON" + json.dumps(OUT))

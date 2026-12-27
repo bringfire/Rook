@@ -152,6 +152,13 @@ def ensure_local_replay(config_dir: Path, lock_dir: Path, *, wait_seconds: float
     return False
 
 
+def _no_duplicates(pairs: list) -> dict:
+    """Writing such a file again would drop one of the two entries."""
+    if len({key for key, _ in pairs}) < len(pairs):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
 def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool | None:
     """Whether the file was changed, or None if someone else saved it meanwhile."""
     path = config_dir / "models.json"
@@ -165,7 +172,7 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 logger.warning("models.json is busy; local replay setting was not checked")
                 return False
             original = path.read_bytes()
-            document = json.loads(original.decode("utf-8"))
+            document = json.loads(original.decode("utf-8"), object_pairs_hook=_no_duplicates)
             providers = document.get("providers") if isinstance(document, dict) else None
             changed = False
             for entry in providers.values() if isinstance(providers, dict) else ():
