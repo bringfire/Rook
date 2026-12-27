@@ -27,6 +27,7 @@
 #include "Infrastructure/JsonHelpers.h"
 #include "Models/Snapshots.h"
 #include "Models/DocumentHelpers.h"
+#include "Models/InexactBounds.h"
 #include "Serialization/RhinoSerializer.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -314,6 +315,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
         int selectedCount = 0;
         int deselectedCount = 0;
         int layersMatched = 0;
+        InexactBounds inexact;  // Objects the bbox predicate judged by a loose box
 
         // Processing order matches C# SelectionHandler exactly.
 
@@ -520,14 +522,20 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                     CRhinoObjectIterator::active_objects);
                 for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
                 {
-                    // The object's own box is cheap and never smaller than the visible
-                    // geometry, so it settles every object that is wholly inside or
-                    // outside the volume. Only the rest are measured.
+                    // The object's own box is cheap and settles every object that is
+                    // wholly inside or outside the volume, because it holds the box
+                    // ReadObjectBounds gives. The SDK does not promise that. It was
+                    // checked for points, curves, extrusions, Breps, SubDs, meshes,
+                    // text, dots, dimensions, leaders, hatches and clipping planes.
                     ON_BoundingBox objBox = obj->BoundingBox();
                     if (objBox.IsValid() && selBox.IsDisjoint(objBox))
                         continue;
                     if (!objBox.IsValid() || !selBox.Includes(objBox))
-                        objBox = ReadObjectBounds(obj).box;
+                    {
+                        const ObjectBounds bounds = ReadObjectBounds(obj);
+                        inexact.Note(*obj, bounds);
+                        objBox = bounds.box;
+                    }
                     if (objBox.IsValid())
                     {
                         // Select if object bbox is contained in selBox, or its center is.
@@ -609,6 +617,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
         // named one plus its descendants) the layer predicate covered.
         if (body.value("includeSublayers", false))
             data["layersMatched"] = layersMatched;
+        inexact.WriteTo(data);
         return data;
     });
 

@@ -1689,7 +1689,10 @@ Examples:
             "angle/(count-1) so the last copy lands at the angle position. "
             "axis defaults to world [0,0,1] (no CPlane dependency). rotate=false "
             "preserves source orientation: copies orbit each source's tight "
-            "bounding-box center without re-orienting. count=1 short-circuits "
+            "bounding-box center without re-orienting. With rotate=false a source "
+            "without a bounding box is refused with bbox_unavailable before anything is "
+            "copied, and bboxInexactObjects lists sources whose center came from a larger, "
+            "inexact box. count=1 short-circuits "
             "the copy loop after source pre-flight (bogus uuids still surface "
             "as not_found at count=1)."
         ),

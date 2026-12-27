@@ -15,6 +15,7 @@
 #include "Infrastructure/PathValidation.h"
 #include "Infrastructure/ShapeMetrics.h"
 #include "Models/DocumentHelpers.h"
+#include "Models/InexactBounds.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
@@ -903,7 +904,8 @@ static nlohmann::json RebaseAxesToJson(const RebaseAxes& axes)
     return values;
 }
 
-static ON_BoundingBox GetBlockDefinitionBoundingBox(const CRhinoInstanceDefinition* pDef)
+static ON_BoundingBox GetBlockDefinitionBoundingBox(
+    const CRhinoInstanceDefinition* pDef, InexactBounds* inexact = nullptr)
 {
     ON_BoundingBox bbox = ON_BoundingBox::EmptyBoundingBox;
     if (!pDef)
@@ -919,9 +921,11 @@ static ON_BoundingBox GetBlockDefinitionBoundingBox(const CRhinoInstanceDefiniti
         // change when geometry is deep-copied through AddBrepObject. The shared
         // reader measures the evaluated surface, so the result does not depend on
         // representation history, and it applies the transforms of nested instances.
-        const ON_BoundingBox objBbox = ReadObjectBounds(obj).box;
-        if (objBbox.IsValid())
-            bbox.Union(objBbox);
+        const ObjectBounds bounds = ReadObjectBounds(obj);
+        if (inexact)
+            inexact->Note(*obj, bounds);
+        if (bounds.box.IsValid())
+            bbox.Union(bounds.box);
     }
 
     return bbox;
@@ -3468,6 +3472,7 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
 
         nlohmann::json objects = nlohmann::json::array();
         ON_BoundingBox defBbox = ON_BoundingBox::EmptyBoundingBox;
+        InexactBounds inexact;
         for (int i = 0; i < def->ObjectCount(); ++i)
         {
             const CRhinoObject* obj = def->Object(i);
@@ -3530,6 +3535,7 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
             const ObjectBounds bounds = ReadObjectBounds(obj);
             const ON_BoundingBox& bbox = bounds.box;
             info["bboxMethod"] = bounds.method;
+            inexact.Note(*obj, bounds);
             if (bbox.IsValid())
             {
                 info["bbox"]["min"] = { bbox.Min().x, bbox.Min().y, bbox.Min().z };
@@ -3561,6 +3567,7 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
         {
             wr.data["bbox"] = nullptr;
         }
+        inexact.WriteTo(wr.data);
         wr.data["objects"] = std::move(objects);
         return wr;
     });
@@ -4642,10 +4649,16 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
                 "Block definition '" + name + "' is linked. Rebase only supports embedded definitions");
         }
 
-        const ON_BoundingBox bboxBefore = GetBlockDefinitionBoundingBox(pDef);
+        InexactBounds inexact;
+        const ON_BoundingBox bboxBefore = GetBlockDefinitionBoundingBox(pDef, &inexact);
         if (!bboxBefore.IsValid())
             throw std::invalid_argument(
                 "Block definition '" + name + "' has no valid geometry bounding box to rebase");
+        if (inexact.Any())
+            throw std::invalid_argument(
+                "Block definition '" + name + "' cannot be rebased, because " + inexact.Describe() +
+                ". The anchor would be a guess. Nothing was changed. rhino_block_objects_detailed "
+                "shows these objects; fix or remove them, then retry");
 
         const ON_3dPoint anchorPoint = GetRebaseAnchorPoint(bboxBefore, anchor);
         ON_3dVector definitionDelta = targetPoint - anchorPoint;
@@ -4997,10 +5010,16 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
         ON_SimpleArray<const CRhinoInstanceObject*> leafDocRefs;
         pLeafDef->GetReferences(leafDocRefs);
 
-        const ON_BoundingBox leafBbox = GetBlockDefinitionBoundingBox(pLeafDef);
+        InexactBounds inexact;
+        const ON_BoundingBox leafBbox = GetBlockDefinitionBoundingBox(pLeafDef, &inexact);
         if (!leafBbox.IsValid())
             throw std::invalid_argument(
                 "Block definition '" + name + "' has no valid geometry bounding box");
+        if (inexact.Any())
+            throw std::invalid_argument(
+                "Block definition '" + name + "' cannot be rebased, because " + inexact.Describe() +
+                ". The anchor would be a guess. Nothing was changed. rhino_block_objects_detailed "
+                "shows these objects; fix or remove them, then retry");
 
         const ON_3dPoint anchorPoint = GetRebaseAnchorPoint(leafBbox, anchor);
         ON_3dVector definitionDelta = targetPoint - anchorPoint;
@@ -5602,6 +5621,7 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             int objectCount = pDef->ObjectCount();
             std::map<std::string, int> typeHistogram;
             ON_BoundingBox aggBbox = ON_BoundingBox::EmptyBoundingBox;
+            InexactBounds inexact;
             double totalArea = 0;
             double totalVolume = 0;
             int areaMeasuredCount = 0;
@@ -5625,9 +5645,10 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
 
                 // Bbox union — the visible geometry, so that definitions compare equal
                 // whatever their representation. Nested block refs are included.
-                const ON_BoundingBox objBbox = ReadObjectBounds(obj).box;
-                if (objBbox.IsValid())
-                    aggBbox.Union(objBbox);
+                const ObjectBounds bounds = ReadObjectBounds(obj);
+                inexact.Note(*obj, bounds);
+                if (bounds.box.IsValid())
+                    aggBbox.Union(bounds.box);
 
                 // Brep area/volume (matching GeometryHandler.cpp pattern)
                 if (const ON_Brep* brep = ON_Brep::Cast(geom))
@@ -5741,6 +5762,7 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             {
                 defJson["bbox"] = nullptr;
             }
+            inexact.WriteTo(defJson);
 
             defJson["typeHistogram"] = typeHistogram;
             defJson["totalArea"] = hasAnyArea ? nlohmann::json(RoundTo(totalArea, 4)) : nlohmann::json(nullptr);

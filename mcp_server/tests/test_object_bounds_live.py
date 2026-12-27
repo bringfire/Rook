@@ -88,10 +88,12 @@ async def test_box_does_not_change_after_display_and_a_move(fresh_document) -> N
 object_id = doc.Objects.AddBrep(g)
 move = rg.Transform.Rotation(1.1, rg.Vector3d(0.3, 0.7, 1), rg.Point3d(12, 0, 0))
 _, back = move.TryGetInverse()
-doc.Objects.Transform(object_id, move, True)
-doc.Objects.FindId(object_id).CreateMeshes(
+assert doc.Objects.Transform(object_id, move, True) == object_id
+made = doc.Objects.FindId(object_id).CreateMeshes(
     rg.MeshType.Render, rg.MeshingParameters.FastRenderMesh, False)
-doc.Objects.Transform(object_id, back, True)
+assert made > 0, "no render meshes, so this would prove nothing"
+assert doc.Objects.Transform(object_id, back, True) == object_id
+assert len(doc.Objects.FindId(object_id).GetMeshes(rg.MeshType.Render)) > 0
 print(object_id)
 """})
     object_id = str(made["output"]).strip().splitlines()[-1]

@@ -261,6 +261,7 @@
     <ClInclude Include="RookServer.h" />
     <ClInclude Include="Models\Snapshots.h" />
     <ClInclude Include="Models\DocumentHelpers.h" />
+    <ClInclude Include="Models\InexactBounds.h" />
     <ClInclude Include="Models\ObjectBounds.h" />
     <ClInclude Include="Serialization\RhinoSerializer.h" />
     <ClInclude Include="Handlers\DocumentHandler.h" />

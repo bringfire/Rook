@@ -33,6 +33,7 @@ struct ObjectBounds
     ON_BoundingBox box;                  // Check IsValid(): some objects have no box
     const char* method = "unavailable";  // Reported to callers as bboxMethod
     bool tight = false;                  // The box fits the visible geometry
+    bool empty = false;                  // A block with nothing in it to bound; box is not set
 };
 
 enum class BlockBounds
@@ -210,13 +211,17 @@ inline bool BrepBox(const ON_Brep& brep, const ON_Xform* xform, ON_BoundingBox& 
     return true;
 }
 
-// Union the members of a block instance into box. False if any member only had
-// a loose box, or none at all.
-inline bool GrowToBlockMembers(const CRhinoInstanceObject& inst, const ON_Xform& parent, ON_BoundingBox& box)
+// Union the members of a block instance into box. False if any member is
+// missing, only had a loose box, or had none at all. `open` holds the
+// definitions being visited: Rhino refuses a definition that contains itself,
+// but a damaged file can hold one, and following it would never end.
+inline bool GrowToBlockMembers(const CRhinoInstanceObject& inst, const ON_Xform& parent, ON_BoundingBox& box,
+                               std::vector<const CRhinoInstanceDefinition*>& open)
 {
     const CRhinoInstanceDefinition* def = inst.InstanceDefinition();
-    if (!def)
+    if (!def || std::find(open.begin(), open.end(), def) != open.end())
         return false;
+    open.push_back(def);
 
     const ON_Xform xform = parent * inst.InstanceXform();
     bool tight = true;
@@ -224,10 +229,13 @@ inline bool GrowToBlockMembers(const CRhinoInstanceObject& inst, const ON_Xform&
     {
         const CRhinoObject* member = def->Object(i);
         if (!member)
+        {
+            tight = false;
             continue;
+        }
         if (const CRhinoInstanceObject* nested = CRhinoInstanceObject::Cast(member))
         {
-            tight = GrowToBlockMembers(*nested, xform, box) && tight;
+            tight = GrowToBlockMembers(*nested, xform, box, open) && tight;
             continue;
         }
 
@@ -246,6 +254,7 @@ inline bool GrowToBlockMembers(const CRhinoInstanceObject& inst, const ON_Xform&
         if (memberBox.IsValid())
             box.Union(memberBox);
     }
+    open.pop_back();
     return tight;
 }
 
@@ -257,10 +266,15 @@ inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks
     ObjectBounds bounds;
     if (const CRhinoInstanceObject* inst = CRhinoInstanceObject::Cast(obj))
     {
+        std::vector<const CRhinoInstanceDefinition*> open;
         if (blocks == BlockBounds::Tight &&
-            BoundsDetail::GrowToBlockMembers(*inst, ON_Xform::IdentityTransformation, bounds.box) &&
-            bounds.box.IsValid())
+            BoundsDetail::GrowToBlockMembers(*inst, ON_Xform::IdentityTransformation, bounds.box, open))
         {
+            if (!bounds.box.IsValid())
+            {
+                bounds.empty = true;
+                return bounds;
+            }
             bounds.tight = true;
             bounds.method = "tight_geometry";
             return bounds;

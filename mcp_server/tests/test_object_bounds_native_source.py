@@ -34,9 +34,16 @@ DIRECTOR_FRAME = NATIVE / "Handlers" / "DirectorFrame.cpp"
 DIRECTOR_PREPARE = NATIVE / "Handlers" / "DirectorPrepareHandler.cpp"
 DIRECTOR_PLAY = NATIVE / "Handlers" / "DirectorWorkerPlayHandler.cpp"
 SCENE_CAPTURE = NATIVE / "SceneGraph" / "SceneGeometryCapture.h"
+SCENE_WATCHER = NATIVE / "SceneGraph" / "SceneGraphWatcher.cpp"
+INEXACT = NATIVE / "Models" / "InexactBounds.h"
 
 # An object's own BoundingBox(): obj->BoundingBox(), obj1->BoundingBox(), ...
 _LOOSE_BOX = re.compile(r"\bobj\d?->BoundingBox\(")
+
+
+def _flat(text: str) -> str:
+    """Collapse whitespace, so a check can pin a whole statement."""
+    return " ".join(text.split())
 
 
 def test_one_helper_reads_object_bounds() -> None:
@@ -65,6 +72,31 @@ def test_the_box_does_not_depend_on_render_meshes() -> None:
     assert brep_box.index("DestroyMesh(ON::any_mesh)") < brep_box.index("GetTightBoundingBox(")
     assert "(meshed ? unmeshed : brep).GetTightBoundingBox(" in brep_box
 
+    has_meshes = _flat(_extract_function(_read(BOUNDS), "inline bool HasFaceMeshes("))
+    assert (
+        "if (face.Mesh(ON::render_mesh) || face.Mesh(ON::analysis_mesh) "
+        "|| face.Mesh(ON::preview_mesh)) return true; } return false; }"
+    ) in has_meshes
+
+
+def test_a_block_that_contains_itself_does_not_recurse_forever() -> None:
+    grow = _flat(_extract_function(_read(BOUNDS), "inline bool GrowToBlockMembers("))
+    guard = grow.index(
+        "if (!def || std::find(open.begin(), open.end(), def) != open.end()) return false;"
+    )
+    entered = grow.index("open.push_back(def);")
+    nested = grow.index("GrowToBlockMembers(*nested, xform, box, open) && tight")
+    left = grow.index("open.pop_back(); return tight;")
+    assert guard < entered < nested < left
+    # The same block used twice side by side is legal, so nothing may return
+    # between entering a definition and leaving it.
+    assert "return" not in grow[entered:left]
+    # An empty nested block leaves nothing out, so it must not count as inexact.
+    read = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
+    assert "if (!bounds.box.IsValid()) { bounds.empty = true; return bounds; } bounds.tight = true;" in read
+    # A missing member makes the box incomplete.
+    assert "if (!member) { tight = false; continue; }" in grow
+
 
 @pytest.mark.parametrize(
     "path, signature, reader",
@@ -83,14 +115,14 @@ def test_the_box_does_not_depend_on_render_meshes() -> None:
             "static ObjectSnapshot CaptureCreatedObject(",
             "CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod)",
         ),
-        (ARRAY, "ON_3dPoint GetPolarReferencePoint(", "ReadObjectBounds(src).box.Center()"),
+        (ARRAY, "ON_3dPoint GetPolarReferencePoint(", "ReadObjectBounds(src)"),
         (
             BLOCKS,
             "static ON_BoundingBox GetBlockDefinitionBoundingBox(",
-            "ReadObjectBounds(obj).box",
+            "ReadObjectBounds(obj)",
         ),
         (BLOCKS, "void HandleBlockObjectsDetailed(", "ReadObjectBounds(obj)"),
-        (BLOCKS, "void HandleBlockCompare(", "ReadObjectBounds(obj).box"),
+        (BLOCKS, "void HandleBlockCompare(", "ReadObjectBounds(obj)"),
         (DIRECTOR_PREPARE, "void HandleDirectorPrepareTake(", "ReadObjectBounds(defObj)"),
         (DIRECTOR_PLAY, "bool TryGetTightBbox(", "ReadObjectBounds(obj)"),
         (
@@ -112,22 +144,26 @@ def test_only_stated_exceptions_read_the_sdk_object_box() -> None:
     Brep: a drilled sphere of radius 10 came out as x -3..10. New callers must
     use ReadObjectBounds or be listed here with a reason."""
     allowed = {
-        # The shared reader itself, for types whose SDK box is right.
-        "ObjectBounds.h": 1,
+        # The shared reader itself: the Brep's own box, then the SDK's for the
+        # types where it is right, as a block member and as an object.
+        "ObjectBounds.h": ["brep)", "member", "obj"],
         # Diagnostic: records what the SDK reports, next to the pose box.
-        "DirectorFrame.cpp": 1,
+        "DirectorFrame.cpp": ["obj"],
         # Block instances in scene capture; the comment there gives the cost.
-        "SceneGeometryCapture.h": 1,
+        # The other call reads the oriented box of the geometry.
+        "SceneGeometryCapture.h": ["Geometry()", "obj"],
+        # Bare geometry measured in another frame, not a reported object box.
+        "ImportExportHandler.cpp": ["geom", "limitMesh", "mesh"],
+        "TextureMappingHandler.cpp": ["geom"],
     }
-    found: dict[str, int] = {}
+    found: dict[str, list[str]] = {}
     for path in NATIVE.rglob("*"):
         if path.suffix not in (".cpp", ".h") or "vendor" in path.parts:
             continue
-        hits = re.findall(
-            r"\b\w*[oO]bj\w*(?:->|\.)GetTightBoundingBox\(", _read(path)
-        )
+        # Any receiver counts, whatever the variable is called.
+        hits = re.findall(r"(\w*(?:\(\)|\))?)\s*(?:->|\.)GetTightBoundingBox\(", _read(path))
         if hits:
-            found[path.name] = len(hits)
+            found[path.name] = sorted(hits)
     assert found == allowed
 
 
@@ -143,6 +179,7 @@ def test_director_manifest_and_prepare_report_the_readers_method() -> None:
 def test_worker_play_refuses_a_loose_box() -> None:
     body = _extract_function(_read(DIRECTOR_PLAY), "bool TryGetTightBbox(")
     assert "return bounds.tight;" in body
+    assert "bool tight = false;" in _read(BOUNDS)
 
     reader = _extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds(")
     # Each tight branch sets the flag; the loose ones come after the last.
@@ -152,12 +189,15 @@ def test_worker_play_refuses_a_loose_box() -> None:
 
 
 def test_select_volume_measures_only_what_the_loose_box_leaves_open() -> None:
-    body = _extract_function(_read(SELECTION), "void HandleSelect(")
-    loose = body.index("ON_BoundingBox objBox = obj->BoundingBox();")
-    skip = body.index("selBox.IsDisjoint(objBox)")
-    inside = body.index("!selBox.Includes(objBox)")
-    exact = body.index("objBox = ReadObjectBounds(obj).box;")
-    assert loose < skip < inside < exact
+    # Whole statements in a row: an inverted condition would skip the objects
+    # inside the volume or measure the ones already settled.
+    assert (
+        "ON_BoundingBox objBox = obj->BoundingBox(); "
+        "if (objBox.IsValid() && selBox.IsDisjoint(objBox)) continue; "
+        "if (!objBox.IsValid() || !selBox.Includes(objBox)) "
+        "{ const ObjectBounds bounds = ReadObjectBounds(obj); "
+        "inexact.Note(*obj, bounds); objBox = bounds.box; }"
+    ) in _flat(_extract_function(_read(SELECTION), "void HandleSelect("))
 
 
 def test_scene_capture_reads_new_breps_through_the_shared_reader() -> None:
@@ -167,6 +207,88 @@ def test_scene_capture_reads_new_breps_through_the_shared_reader() -> None:
     shared = body.index("ReadObjectBounds(&obj)")
     assert instance < sdk < shared
     assert "bbValid = bounds.tight;" in body
+
+    # The size limit in front of it lets ordinary Breps through.
+    limit = _flat(_extract_function(_read(SCENE_CAPTURE), "inline bool CanUseTightBboxFast("))
+    assert "return brep->m_F.Count() <= kMaxTopoFaces;" in limit
+    assert "static constexpr int kMaxTopoFaces = 512;" in _read(SCENE_CAPTURE)
+
+
+def test_the_scene_watcher_measures_a_moved_object_once() -> None:
+    # Rhino sends replace, delete and add for one move. Capturing at replace as
+    # well as at add measured every moved object twice.
+    source = _read(SCENE_WATCHER)
+    header = _read(SCENE_WATCHER.with_suffix(".h"))
+    assert "::OnReplaceObject(" not in source
+    assert not re.search(r"void\s+OnReplaceObject\(", header)
+    for signature in ("::OnAddObject(", "::OnUnDeleteObject("):
+        body = _extract_function(source, "void CSceneGraphWatcher" + signature)
+        assert body.count("CaptureEvent(") == 1, signature
+
+
+def test_routes_name_the_objects_whose_box_is_not_exact() -> None:
+    note = _flat(_extract_function(_read(INEXACT), "void Note("))
+    assert note.index("if (bounds.tight || bounds.empty) return;") < note.index("++m_count;")
+    write = _extract_function(_read(INEXACT), "void WriteTo(")
+    for key in ("bboxInexactCount", "bboxInexactObjects"):
+        assert f'data["{key}"]' in write
+
+    for path, signature, target in (
+        (BLOCKS, "void HandleBlockObjectsDetailed(", "inexact.WriteTo(wr.data);"),
+        (BLOCKS, "void HandleBlockCompare(", "inexact.WriteTo(defJson);"),
+        (SELECTION, "void HandleSelect(", "inexact.WriteTo(data);"),
+        (ARRAY, "void HandlePolar(", "inexact.WriteTo(wr.data);"),
+    ):
+        body = _extract_function(_read(path), signature)
+        assert target in body, signature
+        if path != ARRAY:
+            assert "inexact.Note(*obj, bounds);" in body, signature
+
+
+@pytest.mark.parametrize(
+    "signature, first_change",
+    [
+        ("void HandleBlockRebase(", "MutateDefinitionLocalFrame("),
+        ("void HandleBlockRebaseRecursive(", "MutateDefinitionLocalFrame("),
+    ],
+)
+def test_rebase_refuses_an_anchor_from_an_inexact_box(signature, first_change) -> None:
+    body = _flat(_extract_function(_read(BLOCKS), signature))
+    refused = body.index("if (inexact.Any()) throw std::invalid_argument(")
+    assert body.index(", &inexact);") < refused
+    assert refused < body.index("GetRebaseAnchorPoint(")
+    assert refused < body.index(first_change)
+    assert "inexact.Describe()" in body
+
+
+def test_polar_array_refuses_a_source_without_a_box_only_when_it_needs_one() -> None:
+    source = _read(ARRAY)
+    point = _flat(_extract_function(source, "ON_3dPoint GetPolarReferencePoint("))
+    assert point.index("if (!bounds.box.IsValid()) throw StructuredError(") < point.index(
+        "bounds.box.Center()"
+    )
+    assert '"bbox_unavailable"' in point
+
+    polar = _flat(_extract_function(source, "void HandlePolar("))
+    assert (
+        "if (!params.rotate) { for (size_t s = 0; s < sources.size(); ++s) "
+        "referencePoints[s] = GetPolarReferencePoint(sources[s], inexact); }"
+    ) in polar
+    assert polar.index("GetPolarReferencePoint(") < polar.index("TransformCopyOrThrow(")
+
+
+def test_worker_play_says_when_the_track_was_measured_differently() -> None:
+    source = _read(DIRECTOR_PLAY)
+    assert 'sourceBboxMethod = sourceState["bbox_method"].get<std::string>();' in source
+    flat = _flat(source)
+    assert (
+        "if (objectTrack.sourceBboxMethod != observedMethod) { measuredDifferently = true;"
+    ) in flat
+    # Both the start-of-track check and the mid-track one report it.
+    assert flat.count("objectTrack, observedMethod);") == 2
+    hint = flat[flat.index('evidence["hint"] ='):]
+    assert "Compile the take again" in hint[: hint.index(";")]
+    assert flat.index("if (measuredDifferently)") < flat.index('evidence["hint"] =')
 
 
 def test_responses_say_which_box_they_carry() -> None:
@@ -207,6 +329,17 @@ async def test_tool_descriptions_state_what_the_box_is(monkeypatch) -> None:
     assert "visible geometry" in select
     assert "its center" in select
     assert "is not selected" in select
+    # The predicates are a union. The description used to say they intersect.
+    assert "matches any of them" in select
+    assert "intersect" not in select
+    assert "counts twice" in select
+
+    for name in ("rhino_select", "rhino_block_compare", "rhino_block_objects_detailed"):
+        assert "bboxInexactCount" in tools[name].description, name
+    polar = tools["rhino_array_polar"].description
+    assert "bbox_unavailable" in polar and "bboxInexactObjects" in polar
+    for name in ("rhino_block_rebase", "rhino_block_rebase_recursive"):
+        assert "no exact bounding box" in tools[name].description, name
 
     distance = tools["rhino_measure_distance"].description
     assert "bounding box" in distance.lower()

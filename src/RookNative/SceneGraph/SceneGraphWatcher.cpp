@@ -125,15 +125,6 @@ void CSceneGraphWatcher::OnUnDeleteObject(CRhinoDoc& doc, CRhinoObject& object)
     m_owner.EnqueueEvent(std::move(ev));
 }
 
-void CSceneGraphWatcher::OnReplaceObject(
-    CRhinoDoc& doc, CRhinoObject& /*oldObject*/, CRhinoObject& newObject)
-{
-    if (m_openDepthByDoc.count(doc.RuntimeSerialNumber()) > 0) return;
-    if (!IsTrackableObject(newObject)) return;
-    auto ev = CaptureEvent(doc, newObject, Rook::ObjectEvent::Type::Modified);
-    m_owner.EnqueueEvent(std::move(ev));
-}
-
 void CSceneGraphWatcher::OnModifyObjectAttributes(
     CRhinoDoc& doc, CRhinoObject& object, const CRhinoObjectAttributes& /*oldAtts*/)
 {

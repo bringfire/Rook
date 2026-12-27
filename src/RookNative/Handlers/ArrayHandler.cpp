@@ -29,6 +29,7 @@
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/UndoScope.h"
 #include "Infrastructure/WriteResult.h"
+#include "Models/InexactBounds.h"
 #include "Models/ObjectBounds.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -438,9 +439,15 @@ nlohmann::json MakeLinearSuccessData(
 
 // Reference point for polar `rotate=false`: the center of the box that
 // rhino_measure_bbox reports for the source.
-ON_3dPoint GetPolarReferencePoint(const CRhinoObject* src)
+ON_3dPoint GetPolarReferencePoint(const CRhinoObject* src, InexactBounds& inexact)
 {
-    return ReadObjectBounds(src).box.Center();
+    const ObjectBounds bounds = ReadObjectBounds(src);
+    if (!bounds.box.IsValid())
+        throw StructuredError("bbox_unavailable",
+            "Object " + UuidToString(src->Attributes().m_uuid) + " has no bounding box, so rotate=false "
+            "has no center to orbit. Nothing was copied. Use rotate=true or leave this object out");
+    inexact.Note(*src, bounds);
+    return bounds.box.Center();
 }
 
 // Compose the polar transform for a single copy.
@@ -737,12 +744,15 @@ void HandlePolar(const httplib::Request& req, httplib::Response& res)
             ? (params.angle / static_cast<double>(params.count))
             : (params.angle / static_cast<double>(params.count - 1));
 
-        // Capture per-source reference points pre-loop (used only when
-        // rotate=false, but cheap to compute and keeps the loop branch-free).
-        std::vector<ON_3dPoint> referencePoints;
-        referencePoints.reserve(sources.size());
-        for (const CRhinoObject* src : sources)
-            referencePoints.push_back(GetPolarReferencePoint(src));
+        // Capture per-source reference points pre-loop. Only rotate=false uses
+        // them, so rotate=true neither measures nor refuses anything.
+        InexactBounds inexact;
+        std::vector<ON_3dPoint> referencePoints(sources.size(), ON_3dPoint::Origin);
+        if (!params.rotate)
+        {
+            for (size_t s = 0; s < sources.size(); ++s)
+                referencePoints[s] = GetPolarReferencePoint(sources[s], inexact);
+        }
 
         std::vector<ON_UUID> createdIds;
         createdIds.reserve(static_cast<size_t>(sources.size()) * static_cast<size_t>(params.count - 1));
@@ -771,6 +781,7 @@ void HandlePolar(const httplib::Request& req, httplib::Response& res)
         WriteResult wr;
         wr.success = true;
         wr.data = MakePolarSuccessData(params, createdIds);
+        inexact.WriteTo(wr.data);
         return wr;
     });
 

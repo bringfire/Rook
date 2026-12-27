@@ -438,6 +438,15 @@ async def test_native_known_reason_passthrough_and_unknown_reason_wrapped(tmp_pa
         dwp.play_take({"package_root": str(known_root)}, call_native=known_fake),
         "worker_scene_not_pristine")
 
+    # What native found out about the track reaches the caller.
+    hint_root = make_compiled_package(tmp_path / "hint")
+    hint_fake = make_fake_native(hint_root, play_envelopes=[
+        {"success": False, "data": {"reason": "worker_scene_not_pristine",
+                                    "objects": [], "hint": "Compile the take again"}},
+    ])
+    with pytest.raises(dwp.DirectorWorkerPlayError, match="Compile the take again"):
+        await dwp.play_take({"package_root": str(hint_root)}, call_native=hint_fake)
+
     unknown_root = make_compiled_package(tmp_path / "unknown")
     unknown_fake = make_fake_native(unknown_root, play_envelopes=[
         {"success": False, "data": {"reason": "some_new_native_reason"}},

@@ -557,7 +557,10 @@ def test_director_measures_each_object_state_once_per_request():
 
     read_body = _extract_function(frame, "DirectorPoseBoxes::Read(")
     assert "obj.RuntimeSerialNumber()" in read_body
-    assert "entry.serial != serial" in read_body
+    assert (
+        "if (entry.serial != serial) { entry.result = DirectorObjectPoseBbox(obj); "
+        "entry.serial = serial; }"
+    ) in " ".join(read_body.split())
     # Only the cache measures; everything per-frame asks the cache.
     assert frame.count("= DirectorObjectPoseBbox(") == 1
     assert "= DirectorObjectPoseBbox(" in read_body
