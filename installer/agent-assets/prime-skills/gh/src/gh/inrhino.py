@@ -135,9 +135,9 @@ def read():
             continue
         e = {}
         if hasattr(o, "RuntimeMessages"):
-            for k, l in (("errors", L.Error), ("warnings", L.Warning)):
-                m = [str(x) for x in o.RuntimeMessages(l)]
-                if m: e[k] = m
+            m = [str(x) for x in o.RuntimeMessages(L.Warning)]
+            if m: e["warnings"] = m
+        if errors(o): e["errors"] = errors(o)
         if str(o.Phase) not in ("Computed", "Failed"): e["unsolved"] = True     # the document itself says finished, also after Esc
         if name in JOB["show"]:
             ps = list(o.Params.Output) if hasattr(o, "Params") else [o]
@@ -199,7 +199,9 @@ def present():
 
 
 def errors(o):
-    return [str(x) for x in o.RuntimeMessages(L.Error)] if o is not None and hasattr(o, "RuntimeMessages") else []
+    if o is None: return []
+    m = [str(x) for x in o.RuntimeMessages(L.Error)] if hasattr(o, "RuntimeMessages") else []
+    return m or (["the calculation failed, without a message"] if str(o.Phase) == "Failed" else [])
 
 
 def remove(ids, title):
@@ -264,6 +266,14 @@ def solve_and_read():
 
 OUT = {}
 try:
+    if "exist" in JOB:      # only look, also in a document that is not the active one
+        OUT["exist"] = None
+        for x in [d] + list(G.Instances.DocumentServer):
+            if x is not None and key(x) == JOB["exist"]["doc"]:
+                d = x
+                OUT["exist"] = [g for g in JOB["exist"]["ids"] if find(g) is not None]
+                break
+        raise Stop("looked")
     if "discard" in JOB:    # parts of a build that failed: they are in whichever document was active then
         left = {}; copies = []
         for x in [d] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]:
@@ -275,7 +285,7 @@ try:
             d = copies[0]; here = left.pop(key(d))
             if not outside(here): here = remove(here, "Rook: take off an unfinished build")
             if here: left[key(d)] = here
-        OUT["left"] = left
+        OUT["left"] = left; OUT["copies"] = len(copies) > 1
         raise Stop("discarded")
     if d is None: raise Stop("no document")
     OUT["doc"] = key(d)
@@ -284,6 +294,7 @@ try:
     OUT["paused"] = not (G.Kernel.GH_Document.EnableSolutions and d.Enabled)
     if "builds" in JOB:     # look before building: whose wires are at stake, and where is there room
         own = JOB["builds"].get(OUT["doc"], [])
+        OUT["own"] = [g for g in own if find(g) is not None]
         OUT["outside"] = outside(own)
         b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
         OUT["bottom"] = float(max(b)) if b else None
@@ -302,9 +313,9 @@ try:
         if not present(): raise Stop("incomplete")
         OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
-        if any(find(g) is not None for g in JOB["working"]):
-            if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
-            if any(x.get("errors") for x in OUT["nodes"].values()) and not any(errors(find(g)) for g in JOB["working"]): raise Stop("errors")
+        if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
+        working = [find(g) for g in JOB["working"] if find(g) is not None]
+        if working and not any(errors(o) for o in working) and any(x.get("errors") for x in OUT["nodes"].values()): raise Stop("errors")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:

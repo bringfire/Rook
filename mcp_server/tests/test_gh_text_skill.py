@@ -397,8 +397,53 @@ def test_parts_that_are_in_two_open_copies_are_left_for_the_user(gh) -> None:
         rook.doc.solve_error = "a component crashed"
 
     rook.after_edit = save_as
-    assert "still on the canvas" in _build(gh, rook)
+    assert "two open copies" in _build(gh, rook)
     assert len(copies[0].Objects) == 4 and len(rook.doc.Objects) == 4
+    rook.after_edit, rook.canvas.document = None, copies[0]
+    assert _build(gh, rook).startswith("BUILT 4 of 4")
+    assert len(copies[0].Objects) == 8  # also not removed later
+
+
+def test_a_first_build_that_was_interrupted_is_not_called_built(gh) -> None:
+    rook = FakeRook()
+    rook.after_edit = lambda: setattr(rook.doc, "interrupted", True)
+    assert _build(gh, rook).startswith("NOT BUILT.")
+    assert rook.doc.Objects == []
+
+
+def test_a_failed_calculation_without_a_message_is_an_error(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    before = _guids(rook)
+
+    def fail():
+        new = next(o for o in rook.doc.Objects if o.InstanceGuid not in before and o.kind == "component")
+        new.on_solve = lambda: setattr(new, "Phase", "Failed")
+
+    rook.after_edit = fail
+    assert _build(gh, rook).startswith("NOT BUILT. The previous build is unchanged.")
+    assert _guids(rook) == before
+
+
+def test_an_output_the_library_does_not_know_does_not_break_the_report(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, TWO)
+    node = _by_nick(rook, "Addition")
+    node.Params.Output.extend(Obj("component", "x", outputs=[("A", []), ("B", [])]).Params.Output)
+    assert ".O2" in _check(gh, "c") and _check(gh, set={"a": 4}).startswith("TRIED a=4")
+
+
+def test_errors_are_counted_one_by_one(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    _by_nick(rook, "Series").errors = ["one", "two", "three"]
+    assert _check(gh).startswith("3 errors")
+
+
+def test_a_plain_value_is_not_mistaken_for_a_control(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, 'k = 4\nn = Slider(3, 0, 10, name="k")\ns = Series(0, 1, n)\nt = Series(0, 1, k)\n')
+    assert "k is a fixed value" in _check(gh, "k") and "k is a fixed value" in _check(gh, set={"k": 5})
 
 
 def test_an_error_while_removing_the_previous_build_keeps_the_new_one(gh) -> None:
@@ -417,38 +462,111 @@ def test_an_error_while_removing_the_previous_build_keeps_the_new_one(gh) -> Non
     assert len(rook.doc.Objects) == 5 and len(old & _guids(rook)) == 1
 
 
-def _lose_answers(rook, count):
-    """The last step runs, but its answer does not arrive."""
+def _lose_answers(rook, count, then=lambda: None):
+    """The last step runs, but its answer does not arrive, and neither do the next ones about it."""
     run, left = rook.canvas.run, [count]
 
     def lossy(code):
         out = run(code)
-        if '"retire": [' in code and left[0]:
+        if left[0] and ('"retire": [' in code or '"exist": {' in code):
             left[0] -= 1
+            then()
             return ""
         return out
 
     rook.canvas.run = lossy
 
 
-def test_a_lost_answer_to_the_last_step_is_asked_for_again(gh) -> None:
+def test_after_a_lost_answer_the_canvas_tells_what_happened(gh) -> None:
     rook = FakeRook()
     _build(gh, rook)
     old = _guids(rook)
     _lose_answers(rook, 1)
     assert _build(gh, rook).startswith("BUILT 4 of 4")
     assert len(rook.doc.Objects) == 4 and not old & _guids(rook)
+    assert _check(gh).startswith("0 errors")
 
 
-def test_an_outcome_that_stays_unknown_is_not_reported_as_either(gh) -> None:
+@pytest.mark.parametrize("event", ["paused", "other document", "no document", "solve"])
+def test_a_finished_build_survives_whatever_follows_a_lost_answer(gh, event) -> None:
+    rook = FakeRook()
+    doc = rook.doc
+    _build(gh, rook)
+    old = {o.InstanceGuid for o in doc.Objects}
+
+    def then():
+        if event == "paused":
+            rook.canvas.solver_on = False
+        elif event == "solve":
+            doc.solve_error = "a component crashed"
+        else:
+            rook.canvas.document = Document() if event == "other document" else None
+
+    _lose_answers(rook, 1, then)
+    report = _build(gh, rook)
+    assert len(doc.Objects) == 4 and not old & {o.InstanceGuid for o in doc.Objects}
+    assert report.startswith("BUILT 4 of 4") and "NOT CHECKED" in report and "previous build is unchanged" not in report
+
+
+def test_a_lost_refusal_leaves_the_previous_build_and_nothing_else(gh) -> None:
     rook = FakeRook()
     _build(gh, rook)
+    before = _guids(rook)
+    _spoil_new_parts(rook, before, errors=["bad"])
+    _lose_answers(rook, 1)
+    assert _build(gh, rook).startswith("NOT BUILT. The previous build is unchanged.")
+    assert _guids(rook) == before
+
+
+def test_a_rejected_build_cannot_make_the_good_one_look_broken(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    good = _guids(rook)
+    _spoil_new_parts(rook, good, errors=["bad B"])
     _lose_answers(rook, 2)
     report = _build(gh, rook)
-    assert "NOT KNOWN" in report and not report.startswith("BUILT") and "STILL ON" not in report
-    assert _check(gh).startswith("NOT CHECKED")
-    assert _build(gh, rook).startswith("BUILT 4 of 4")
-    assert len(rook.doc.Objects) == 4
+    assert "NOT KNOWN" in report and not report.startswith("BUILT")
+    seen = _guids(rook)
+    assert good < seen
+    _spoil_new_parts(rook, seen, errors=["bad C"])
+    assert _build(gh, rook).startswith("NOT BUILT. The previous build is unchanged.")
+    assert good <= _guids(rook)
+    rook.after_edit = None
+    assert "0 errors" in _check(gh)
+    assert _build(gh, rook).startswith("BUILT 4 of 4") and len(rook.doc.Objects) == 4
+
+
+def test_check_finds_out_which_build_is_there(gh) -> None:
+    for finished in (True, False):
+        rook = FakeRook()
+        gh._builds.clear()
+        _build(gh, rook)
+        if not finished:
+            _spoil_new_parts(rook, _guids(rook), errors=["bad"])
+        _lose_answers(rook, 3)
+        assert "NOT KNOWN" in _build(gh, rook)
+        assert _check(gh).startswith("NOT CHECKED")  # still no answer
+        report = _check(gh)
+        assert "0 errors" in report and ("the one before" in report) != finished
+
+
+def test_a_first_build_without_an_answer_is_kept_but_not_vouched_for(gh) -> None:
+    rook = FakeRook()
+    _lose_answers(rook, 1)
+    assert "NOT KNOWN" in _build(gh, rook)
+    assert len(rook.doc.Objects) == 4 and _check(gh).startswith("NOT CHECKED")
+    assert _build(gh, rook).startswith("BUILT 4 of 4") and len(rook.doc.Objects) == 4
+
+
+def test_a_part_the_user_deleted_earlier_does_not_confuse_that(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    rook.doc.RemoveObject(_by_nick(rook, "Series"), False)
+    before = _guids(rook)
+    _lose_answers(rook, 1)
+    rook.after_edit = lambda: setattr(rook.doc, "interrupted", True)
+    assert _build(gh, rook).startswith("NOT BUILT.")
+    assert _guids(rook) == before
 
 
 def test_text_on_the_canvas_is_not_mistaken_for_an_answer_from_rook(gh) -> None:
@@ -651,6 +769,11 @@ def test_a_panel_shows_what_it_is_given(gh) -> None:
         ('t = Toggle("False")\n', "Toggle(True)"),
         ("x = Slider(1, 0, 5)\np = Panel(x, x)\n", "Panel(value)"),
         ("p = Panel(1, missing)\n", "Panel(value)"),
+        ("a = Slider(1, 0, 10, missing)\n", "Slider(value, min, max"),
+        ("a = Slider(1, 0, 10, step=2)\n", "Slider(value, min, max"),
+        ("a = Slider(1, 0, 10, value=2)\n", "Slider(value, min, max"),
+        ("a = Toggle(does_not_exist=True)\n", "Toggle(True)"),
+        ("a = Series(0, 1, 5, S=2)\n", "twice"),
         ("a = (0, 0, 0)\nb = (1, 0, 0)\np = PolyLine([a, b, a])\n", "only one wire"),
     ],
 )
