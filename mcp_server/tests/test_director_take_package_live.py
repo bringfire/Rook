@@ -9,6 +9,7 @@ from rook.bridge import native_client
 import pytest
 
 from rook import director_take_package as dtp
+from rook.director_worker_common import TIGHT_BBOX_METHODS
 from .conftest import _create_brep
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
@@ -126,7 +127,7 @@ async def test_package_round_trip_against_live_doc(tmp_path):
     assert manifest["actor_sets"][0]["member_count"] == block["objectCount"]
     # DEC-021 live proof: every manifest member carries tight-bbox evidence.
     for member in manifest["actor_sets"][0]["members"]:
-        assert member["bbox_evidence"]["bbox_method"] == "tight_object"
+        assert member["bbox_evidence"]["bbox_method"] in TIGHT_BBOX_METHODS
         assert member["bbox_evidence"]["validation_strength"] == "tight_bbox"
     # Source-instance evidence proves the Task 1 /block/instances extension
     # is actually present in the deployed native route.

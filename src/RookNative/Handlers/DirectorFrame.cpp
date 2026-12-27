@@ -483,7 +483,8 @@ void AddObservedBboxComparison(
 nlohmann::json NativeObjectPhaseEvidence(
     CRhinoDoc* pDoc,
     const FrameObjectTransform& object,
-    const ON_BoundingBox& phaseExpectedBbox)
+    const ON_BoundingBox& phaseExpectedBbox,
+    DirectorPoseBoxes& poseBoxes)
 {
     nlohmann::json phase;
     phase["object_id_requested"] = object.objectId;
@@ -530,10 +531,12 @@ nlohmann::json NativeObjectPhaseEvidence(
     phase["bbox_tolerance"] = DirectorRestoreBboxTolerance();
     phase["bbox_tolerance_policy"] = "pose_bbox_diagnostic_uses_restore_tolerance";
 
-    const DirectorPoseBboxResult poseBbox = DirectorObjectPoseBbox(*obj);
+    const DirectorPoseBboxResult& poseBbox = poseBoxes.Read(*obj);
     phase["bbox"] = poseBbox.valid ? BoundingBoxToDirectorJson(poseBbox.bbox) : nlohmann::json(nullptr);
     phase["bbox_method"] = poseBbox.method;
 
+    // The raw and tight comparisons record what the SDK itself reports, which is
+    // not the pose box above: its tight box changes when a curved Brep is shaded.
     const ON_BoundingBox rawBbox = obj->BoundingBox();
     const bool rawBboxValid = rawBbox.IsValid();
     // AddObservedBboxComparison records BboxDeltaToJson and BboxMaxDelta diagnostics.
@@ -769,33 +772,32 @@ bool BboxAlmostEqual(const ON_BoundingBox& a, const ON_BoundingBox& b, double to
 
 DirectorPoseBboxResult DirectorObjectPoseBbox(const CRhinoObject& obj)
 {
+    // Pose boxes are compared across frames, documents and processes, so they
+    // must not change when the object is displayed. The SDK's object-level tight
+    // box does: shading moved one side of a drilled sphere by 7 units.
+    const ObjectBounds bounds = ReadObjectBounds(&obj);
+
     DirectorPoseBboxResult result;
-
-    ON_BoundingBox bbox;
-    if (obj.GetTightBoundingBox(bbox) && bbox.IsValid())
-    {
-        result.bbox = bbox;
-        result.method = "tight_object";
-        result.valid = true;
-        return result;
-    }
-
-    bbox = obj.BoundingBox();
-    if (bbox.IsValid())
-    {
-        result.bbox = bbox;
-        result.method = "raw_object_fallback";
-        result.valid = true;
-        return result;
-    }
-
-    result.bbox = ON_BoundingBox::EmptyBoundingBox;
-    result.method = "unavailable";
-    result.valid = false;
+    result.bbox = bounds.box;
+    result.method = bounds.method;
+    result.valid = bounds.box.IsValid();
     return result;
 }
 
-void ValidateFrameObjects(CRhinoDoc* pDoc, const std::vector<FrameObjectTransform>& objects)
+const DirectorPoseBboxResult& DirectorPoseBoxes::Read(const CRhinoObject& obj)
+{
+    Entry& entry = m_latest[obj.Attributes().m_uuid];
+    const unsigned int serial = obj.RuntimeSerialNumber();
+    if (entry.serial != serial)
+    {
+        entry.result = DirectorObjectPoseBbox(obj);
+        entry.serial = serial;
+    }
+    return entry.result;
+}
+
+void ValidateFrameObjects(CRhinoDoc* pDoc, const std::vector<FrameObjectTransform>& objects,
+                          DirectorPoseBoxes& poseBoxes)
 {
     const double bboxTolerance = DirectorSourceStateBboxTolerance();
     const char* bboxTolerancePolicy = DirectorSourceStateBboxTolerancePolicy();
@@ -805,7 +807,7 @@ void ValidateFrameObjects(CRhinoDoc* pDoc, const std::vector<FrameObjectTransfor
         if (!obj || obj->IsDeleted())
             throw DirectorFrameValidationError("invalid_input", "Object not found: " + frameObject.objectId, { frameObject.objectId });
 
-        const DirectorPoseBboxResult currentBbox = DirectorObjectPoseBbox(*obj);
+        const DirectorPoseBboxResult& currentBbox = poseBoxes.Read(*obj);
         if (!currentBbox.valid)
             throw DirectorFrameValidationError("invalid_input", "Object has invalid Director pose bbox: " + frameObject.objectId, { frameObject.objectId });
 
@@ -883,8 +885,9 @@ void SetCameraFromFrame(CRhinoView* pView, const FrameCamera& camera)
 // DirectorObjectPoseGuard implementation
 // ---------------------------------------------------------------------------
 
-DirectorObjectPoseGuard::DirectorObjectPoseGuard(CRhinoDoc* pDoc, std::vector<FrameObjectTransform> objects)
-    : m_doc(pDoc), m_objects(std::move(objects))
+DirectorObjectPoseGuard::DirectorObjectPoseGuard(
+    CRhinoDoc* pDoc, std::vector<FrameObjectTransform> objects, DirectorPoseBoxes& poseBoxes)
+    : m_doc(pDoc), m_objects(std::move(objects)), m_poseBoxes(poseBoxes)
 {
     m_applied.resize(m_objects.size(), false);
     m_restored.resize(m_objects.size(), false);
@@ -908,7 +911,8 @@ void DirectorObjectPoseGuard::Apply()
         detail["phase_before_apply"] = NativeObjectPhaseEvidence(
             m_doc,
             m_objects[i],
-            ExpectedPhaseBbox(m_objects[i], ON_Xform::IdentityTransformation));
+            ExpectedPhaseBbox(m_objects[i], ON_Xform::IdentityTransformation),
+            m_poseBoxes);
 
         const bool applied = TransformObjectInPlace(m_doc, m_objects[i], m_objects[i].delta);
         if (applied)
@@ -917,7 +921,8 @@ void DirectorObjectPoseGuard::Apply()
         detail["phase_after_apply"] = NativeObjectPhaseEvidence(
             m_doc,
             m_objects[i],
-            ExpectedPhaseBbox(m_objects[i], m_objects[i].delta));
+            ExpectedPhaseBbox(m_objects[i], m_objects[i].delta),
+            m_poseBoxes);
         m_objectDetails[i] = std::move(detail);
 
         if (!applied)
@@ -948,7 +953,8 @@ bool DirectorObjectPoseGuard::Restore(nlohmann::json& evidence)
             object,
             m_applied[static_cast<size_t>(i)]
                 ? ExpectedPhaseBbox(object, object.delta)
-                : ExpectedPhaseBbox(object, ON_Xform::IdentityTransformation));
+                : ExpectedPhaseBbox(object, ON_Xform::IdentityTransformation),
+            m_poseBoxes);
         const CRhinoObject* beforeRestoreObj = m_doc ? m_doc->LookupObject(object.uuid) : nullptr;
         if (beforeRestoreObj && !beforeRestoreObj->IsDeleted())
             detail["source_object_type"] = ObjectTypeToString(beforeRestoreObj->ObjectType());
@@ -961,7 +967,8 @@ bool DirectorObjectPoseGuard::Restore(nlohmann::json& evidence)
             detail["phase_after_restore"] = NativeObjectPhaseEvidence(
                 m_doc,
                 object,
-                ExpectedPhaseBbox(object, ON_Xform::IdentityTransformation));
+                ExpectedPhaseBbox(object, ON_Xform::IdentityTransformation),
+                m_poseBoxes);
             m_restored[static_cast<size_t>(i)] = true;
             details.push_back(std::move(detail));
             ++restoredCount;
@@ -984,7 +991,8 @@ bool DirectorObjectPoseGuard::Restore(nlohmann::json& evidence)
             object,
             transformedBack
                 ? ExpectedPhaseBbox(object, ON_Xform::IdentityTransformation)
-                : ExpectedPhaseBbox(object, object.delta));
+                : ExpectedPhaseBbox(object, object.delta),
+            m_poseBoxes);
         if (!transformedBack)
         {
             detail["restore_error"] = detail.value("restore_error", "restore transform failed");
@@ -1002,7 +1010,7 @@ bool DirectorObjectPoseGuard::Restore(nlohmann::json& evidence)
             continue;
         }
 
-        const DirectorPoseBboxResult restoredBbox = DirectorObjectPoseBbox(*restoredObj);
+        const DirectorPoseBboxResult& restoredBbox = m_poseBoxes.Read(*restoredObj);
         detail["restored_object_type"] = ObjectTypeToString(restoredObj->ObjectType());
         detail["restored_bbox_method"] = restoredBbox.method;
         if (!restoredBbox.valid)

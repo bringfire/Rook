@@ -118,7 +118,9 @@ Examples:
 - Box (corner pair): {"type": "BOX", "corner1": [0, 0, 0], "corner2": [10, 10, 5]}
 - Sphere: {"type": "SPHERE", "center": [0, 0, 0], "radius": 5}
 
-Optional for all: "name", "layer", "color" (as [r,g,b], {"r":255,"g":0,"b":0}, or "#rrggbb")""",
+Optional for all: "name", "layer", "color" (as [r,g,b], {"r":255,"g":0,"b":0}, or "#rrggbb")
+
+The response carries the new object's id and its bbox. bbox fits the visible geometry and bboxMethod says how it was read, as in rhino_measure_bbox.""",
             inputSchema={
                 "type": "object",
                 "properties": {

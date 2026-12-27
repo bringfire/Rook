@@ -227,9 +227,16 @@ double CentroidOffset(const ON_BoundingBox& a, const ON_BoundingBox& b)
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+// Compared with source_state boxes from /director/object-states, so it must use
+// the same reader as DirectorObjectPoseBbox. Read before playback, at probe
+// frames and at the end, never on every frame.
 bool TryGetTightBbox(const CRhinoObject* obj, ON_BoundingBox& bbox)
 {
-    return obj && !obj->IsDeleted() && obj->GetTightBoundingBox(bbox) && bbox.IsValid();
+    if (!obj || obj->IsDeleted())
+        return false;
+    const ObjectBounds bounds = ReadObjectBounds(obj);
+    bbox = bounds.box;
+    return bounds.tight;
 }
 
 struct ObjectTrack

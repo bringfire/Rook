@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .bridge import call_rhino
+from .director_worker_common import TIGHT_BBOX_METHODS
 
 SCHEMA_VERSION = 2
 KIND_ACTOR_SET = "director_actor_set"
@@ -966,12 +967,14 @@ def _member_from_block_object(
         )
     seen_ordinals.add(ordinal)
     seen_definition_ids.add(definition_object_id)
-    if obj.get("bboxMethod") != "tight_object":
+    bbox_method = obj.get("bboxMethod")
+    if bbox_method not in TIGHT_BBOX_METHODS:
         _raise(
             "tight_bbox_unavailable",
-            "Actor-set builder requires tight_object bbox for every member.",
+            "Actor-set builder requires a tight bbox for every member: "
+            "bboxMethod must be one of " + ", ".join(TIGHT_BBOX_METHODS) + ".",
             object_id=definition_object_id,
-            bbox_method=obj.get("bboxMethod"),
+            bbox_method=bbox_method,
         )
     bbox = obj.get("bbox") if isinstance(obj.get("bbox"), dict) else {}
     return {
@@ -985,7 +988,7 @@ def _member_from_block_object(
             "name": obj.get("name") or "",
         },
         "bbox_evidence": {
-            "bbox_method": "tight_object",
+            "bbox_method": bbox_method,
             "bbox_space": "definition_object",
             "min": _round_bbox_values(bbox.get("min")),
             "max": _round_bbox_values(bbox.get("max")),

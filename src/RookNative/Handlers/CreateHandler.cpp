@@ -419,12 +419,7 @@ static ObjectSnapshot CaptureCreatedObject(const CRhinoObject* obj, CRhinoDoc* p
     snap.visible = obj->IsVisible();
     CaptureObjectState(obj, pDoc, snap);
 
-    ON_BoundingBox bbox = obj->BoundingBox();
-    if (bbox.IsValid())
-    {
-        snap.bbox.min = { RoundTo(bbox.m_min.x, 4), RoundTo(bbox.m_min.y, 4), RoundTo(bbox.m_min.z, 4) };
-        snap.bbox.max = { RoundTo(bbox.m_max.x, 4), RoundTo(bbox.m_max.y, 4), RoundTo(bbox.m_max.z, 4) };
-    }
+    CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod);
 
     if (obj->Attributes().ColorSource() == ON::color_from_object)
     {

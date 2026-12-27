@@ -29,6 +29,7 @@
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/UndoScope.h"
 #include "Infrastructure/WriteResult.h"
+#include "Models/ObjectBounds.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
@@ -435,16 +436,11 @@ nlohmann::json MakeLinearSuccessData(
     };
 }
 
-// Reference point for polar `rotate=false`. Prefers tight bounding-box center
-// (representation-independent — see BlocksHandler.cpp:837 for the full
-// rationale around NURBS Brep representation drift on AddBrepObject). Falls
-// back to BoundingBox().Center() only when GetTightBoundingBox returns invalid.
+// Reference point for polar `rotate=false`: the center of the box that
+// rhino_measure_bbox reports for the source.
 ON_3dPoint GetPolarReferencePoint(const CRhinoObject* src)
 {
-    ON_BoundingBox tight;
-    if (src->GetTightBoundingBox(tight) && tight.IsValid())
-        return tight.Center();
-    return src->BoundingBox().Center();
+    return ReadObjectBounds(src).box.Center();
 }
 
 // Compose the polar transform for a single copy.

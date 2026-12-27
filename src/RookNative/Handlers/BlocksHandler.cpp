@@ -915,21 +915,13 @@ static ON_BoundingBox GetBlockDefinitionBoundingBox(const CRhinoInstanceDefiniti
         if (!obj || !obj->Geometry())
             continue;
 
-        // Use CRhinoObject::GetTightBoundingBox for representation-independent bounds.
         // BoundingBox() returns the control-polygon hull for NURBS Breps, which can
-        // change when geometry is deep-copied through AddBrepObject. GetTightBoundingBox
-        // computes from the evaluated surface, giving stable results regardless of
-        // representation history. Using the object-level (not geometry-level) method
-        // ensures nested CRhinoInstanceObjects include their instance transforms.
-        ON_BoundingBox objBbox;
-        if (obj->GetTightBoundingBox(objBbox) && objBbox.IsValid())
+        // change when geometry is deep-copied through AddBrepObject. The shared
+        // reader measures the evaluated surface, so the result does not depend on
+        // representation history, and it applies the transforms of nested instances.
+        const ON_BoundingBox objBbox = ReadObjectBounds(obj).box;
+        if (objBbox.IsValid())
             bbox.Union(objBbox);
-        else
-        {
-            objBbox = obj->BoundingBox();
-            if (objBbox.IsValid())
-                bbox.Union(objBbox);
-        }
     }
 
     return bbox;
@@ -3533,20 +3525,16 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
                     info["userStrings"] = std::move(userStrings);
             }
 
-            ON_BoundingBox bbox;
-            const bool tight = obj->GetTightBoundingBox(bbox) && bbox.IsValid();
-            if (!tight)
-                bbox = obj->BoundingBox();
+            // Director manifests record this box as evidence, and /director/prepare
+            // must read the same one: both use the shared reader.
+            const ObjectBounds bounds = ReadObjectBounds(obj);
+            const ON_BoundingBox& bbox = bounds.box;
+            info["bboxMethod"] = bounds.method;
             if (bbox.IsValid())
             {
                 info["bbox"]["min"] = { bbox.Min().x, bbox.Min().y, bbox.Min().z };
                 info["bbox"]["max"] = { bbox.Max().x, bbox.Max().y, bbox.Max().z };
-                info["bboxMethod"] = tight ? "tight_object" : "loose_fallback";
                 defBbox.Union(bbox);
-            }
-            else
-            {
-                info["bboxMethod"] = "unavailable";
             }
 
             if (includeGeometry)
@@ -5635,12 +5623,9 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
                 const ON_Geometry* geom = obj->Geometry();
                 if (!geom) continue;
 
-                // Bbox union — use tight bounds for representation-independent comparison.
-                // Object-level GetTightBoundingBox includes instance transforms for
-                // nested block refs; geometry-level would miss them.
-                ON_BoundingBox objBbox;
-                if (!obj->GetTightBoundingBox(objBbox) || !objBbox.IsValid())
-                    objBbox = obj->BoundingBox();
+                // Bbox union — the visible geometry, so that definitions compare equal
+                // whatever their representation. Nested block refs are included.
+                const ON_BoundingBox objBbox = ReadObjectBounds(obj).box;
                 if (objBbox.IsValid())
                     aggBbox.Union(objBbox);
 

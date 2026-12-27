@@ -392,7 +392,11 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
             "Bounding-box predicates: nested `bbox: {min:[x,y,z], "
             "max:[x,y,z]}` is the router-advertised shape; legacy flat "
             "`bboxMin`/`bboxMax` are accepted for backwards compatibility. "
-            "Flat takes precedence when both are present. "
+            "Flat takes precedence when both are present. The volume is tested "
+            "against the box of each object's visible geometry, blocks included, as "
+            "rhino_measure_bbox reports it: an object is selected when that box lies "
+            "wholly inside the volume or its center does. An object that only reaches "
+            "into the volume is not selected. "
             "Layer predicate: `layer` matches only objects directly on that "
             "layer, so a parent layer whose objects all sit on sub-layers "
             "selects 0 objects. Pass `includeSublayers: true` to also select "
@@ -424,7 +428,7 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
                 },
                 "bbox": {
                     "type": "object",
-                    "description": "Bounding-box filter (router-advertised shape). `min` and `max` each [x,y,z].",
+                    "description": "Bounding-box filter (router-advertised shape). `min` and `max` each [x,y,z]. Selects objects whose own box, or its center, is inside.",
                     "properties": {
                         "min": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                         "max": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},

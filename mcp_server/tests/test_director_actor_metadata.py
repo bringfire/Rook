@@ -697,6 +697,29 @@ def test_build_actor_set_rejects_duplicate_member_identity(tmp_path, field, valu
     assert _error_code(exc) == "block_enumeration_invalid"
 
 
+@pytest.mark.parametrize("method", ["tight_geometry", "tight_object"])
+def test_build_actor_set_records_the_tight_method_native_reported(tmp_path, method):
+    model = tmp_path / "scene.3dm"
+    obj = {
+        "index": 0,
+        "id": "11111111-1111-1111-1111-111111111111",
+        "type": "Brep",
+        "layer": "L",
+        "name": "",
+        "bboxMethod": method,
+        "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]},
+    }
+    _write_snapshot(tmp_path)
+    result = asyncio.run(
+        metadata.build_actor_set_from_source_occurrence_v2(
+            {"source_occurrence_snapshot_ref": SNAPSHOT_REF},
+            call_native=FakeActorSetBuilderNative(model, objects=[obj]),
+        )
+    )
+    actor_set = json.loads(Path(result["resolved_actor_set_path"]).read_text(encoding="utf-8"))
+    assert actor_set["members"][0]["bbox_evidence"]["bbox_method"] == method
+
+
 def test_build_actor_set_existing_ref_fails_without_replace(tmp_path):
     result = _build_actor_set(tmp_path)
     model = tmp_path / "scene.3dm"

@@ -8,6 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DIRECTOR_HANDLER = REPO_ROOT / "src" / "RookNative" / "Handlers" / "DirectorHandler.cpp"
 DIRECTOR_FRAME = REPO_ROOT / "src" / "RookNative" / "Handlers" / "DirectorFrame.cpp"
 DIRECTOR_FRAME_HEADER = REPO_ROOT / "src" / "RookNative" / "Handlers" / "DirectorFrame.h"
+DIRECTOR_REPLAY = REPO_ROOT / "src" / "RookNative" / "Handlers" / "DirectorReplayHandler.cpp"
 DIRECTOR_HEADER = REPO_ROOT / "src" / "RookNative" / "Handlers" / "DirectorHandler.h"
 ROOK_SERVER_CPP = REPO_ROOT / "src" / "RookNative" / "RookServer.cpp"
 ROOK_SERVER_HEADER = REPO_ROOT / "src" / "RookNative" / "RookServer.h"
@@ -527,7 +528,7 @@ def test_director_pose_bbox_probe_records_raw_tight_and_expected_phase_bboxes():
     assert "BboxMaxDelta" in phase_body
 
 
-def test_director_pose_bbox_helper_prefers_tight_with_raw_fallback():
+def test_director_pose_bbox_helper_uses_the_shared_reader():
     source = DIRECTOR_FRAME.read_text(encoding="utf-8")
     header = DIRECTOR_FRAME_HEADER.read_text(encoding="utf-8")
 
@@ -538,11 +539,40 @@ def test_director_pose_bbox_helper_prefers_tight_with_raw_fallback():
     helper_index = source.index("DirectorPoseBboxResult DirectorObjectPoseBbox")
     validate_index = source.index("void ValidateFrameObjects")
     assert source.index("bool BboxAlmostEqual") < helper_index < validate_index
-    assert "obj.GetTightBoundingBox(bbox)" in helper_body
-    assert '"tight_object"' in helper_body
-    assert "obj.BoundingBox()" in helper_body
-    assert '"raw_object_fallback"' in helper_body
-    assert '"unavailable"' in helper_body
+    # The SDK's object-level tight box changes when a curved Brep is shaded, so
+    # the second frame of a drilled sphere failed its source_state check.
+    assert "ReadObjectBounds(&obj)" in helper_body
+    assert "GetTightBoundingBox" not in helper_body
+    assert "obj.BoundingBox()" not in helper_body
+
+
+def test_director_measures_each_object_state_once_per_request():
+    """One read of a filleted part takes milliseconds and a frame reads the
+    same state up to three times, so every per-frame read goes through a cache
+    that is keyed on the runtime serial number."""
+    frame = DIRECTOR_FRAME.read_text(encoding="utf-8")
+    header = DIRECTOR_FRAME_HEADER.read_text(encoding="utf-8")
+    handler = DIRECTOR_HANDLER.read_text(encoding="utf-8")
+    replay = DIRECTOR_REPLAY.read_text(encoding="utf-8")
+
+    read_body = _extract_function(frame, "DirectorPoseBoxes::Read(")
+    assert "obj.RuntimeSerialNumber()" in read_body
+    assert "entry.serial != serial" in read_body
+    # Only the cache measures; everything per-frame asks the cache.
+    assert frame.count("= DirectorObjectPoseBbox(") == 1
+    assert "= DirectorObjectPoseBbox(" in read_body
+
+    # One cache per request, declared before the guard that refers to it.
+    transaction = _extract_function(handler, "nlohmann::json ExecuteFrameTransaction")
+    assert transaction.index("DirectorPoseBoxes poseBoxes;") < transaction.index(
+        "DirectorObjectPoseGuard objectGuard("
+    )
+    assert replay.index("DirectorPoseBoxes poseBoxes;") < replay.index(
+        "std::optional<DirectorObjectPoseGuard> poseGuard;"
+    )
+    for source in (frame, handler, replay):
+        assert "static DirectorPoseBoxes" not in source
+    assert "DirectorPoseBoxes& m_poseBoxes;" in header
 
 
 def test_director_pose_bbox_helper_is_used_for_director_pose_truth():
@@ -554,8 +584,10 @@ def test_director_pose_bbox_helper_is_used_for_director_pose_truth():
     phase_body = _extract_function(frame_source, "nlohmann::json NativeObjectPhaseEvidence")
     restore_body = _extract_function(frame_source, "bool DirectorObjectPoseGuard::Restore")
 
-    for body in [serialize_body, validate_body, phase_body, restore_body]:
-        assert "DirectorObjectPoseBbox(*obj)" in body or "DirectorObjectPoseBbox(*restoredObj)" in body
+    assert "DirectorObjectPoseBbox(*obj)" in serialize_body
+    assert "poseBoxes.Read(*obj)" in validate_body
+    assert "poseBoxes.Read(*obj)" in phase_body
+    assert "m_poseBoxes.Read(*restoredObj)" in restore_body
 
     assert '"bbox_method"' in serialize_body
     assert '"bbox_method"' in phase_body

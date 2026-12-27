@@ -680,7 +680,7 @@ Stored in document string table under 'RookBlock::{blockName}' section.""",
     ),
     Tool(
         name="rhino_block_objects_detailed",
-        description="Get full attribute details for all objects in a block definition. Returns name, layer, color, material, user strings, bounding box, and visibility per object. Each object also carries mode (always instanceDefinition here: a definition's members are not model objects and cannot be hidden, locked, selected or deleted one by one), layerVisible (false when the member's layer is turned off, in which case it is not drawn in the block's instances) and layerLocked. Optionally includes typed geometry detail (face counts, edge counts, curve lengths, etc.).",
+        description="Get full attribute details for all objects in a block definition. Returns name, layer, color, material, user strings, bounding box, and visibility per object. bbox is in the definition's own coordinates and fits the visible geometry; bboxMethod says how it was read, as in rhino_measure_bbox. Each object also carries mode (always instanceDefinition here: a definition's members are not model objects and cannot be hidden, locked, selected or deleted one by one), layerVisible (false when the member's layer is turned off, in which case it is not drawn in the block's instances) and layerLocked. Optionally includes typed geometry detail (face counts, edge counts, curve lengths, etc.).",
         inputSchema={
             "type": "object",
             "properties": {

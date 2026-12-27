@@ -20,12 +20,13 @@ def _doc_data(modified: bool = False, object_count: int = 112) -> dict[str, Any]
             "objectCount": object_count, "layerCount": 5, "units": "millimeters"}
 
 
-def _members(loose_second: bool = False) -> list[dict[str, Any]]:
+def _members(loose_second: bool = False,
+             first_bbox_method: str = "tight_object") -> list[dict[str, Any]]:
     return [
         {"id": "8136d5f4-6d5c-47df-8f89-590df238c8e7", "index": 0, "type": "Brep",
          "layer": "001_MATERIAL::001_01_GARDEN WOOD", "name": "",
          "bbox": {"min": [0, 0, 0], "max": [10.123456, 10, 10]},
-         "bboxMethod": "tight_object", "visible": True},
+         "bboxMethod": first_bbox_method, "visible": True},
         {"id": "9247e6a5-7e6d-58e0-9f9a-6a1ef349d9f8", "index": 1, "type": "Curve",
          "layer": "000_SETOUT LINES::000_SETOUT_PRIMARY", "name": "axis",
          "bbox": {"min": [0, 0, 0], "max": [5, 0, 0]},
@@ -42,7 +43,7 @@ def make_fake_native(*, modified=False, save_copy_ok=True, invariants_hold=True,
                      modes=("Arctic", "Render_Layer_Color_AMR"), drift=False,
                      loose_second_member=False, instance_id=INSTANCE_ID,
                      member_drift=False, instance_xform_drift=False,
-                     legacy_evidence=False):
+                     legacy_evidence=False, first_bbox_method="tight_object"):
     calls: list[tuple[str, str, dict | None]] = []
     doc_reads = {"n": 0}
     member_reads = {"n": 0}
@@ -88,7 +89,8 @@ def make_fake_native(*, modified=False, save_copy_ok=True, invariants_hold=True,
         if endpoint == "/block/objects-detailed":
             assert data == {"name": BLOCK}
             member_reads["n"] += 1
-            members = _members(loose_second=loose_second_member)
+            members = _members(loose_second=loose_second_member,
+                               first_bbox_method=first_bbox_method)
             if member_drift and member_reads["n"] > 1:
                 # Simulate a dirty-doc edit between enumeration and snapshot:
                 # same count, changed layer — object count would NOT catch this.
@@ -216,8 +218,18 @@ async def test_bad_take_id_rejected(tmp_path):
     assert exc.value.code == "invalid_input"
 
 
+async def test_tight_geometry_is_evidence_and_is_recorded_as_reported(tmp_path):
+    """Native reports tight_geometry for Breps and block instances."""
+    fake = make_fake_native(first_bbox_method="tight_geometry")
+    result = await dtp.package_take(_args(tmp_path), call_native=fake)
+    manifest = json.loads(
+        (Path(result["package_root"]) / "scene_manifest.json").read_text(encoding="utf-8"))
+    methods = [m["bbox_evidence"]["bbox_method"] for m in manifest["actor_sets"][0]["members"]]
+    assert methods == ["tight_geometry", "tight_object"]
+
+
 async def test_loose_bbox_member_fails_tight_bbox_unavailable(tmp_path):
-    """DEC-021: tight_object is the only admissible manifest bbox evidence."""
+    """DEC-021: only a tight box is admissible manifest bbox evidence."""
     fake = make_fake_native(loose_second_member=True)
     with pytest.raises(dtp.DirectorTakePackageError) as exc:
         await dtp.package_take(_args(tmp_path), call_native=fake)

@@ -32,6 +32,7 @@ struct ObjectBounds
 {
     ON_BoundingBox box;                  // Check IsValid(): some objects have no box
     const char* method = "unavailable";  // Reported to callers as bboxMethod
+    bool tight = false;                  // The box fits the visible geometry
 };
 
 enum class BlockBounds
@@ -260,6 +261,7 @@ inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks
             BoundsDetail::GrowToBlockMembers(*inst, ON_Xform::IdentityTransformation, bounds.box) &&
             bounds.box.IsValid())
         {
+            bounds.tight = true;
             bounds.method = "tight_geometry";
             return bounds;
         }
@@ -268,12 +270,14 @@ inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks
     {
         if (BoundsDetail::BrepBox(*brep, nullptr, bounds.box))
         {
+            bounds.tight = true;
             bounds.method = "tight_geometry";
             return bounds;
         }
     }
     else if (obj->GetTightBoundingBox(bounds.box) && bounds.box.IsValid())
     {
+        bounds.tight = true;
         bounds.method = "tight_object";
         return bounds;
     }

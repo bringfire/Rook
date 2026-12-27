@@ -9,6 +9,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -74,6 +75,29 @@ struct DirectorPoseBboxResult
     bool valid = false;
 };
 
+// Measures each state of an object once. A frame reads the same state up to three
+// times, and one read of a filleted part takes milliseconds. Rhino gives an object
+// a new runtime serial number whenever it is transformed or replaced, so an entry
+// is reused only for the state it was measured in. Keep an instance no longer than
+// one request: editing a block definition does not renumber its instances.
+class DirectorPoseBoxes
+{
+public:
+    const DirectorPoseBboxResult& Read(const CRhinoObject& obj);
+
+private:
+    struct Entry
+    {
+        unsigned int serial = 0;  // Rhino never assigns 0
+        DirectorPoseBboxResult result;
+    };
+    struct UuidLess
+    {
+        bool operator()(const ON_UUID& a, const ON_UUID& b) const { return ON_UuidCompare(a, b) < 0; }
+    };
+    std::map<ON_UUID, Entry, UuidLess> m_latest;
+};
+
 // ---------------------------------------------------------------------------
 // Parse helpers (pure — no capture-only fields)
 // ---------------------------------------------------------------------------
@@ -85,7 +109,8 @@ std::vector<FrameObjectTransform> ParseFrameObjectTransforms(const nlohmann::jso
 // ---------------------------------------------------------------------------
 // Validation helpers
 // ---------------------------------------------------------------------------
-void ValidateFrameObjects(CRhinoDoc* pDoc, const std::vector<FrameObjectTransform>& objects);
+void ValidateFrameObjects(CRhinoDoc* pDoc, const std::vector<FrameObjectTransform>& objects,
+                          DirectorPoseBoxes& poseBoxes);
 bool BboxAlmostEqual(const ON_BoundingBox& a, const ON_BoundingBox& b, double tolerance);
 DirectorPoseBboxResult DirectorObjectPoseBbox(const CRhinoObject& obj);
 
@@ -143,7 +168,9 @@ void ValidateSlice1NamedView(const ON_3dmView& view, const std::string& name);
 class DirectorObjectPoseGuard
 {
 public:
-    DirectorObjectPoseGuard(CRhinoDoc* pDoc, std::vector<FrameObjectTransform> objects);
+    // poseBoxes must outlive the guard.
+    DirectorObjectPoseGuard(CRhinoDoc* pDoc, std::vector<FrameObjectTransform> objects,
+                            DirectorPoseBoxes& poseBoxes);
     ~DirectorObjectPoseGuard();
 
     DirectorObjectPoseGuard(const DirectorObjectPoseGuard&) = delete;
@@ -165,6 +192,7 @@ private:
 
     CRhinoDoc* m_doc = nullptr;
     std::vector<FrameObjectTransform> m_objects;
+    DirectorPoseBoxes& m_poseBoxes;
     std::vector<bool> m_applied;
     std::vector<bool> m_restored;
     std::vector<nlohmann::json> m_objectDetails;

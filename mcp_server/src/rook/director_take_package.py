@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .bridge import call_rhino
+from .director_worker_common import TIGHT_BBOX_METHODS
 
 PACKAGE_SCHEMA_VERSION = 1
 _TAKE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -157,7 +158,7 @@ async def _resolve_actor_state(call_native, actor_sets: list[dict[str, Any]],
             member_id = f"{entry['actor_set_id']}_member_{index:04d}"
             bbox = obj.get("bbox") or {}
             bbox_method = obj.get("bboxMethod")
-            if bbox_method != "tight_object":
+            if bbox_method not in TIGHT_BBOX_METHODS:
                 # DEC-021: loose/unlabeled bbox never enters the manifest as
                 # evidence. Old native builds (no bboxMethod field) fail here
                 # too — deploy the labeled build.
@@ -170,7 +171,7 @@ async def _resolve_actor_state(call_native, actor_sets: list[dict[str, Any]],
                 "expected": {"type": obj.get("type"), "layer": obj.get("layer"),
                              "name": obj.get("name") or ""},
                 "bbox_evidence": {
-                    "bbox_method": "tight_object",
+                    "bbox_method": bbox_method,
                     "bbox_space": "definition_object",
                     "min": [round(v, 4) for v in (bbox.get("min") or [])],
                     "max": [round(v, 4) for v in (bbox.get("max") or [])],

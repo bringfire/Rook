@@ -363,6 +363,17 @@ async def test_animated_id_not_in_member_map_is_compile_track_mismatch(tmp_path)
         "compile_track_mismatch")
 
 
+async def test_tight_geometry_from_object_states_is_recorded_as_reported(tmp_path):
+    root = make_prepared_package(tmp_path)
+    fake = make_fake_native(root, bbox_method="tight_geometry")
+    await dwc.compile_take({"package_root": str(root)}, call_native=fake)
+    track = json.loads((root / "track.json").read_text(encoding="utf-8"))
+    states = [t["source_state"] for f in track["object_frames"] for t in f["object_transforms"]]
+    assert states
+    assert {s["bbox_method"] for s in states} == {"tight_geometry"}
+    assert {s["validation_strength"] for s in states} == {"tight_bbox"}
+
+
 async def test_loose_bbox_method_from_object_states_is_rejected(tmp_path):
     root = make_prepared_package(tmp_path)
     fake = make_fake_native(root, bbox_method="loose_fallback")

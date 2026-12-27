@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from rook import director_actor_metadata as actor_metadata
+from rook.director_worker_common import TIGHT_BBOX_METHODS
 
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
@@ -92,7 +93,7 @@ async def test_live_build_actor_set_from_fresh_source_occurrence():
         assert "current_reference" not in member
         assert "observed_selection" not in member
         assert member["resolved_reference"]["definition_object_id"]
-        assert member["bbox_evidence"]["bbox_method"] == "tight_object"
+        assert member["bbox_evidence"]["bbox_method"] in TIGHT_BBOX_METHODS
 
     try:
         existing = await _read_metadata(

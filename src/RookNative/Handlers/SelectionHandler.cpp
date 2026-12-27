@@ -520,7 +520,14 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                     CRhinoObjectIterator::active_objects);
                 for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
                 {
+                    // The object's own box is cheap and never smaller than the visible
+                    // geometry, so it settles every object that is wholly inside or
+                    // outside the volume. Only the rest are measured.
                     ON_BoundingBox objBox = obj->BoundingBox();
+                    if (objBox.IsValid() && selBox.IsDisjoint(objBox))
+                        continue;
+                    if (!objBox.IsValid() || !selBox.Includes(objBox))
+                        objBox = ReadObjectBounds(obj).box;
                     if (objBox.IsValid())
                     {
                         // Select if object bbox is contained in selBox, or its center is.
