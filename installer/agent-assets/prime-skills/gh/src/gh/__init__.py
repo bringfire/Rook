@@ -385,7 +385,7 @@ def _compile(tree, lib):
     for s in tree.body:
         if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
             n = s.targets[0].id
-            if n in env: bad(s, f"{n!r} already has a value. Every component keeps its name on the canvas, so use a new name here, for example {n}_new")
+            if n in env: bad(s, f"{n!r} already has a value. A name stands for one component, so use a new one here, for example {n}_new")
             else: env[n] = ev(s.value, n)
         elif isinstance(s, (ast.Import, ast.ImportFrom)) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant): pass
         elif isinstance(s, ast.Expr): ev(s.value)
@@ -441,11 +441,11 @@ def _one_at_a_time(f):
 
 
 @_one_at_a_time
-async def build(program, overwrite=False):
+async def build(program, beside=False):
     """Build a whole definition from a text program, replacing the one this skill built before. Returns the same report as check().
 
-    overwrite: give up the changes made by hand that the last refusal listed. Only if the user agreed. Any other change is still protected."""
-    if not isinstance(overwrite, bool): return Report("NOT BUILT, the canvas is unchanged. overwrite must be True or False, without quotes.")
+    What was changed by hand in the previous build is never removed. beside: build below it and leave it to the user, as it is."""
+    if not isinstance(beside, bool): return Report("NOT BUILT, the canvas is unchanged. beside must be True or False, without quotes.")
     program = re.sub(r"^\s*```\w*\n|\n```\s*$", "", program)
     try: tree = _merge(ast.parse(program))
     except SyntaxError as e: return Report(f"NOT BUILT, the canvas is unchanged.\nline {e.lineno}: {e.msg}: {(e.text or '').strip()[:100]}")
@@ -463,16 +463,15 @@ async def build(program, overwrite=False):
     if look.get("crash") or look.get("stop"): return Report("NOT BUILT. Is a Grasshopper document open? Rook's gh_document_new opens one. Rook answered: " + (look.get("crash") or look["stop"]))
     if "step" in _builds.get(look["doc"], {}): return Report("This program was not built, because the answer about the build before it was lost. " + await _ended(look["doc"], "gh.build() again"))
     if look["paused"]: return Report("NOT BUILT, the canvas is unchanged. " + _PAUSED)
-    doc, before = look["doc"], _builds.get(look["doc"])
-    if look["outside"]:
+    doc, last = look["doc"], _builds.get(look["doc"])
+    before, own, bottom = (None, [], look["below"]) if beside else (last, look["own"], look["bottom"])
+    if before and look["outside"]:
         return Report("NOT BUILT, the canvas is unchanged. The previous build is wired to components it did not make, and replacing it would cut these wires:\n"
-                      + _wires(look["outside"], before) + "\nChange the existing components with Rook's gh_edit instead, or ask the user to disconnect them first.")
-    now, told = look["state"], (before or {}).get("told", {})
-    changes = _changes(before, now) if before else []
-    if overwrite: changes = [c for c in changes if not all(i in told and told[i] == now[i] for i in c[1])]        # what was listed, and is still like that, may go
+                      + _wires(look["outside"], before) + "\nChange the existing components with Rook's gh_edit instead, ask the user to disconnect them first, or leave it as it is: gh.build(program, beside=True) builds the new version below it.")
+    now = look["state"]; changes = _changes(before, now) if before else []
     missing = [c for c in changes if not _might_keep(before, now, g, c)]
-    if missing: return Report("NOT BUILT, the canvas is unchanged. " + _refusal(before, now, missing, overwrite))
-    pos = _layout(g, 60 if look["bottom"] is None else look["bottom"] + 80); T = {n: f"T{i + 1}" for i, n in enumerate(g.nodes)}; create = []
+    if missing: return Report("NOT BUILT, the canvas is unchanged. " + _refusal(changes, missing))
+    pos = _layout(g, 60 if bottom is None else bottom + 80); T = {n: f"T{i + 1}" for i, n in enumerate(g.nodes)}; create = []
     for n, x in g.nodes.items():
         c = {"temp_id": T[n], "pos": pos[n]}
         if x["kind"] == "comp": c |= {"guid": x["entry"]["guid"]}
@@ -481,7 +480,7 @@ async def build(program, overwrite=False):
         else: c |= {"type": "panel", "content": x["text"]}
         create.append(c)
     connect = [f"{T[a]}.O{i}>{T[b]}.I{j}" for a, i, b, j in g.wires]
-    kept = _kept(before, look["own"])
+    kept = _kept(last, look["own"])
     snap = await _call("gh_snapshot", {"include_data": False})
     if "epoch" not in snap: return Report(f"NOT BUILT.{kept} Rook could not read the canvas: " + json.dumps(snap)[:400])
     if snap.get("ghDocumentId") not in (None, look["document_id"]): return Report(f"NOT BUILT.{kept} {_OTHER}")
@@ -493,12 +492,12 @@ async def build(program, overwrite=False):
     back = {t: n for n, t in T.items()}
     errs = [re.sub(r"\bT\d+\b", lambda m: back.get(m.group(0), m.group(0)), str(e)) for e in s.get("errors") or []]
     if r.get("failed") or errs or set(ids) != set(back) or wired != len(connect):     # all of it or none of it
-        return Report(f"NOT BUILT.{kept} Rook made {len(ids)} of {len(create)} components and {wired} of {len(connect)} wires" + await _discard(doc, list(ids.values()), before)
+        return Report(f"NOT BUILT.{kept} Rook made {len(ids)} of {len(create)} components and {wired} of {len(connect)} wires" + await _discard(doc, list(ids.values()), last)
                       + ".\nROOK REPORTED: " + ("; ".join(errs) or str(_error(r) or "a failure without a reason")[:400]))
     ids = {back[t]: i for t, i in ids.items()}
-    _builds[doc] = {"ids": ids, "graph": g, "stray": look["own"], "previous": before, "kept": kept, "step": step, "look": now, "changes": changes, "overwrite": overwrite, "wired": wired}     # both, until it is known which one stays
-    r = await _ask(doc, {"step": step, "retire": look["own"], "digest": look["digest"], "keep": [[c[1][0], c[2]] for c in changes],
-                         "same": {i: ids[n] for n, i in (before["ids"] if before else {}).items() if _kind(before["graph"], n) == _kind(g, n)}, "working": _good(before), "stray": before["stray"] if before else [],
+    _builds[doc] = {"ids": ids, "graph": g, "stray": own, "previous": before, "last": last, "there": bool(look["own"]), "kept": kept, "step": step, "changes": changes, "wired": wired}     # both, until it is known which one stays
+    r = await _ask(doc, {"step": step, "retire": own, "digest": look["digest"], "keep": [[c[1][0], c[2]] for c in changes],
+                         "same": {i: ids[n] for n, i in (before["ids"] if before else {}).items() if _kind(before["graph"], n) == _kind(g, n)}, "working": list(before["ids"].values()) if before else [], "stray": before["stray"] if before else [],
                          "wires": [[ids[a], i, ids[b], j] for a, i, b, j in g.wires],
                          "lists": [ids[n] for n, x in g.nodes.items() if x.get("items")],
                          "sliders": {ids[n]: {k: x[k] for k in ("integer", "min", "max", "value")} for n, x in g.nodes.items() if x["kind"] == "slider"}})
@@ -514,38 +513,37 @@ async def _settle(doc, r=None):
     """Conclude the last build in this document from the result of its last step. None: Rook does not answer.
 
     That step finishes the build or undoes it, in one go. It is never repeated: a lost answer is looked up in Rhino."""
-    b = _builds[doc]; ids, g, before = b["ids"], b["graph"], b["previous"]; new = list(ids.values())
+    b = _builds[doc]; ids, g, before, last = b["ids"], b["graph"], b["previous"], b["last"]; new = list(ids.values())
     clear = lambda r: r and r.get("stop") != "spent" and ("doc" in r or "stop" in r) and not (r.get("stop") == "unknown" and r.get("crash"))
     if not clear(r): r = await _rhino({"recall": b["step"], "doc": doc, "nodes": ids, "own": _owned(b), "stray": before["stray"] if before else []})
     if not clear(r): return None
     stop = r.get("stop")
     if "left" in r:
         _builds[doc] = {"ids": ids, "graph": g, "stray": r["left"], "state": r.get("state", {})}
-        return Report(f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires.\n" + _text_of(r, g, ids, ()))
+        beside = "The previous build is still on the canvas, above this one and unchanged. gh.build() and gh.check() no longer touch it. Tell the user.\n" if last and not before and b["there"] else ""
+        return Report(f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires.\n{beside}" + _text_of(r, g, ids, ()))
     if stop == "unknown":       # nothing may be removed. A later build must not replace either of them with errors
-        alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "good": [*_good(before), new], "state": (before or {}).get("state", {})}     # how the new ones were left is not known
+        alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "state": (before or {}).get("state", {})}     # how the new ones were left is not known
         n, m = len({*new} & {*alive}), len({*(before["ids"].values() if before else ())} & {*alive}); older = len(alive) - n - m
-        if not alive: del _builds[doc]
+        if not alive and last and not before: _builds[doc] = last
+        elif not alive: del _builds[doc]
         elif not n and not m: _builds[doc] = {"ids": {}, "graph": None, **there, "stray": alive}
         elif m: _builds[doc] = {**before, **there, "stray": [i for i in alive if i not in before["ids"].values()]}
         else: _builds[doc] = {"ids": ids, "graph": g, **there}
-        says = "Its document is closed." if "alive" not in r else "Nothing of it is on the canvas any more, nor of a build before." if not alive else (
+        says = "Its document is closed." if "alive" not in r else "Nothing of it is on the canvas any more" + (", nor of a build before." if before else ".") if not alive else (
             f"On the canvas are {'possibly ' if r.get('doubt') else ''}{n} of its {len(new)} components, {m} of the build before{f' and {older} older ones' if older else ''}."
-            + (f" gh.check() now shows {'the build before' if m else 'this one'}." if n or m else "") + " Tell the user.")
+            + (f" gh.check() now shows {'the build before' if m else 'this one'}." if n or m else "") + (" The previous build was left alone." if last and not before and b["there"] else "") + " Tell the user.")
         return Report("It is NOT KNOWN whether the build was finished: Rhino has no record of it. Nothing more was removed. " + says)
-    if before: _builds[doc] = before
+    if last: _builds[doc] = last
     else: del _builds[doc]
     off, left = _off(doc, new, r, stop == "never ran"), _left(r); r["leftover"] = 0
     if stop == "outside": why = "The user has wired something to the previous build meanwhile:\n" + _wires(r["outside"], before)
-    elif stop == "errors": why = "They gave errors, and " + ("a build without errors" if before.get("good") else "the previous build has none, so it") + " stays. Fix them and build again. The new parts gave:\n" + _text_of(r, g, ids, ())
+    elif stop == "errors": why = "They gave errors, and the previous build has none, so it stays. Fix them and build again. The new parts gave:\n" + _text_of(r, g, ids, ())
     elif stop == "unsolved": why = "The calculation was interrupted, so nothing is known about the new parts:\n" + _text_of(r, g, ids, ())
-    else: why = {"paused": _PAUSED, "other document": _OTHER, "no document": "No Grasshopper document was open any more.", "never ran": "Rhino never ran the last step. " + "Build again." + (" That will first list what has to be settled with the user." if r.get("stay") else ""),
-                 "lost": _refusal(before, b["look"], [b["changes"][i] for i in r.get("lost", [])], b["overwrite"]) if stop == "lost" else "",
+    else: why = {"paused": _PAUSED, "other document": _OTHER, "no document": "No Grasshopper document was open any more.", "never ran": "Rhino never ran the last step. " + "Build again." + (" If they are in the way then, gh.build(program, beside=True) leaves them where they are." if r.get("stay") else ""),
+                 "lost": _refusal(b["changes"], [b["changes"][i] for i in r.get("lost", [])]) if stop == "lost" else "",
                  "incomplete": "Some of the new parts were gone before the last step.", "changed": "The previous build was changed meanwhile. Build again."}.get(stop) or "It could not be solved: " + str(r.get("crash"))
     return Report(f"NOT BUILT.{b['kept']} The new parts were made{off}.\n{left}{why}")
-
-
-def _good(b): return (b.get("good") or [list(b["ids"].values())]) if b else []
 
 
 def _kept(before, alive):
@@ -563,7 +561,7 @@ def _kind(g, n):
 def _changes(b, now):
     """What was changed in the previous build since it was made: (in words, components, which part of their state).
 
-    No part: a program can not hold it, so only the user can give it up."""
+    No part: a program can not hold it."""
     name = {i: n for n, i in b["ids"].items()}; was = b.get("state", {}); out = []; unsure = []; unread = []
     def port(i, k, side):
         n = name.get(i)
@@ -579,7 +577,7 @@ def _changes(b, now):
             for k in range(3):
                 if v[k] != w[k]: add(f"{n} is now {v[0]}, range {v[1]} to {v[2]} (it was {w[0]}, range {w[1]} to {w[2]})", "value", k)
         elif v != w and isinstance(v, bool): add(f"{n} is now {v}", "value")
-        elif v != w: add(f"the text of {n} is now {json.dumps(v[0])[:200]}, " + ("as one text" if v[1] else "one item per line"), "value")
+        elif v != w: add(f"the text of {n} is now {json.dumps(v[0][:2000])}{f' ... ({len(v[0])} characters in all)' if len(v[0]) > 2000 else ''}, " + ("as one text" if v[1] else "one item per line"), "value")
         if old["locked"] != new["locked"]: add(f"{n} is now {'disabled' if new['locked'] else 'enabled'}")
         for k, (p, q) in enumerate(zip(old["in"], new["in"])):
             here = port(i, k, "I"); there = [s for s in p["from"] if s[0] in now]       # a deleted source is no change here
@@ -595,7 +593,7 @@ def _changes(b, now):
         if len(old["in"]) != len(new["in"]) or len(old["out"]) != len(new["out"]): add(f"{n} has other inputs or outputs now")
     out = [x for k, x in enumerate(out) if x not in out[:k]]
     names = lambda L: ", ".join(dict.fromkeys(name.get(i, "a leftover component") for i in L))
-    if unsure: out.append((f"{names(unsure)}: it is not known how the skill left them, so a change cannot be ruled out. Ask the user", unsure, []))
+    if unsure: out.append((f"{names(unsure)}: it is not known how the skill left them, so a change cannot be ruled out", unsure, []))
     if unread: out.append((f"{names(unread)}: could not be read just now. Try again first", unread, []))
     return out
 
@@ -610,19 +608,18 @@ def _might_keep(b, now, g, change):
         if x["kind"] == "slider": return abs(float(x[("value", "min", "max")[what[1]]]) - float(s["value"][what[1]])) < .01
         return x["value"] is s["value"] if x["kind"] == "toggle" else x["text"] == s["value"][0]
     feeds = [(a, o) for a, o, m, j in g.wires if (m, j) == (n, what[1])]
-    if what[0] == "data": return bool(feeds) and not s["in"][what[1]]["from"]       # under a wire it has no effect, and no program can put it there
+    fixed = all(g.nodes[a]["kind"] == "panel" and not any(b == a for _, _, b, _ in g.wires) for a, _ in feeds)      # a control with the same value now is not the same
+    if what[0] == "data": return bool(feeds) and fixed and not s["in"][what[1]]["from"]       # under a wire it has no effect, and no program can put it there
     return feeds == [(name.get(a), o) for a, o in s["in"][what[1]]["from"]]
 
 
-def _refusal(b, now, missing, overwrite):
-    """Name every change, not only those in the way: consent covers what was listed here, as it is now, and nothing else."""
-    every = _changes(b, now); b["told"] = {i: now[i] for c in every for i in c[1]}
+def _refusal(every, missing):
+    """Name every change, not only those in the way, so that the next program does not lose another one."""
     kept = [t for t, *_ in every if t not in [m[0] for m in missing]]
-    return (("overwrite=True covers only what was listed before, as it was then. " if overwrite else "")
-            + "Replacing the previous build could undo what the user, or another tool, changed in it after it was made:\n  " + "\n  ".join(t for t, *_ in missing)
-            + ("\nAlso changed, and given up as well with overwrite=True, even if this program keeps them:\n  " + "\n  ".join(kept) if kept else "")
-            + "\nTake each of these over into the program exactly, under the same variable names, and build again. Other changes to the same input can follow in the next build. "
-              "Where that is not possible, tell the user everything listed here and ask. Only if they agree to lose all of it: gh.build(program, overwrite=True)")
+    return ("The previous build stays as it is. The user, or another tool, changed it after it was made, and this program does not have these changes:\n  " + "\n  ".join(t for t, *_ in missing)
+            + ("\nAlso changed, and this program seems to have it:\n  " + "\n  ".join(kept) if kept else "")
+            + "\nTake every change over into the program exactly, under the same variable names, and build again. A fixed value has to be a plain value in the program, not a control. "
+              "Where that is not possible, or the user does not want the changes: gh.build(program, beside=True) builds the new version below and leaves the previous one, with its changes, to the user.")
 
 
 _PAUSED = "Grasshopper's solver is switched off, so nothing can be calculated or checked. Ask the user to switch it on again (Solution menu)."
@@ -662,8 +659,8 @@ def _off(doc, ids, r, late=False):
 
 
 def _fmt(o):
-    v = lambda x: "(" + ", ".join(f"{a:g}" for a in x) + ")"
-    rg = lambda x: f"{x[0]:g}" if x[0] == x[1] else f"{x[0]:g} to {x[1]:g}"
+    v = lambda x: "(" + ", ".join(f"{a:.12g}" for a in x) + ")"
+    rg = lambda x: f"{x[0]:.12g}" if x[0] == x[1] else f"{x[0]:.12g} to {x[1]:.12g}"
     s = f"{o['count']} {o.get('type', 'items')}"
     if "per_branch" in o: s += f" in {o['branches']} branches of {rg(o['per_branch'])}"
     if "unreadable" in o: s += f", could not be read: {o['unreadable']}"
@@ -700,7 +697,7 @@ def _text_of(r, g, ids, names):
 
 def _write(r, g, ids, names):
     R = r["nodes"]; out = []
-    if r.get("others"): out.append(f"The canvas also holds {r['others']} objects that gh.build() did not make; they are not checked here.")
+    if r.get("others"): out.append(f"The canvas also holds {r['others']} objects that are not part of this build; they are not checked here.")
     gone = [n for n, x in R.items() if x.get("missing")]
     if gone: out.append("NO LONGER ON THE CANVAS: " + ", ".join(gone))
     for k in ("errors", "warnings"):

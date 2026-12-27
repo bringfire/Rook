@@ -241,7 +241,7 @@ class Canvas:
         level = types.SimpleNamespace(Error="error", Warning="warning")
         grasshopper = types.ModuleType("Grasshopper")
         grasshopper.Instances = types.SimpleNamespace(
-            ActiveCanvas=types.SimpleNamespace(Document=self.document), DocumentServer=list(self.documents)
+            ActiveCanvas=types.SimpleNamespace(Document=self.document), DocumentServer=self.documents
         )
         grasshopper.Kernel = types.SimpleNamespace(
             GH_RuntimeMessageLevel=level,

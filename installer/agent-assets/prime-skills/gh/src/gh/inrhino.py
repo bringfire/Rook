@@ -1,5 +1,5 @@
 # Runs inside Rhino through rhino_execute. JOB is filled in by gh/__init__.py.
-import clr, decimal, hashlib, json, traceback, scriptcontext
+import clr, decimal, hashlib, json, math, traceback, scriptcontext
 clr.AddReference("Grasshopper"); clr.AddReference("GH_IO")
 import Grasshopper as G, GH_IO, Rhino, System
 import Rhino.Geometry as rg
@@ -26,8 +26,9 @@ def tn(o):
 
 
 def f(x):
-    x = round(float(x), 4)
-    return 0.0 if x == 0 else x
+    """Four decimals, and at least six digits, so that small numbers are not shown as zero. Below 1e-10 it is noise."""
+    x = float(x)
+    return round(x, min(10, max(4, 5 - math.floor(math.log10(abs(x)))))) if abs(x) > 1e-10 and math.isfinite(x) else 0.0 if abs(x) <= 1e-10 else x
 
 
 def xyz(p):
@@ -297,7 +298,9 @@ def key(x):
 def documents():
     """The active document first, then the other open ones. One that cannot be read is left out, and OUT says so."""
     L = []
-    for x in [canvas.Document if canvas is not None else None] + list(G.Instances.DocumentServer):
+    try: every = list(G.Instances.DocumentServer)
+    except Exception: every = []; OUT["skipped"] = True
+    for x in [canvas.Document if canvas is not None else None] + every:
         try:
             if x is not None and key(x) not in [k for k, _ in L]: L.append((key(x), x))
         except Exception: OUT["skipped"] = True
@@ -417,8 +420,9 @@ try:
         OUT["own"] = alive(own)
         OUT["outside"] = outside(own)
         OUT["state"] = state(own); OUT["digest"] = digest(OUT["state"])
-        b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
-        OUT["bottom"] = float(max(b)) if b else None
+        b = [(o.Attributes.Bounds.Bottom, str(o.InstanceGuid) in own) for o in d.Objects if o.Attributes is not None]
+        OUT["bottom"] = max([float(y) for y, mine in b if not mine] or [None])       # below everything else, or below everything
+        OUT["below"] = max([float(y) for y, _ in b] or [None])
     if JOB["nodes"] and OUT["paused"]: raise Stop("paused")
     if "retire" in JOB:     # finish a build. Nothing else can happen on the canvas until this script ends
         if not present(): raise Stop("incomplete")
@@ -434,12 +438,11 @@ try:
         if not present(): raise Stop("incomplete")
         OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
-        if digest(state(JOB["retire"])) != JOB["digest"]: raise Stop("changed")
+        if JOB["retire"] and digest(state(JOB["retire"])) != JOB["digest"]: raise Stop("changed")
         if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
         if any(x.get("errors") for x in OUT["nodes"].values()):
-            for w in JOB["working"]:
-                w = [find(g) for g in w if find(g) is not None]
-                if w and not any(errors(o) for o in w): raise Stop("errors")
+            w = [find(g) for g in JOB["working"] if find(g) is not None]
+            if w and not any(errors(o) for o in w): raise Stop("errors")
         OUT["lost"] = lost()
         if OUT["lost"]: raise Stop("lost")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
