@@ -234,7 +234,7 @@ class _Graph:
         """own: the program gave it this name. Other components stay clear of the names in the program."""
         n, j = name, 2
         while n in self.nodes or not own and n in self.taken: n = f"{name}_{j}"; j += 1
-        self.nodes[n] = k
+        self.nodes[n] = {**k, "named": own}
         return n
 
 
@@ -252,7 +252,7 @@ def _text(v, port=None):
     if port and port["typeName"] == "Boolean" and isinstance(v, (int, float)): v = bool(v)
     if isinstance(v, bool): return str(v)
     if isinstance(v, tuple): return "{" + ",".join(_text(x) for x in (list(v) + [0, 0])[:max(3, len(v))]) + "}"
-    if isinstance(v, float): return repr(round(v, 10)) if v != int(v) or abs(v) > 1e15 else str(int(v))
+    if isinstance(v, float): return repr(v) if v != int(v) or abs(v) > 1e15 else str(int(v))
     return str(v)
 
 
@@ -366,6 +366,7 @@ def _compile(tree, lib):
                 a = {n: _const(x, taken) for n, x in zip(("value", "min", "max"), e.args)} | {x.arg: (x.value.value if isinstance(x.value, ast.Constant) else _const(x.value, taken)) for x in e.keywords}
                 if any(not isinstance(a.get(n), (int, float)) for n in ("value", "min", "max")): return bad(e, "write a slider as Slider(value, min, max) with plain numbers")
                 if not a["min"] <= a["value"] <= a["max"]: return bad(e, f"slider value {a['value']} is outside {a['min']} to {a['max']}")
+                if any(abs(round(a[n], 8) - a[n]) > 1e-6 * abs(a[n]) for n in ("value", "min", "max")): return bad(e, "a Grasshopper slider has at most 8 decimals. Use a larger number and divide the result")
                 whole = all(isinstance(a[n], int) for n in ("value", "min", "max"))
                 return ("out", (g.add(label or "slider", bool(label), kind="slider", integer=whole, nick=str(a.get("name") or label or "Slider"), **{n: a[n] for n in ("value", "min", "max")}), 0))
             if k in ("toggle", "booleantoggle"):
@@ -459,7 +460,7 @@ async def build(program, beside=False):
         tail = "\n\nPorts of the components above:\n" + "\n".join(_line(e) for e in used if e["call"] in need) if need else ""
         return Report("NOT BUILT, the canvas is unchanged. Fix all of these:\n" + "\n".join(g.problems) + tail)
     step = uuid.uuid4().hex
-    look = await _rhino({"begin": step, "builds": {k: _owned(b) for k, b in _builds.items()}})
+    look = await _rhino({"begin": step, "builds": {k: _owned(b) for k, b in _builds.items()}, "beside": beside})
     if look.get("crash") or look.get("stop"): return Report("NOT BUILT. Is a Grasshopper document open? Rook's gh_document_new opens one. Rook answered: " + (look.get("crash") or look["stop"]))
     if "step" in _builds.get(look["doc"], {}): return Report("This program was not built, because the answer about the build before it was lost. " + await _ended(look["doc"], "gh.build() again"))
     if look["paused"]: return Report("NOT BUILT, the canvas is unchanged. " + _PAUSED)
@@ -469,7 +470,7 @@ async def build(program, beside=False):
         return Report("NOT BUILT, the canvas is unchanged. The previous build is wired to components it did not make, and replacing it would cut these wires:\n"
                       + _wires(look["outside"], before) + "\nChange the existing components with Rook's gh_edit instead, ask the user to disconnect them first, or leave it as it is: gh.build(program, beside=True) builds the new version below it.")
     now = look["state"]; changes = _changes(before, now) if before else []
-    missing = [c for c in changes if not _might_keep(before, now, g, c)]
+    same = _same(before, g); missing = [c for c in changes if not _might_keep(before, now, g, same, c)]
     if missing: return Report("NOT BUILT, the canvas is unchanged. " + _refusal(changes, missing))
     pos = _layout(g, 60 if bottom is None else bottom + 80); T = {n: f"T{i + 1}" for i, n in enumerate(g.nodes)}; create = []
     for n, x in g.nodes.items():
@@ -495,12 +496,12 @@ async def build(program, beside=False):
         return Report(f"NOT BUILT.{kept} Rook made {len(ids)} of {len(create)} components and {wired} of {len(connect)} wires" + await _discard(doc, list(ids.values()), last)
                       + ".\nROOK REPORTED: " + ("; ".join(errs) or str(_error(r) or "a failure without a reason")[:400]))
     ids = {back[t]: i for t, i in ids.items()}
-    _builds[doc] = {"ids": ids, "graph": g, "stray": own, "previous": before, "last": last, "there": bool(look["own"]), "kept": kept, "step": step, "changes": changes, "wired": wired}     # both, until it is known which one stays
+    _builds[doc] = {"ids": ids, "graph": g, "stray": own, "previous": before, "last": last, "there": len({*last["ids"].values()} & {*look["own"]}) if last else 0, "kept": kept, "step": step, "changes": changes, "wired": wired}     # both, until it is known which one stays
     r = await _ask(doc, {"step": step, "retire": own, "digest": look["digest"], "keep": [[c[1][0], c[2]] for c in changes],
-                         "same": {i: ids[n] for n, i in (before["ids"] if before else {}).items() if _kind(before["graph"], n) == _kind(g, n)}, "working": list(before["ids"].values()) if before else [], "stray": before["stray"] if before else [],
+                         "same": {before["ids"][n]: ids[m] for n, m in same.items()}, "working": list(before["ids"].values()) if before else [], "stray": before["stray"] if before else [],
                          "wires": [[ids[a], i, ids[b], j] for a, i, b, j in g.wires],
                          "lists": [ids[n] for n, x in g.nodes.items() if x.get("items")],
-                         "sliders": {ids[n]: {k: x[k] for k in ("integer", "min", "max", "value")} for n, x in g.nodes.items() if x["kind"] == "slider"}})
+                         "sliders": {ids[n]: {**{k: x[k] for k in ("integer", "min", "max", "value")}, "places": _places(x)} for n, x in g.nodes.items() if x["kind"] == "slider"}})
     return await _settle(doc, r) or Report("It is NOT KNOWN whether the build was finished. " + _LOST)
 
 
@@ -520,7 +521,8 @@ async def _settle(doc, r=None):
     stop = r.get("stop")
     if "left" in r:
         _builds[doc] = {"ids": ids, "graph": g, "stray": r["left"], "state": r.get("state", {})}
-        beside = "The previous build is still on the canvas, above this one and unchanged. gh.build() and gh.check() no longer touch it. Tell the user.\n" if last and not before and b["there"] else ""
+        n = len(last["ids"]) if last and not before else 0
+        beside = f"{'The previous build is' if b['there'] == n else str(b['there']) + f' of the {n} components of the previous build are'} still on the canvas, above this one. gh.build() and gh.check() no longer touch that. Tell the user.\n" if n and b["there"] else ""
         return Report(f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires.\n{beside}" + _text_of(r, g, ids, ()))
     if stop == "unknown":       # nothing may be removed. A later build must not replace either of them with errors
         alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "state": (before or {}).get("state", {})}     # how the new ones were left is not known
@@ -531,7 +533,7 @@ async def _settle(doc, r=None):
         elif m: _builds[doc] = {**before, **there, "stray": [i for i in alive if i not in before["ids"].values()]}
         else: _builds[doc] = {"ids": ids, "graph": g, **there}
         says = "Its document is closed." if "alive" not in r else "Nothing of it is on the canvas any more" + (", nor of a build before." if before else ".") if not alive else (
-            f"On the canvas are {'possibly ' if r.get('doubt') else ''}{n} of its {len(new)} components, {m} of the build before{f' and {older} older ones' if older else ''}."
+            f"On the canvas are {'possibly ' if r.get('doubt') else ''}{n} of its {len(new)} components{f', {m} of the build before' if before else ''}{f' and {older} older ones' if older else ''}."
             + (f" gh.check() now shows {'the build before' if m else 'this one'}." if n or m else "") + (" The previous build was left alone." if last and not before and b["there"] else "") + " Tell the user.")
         return Report("It is NOT KNOWN whether the build was finished: Rhino has no record of it. Nothing more was removed. " + says)
     if last: _builds[doc] = last
@@ -558,18 +560,46 @@ def _kind(g, n):
     return x and (x["entry"]["guid"] if x["kind"] == "comp" else x["kind"])
 
 
+def _places(x):
+    """How many decimals a slider needs for the numbers the program gives it. Grasshopper allows eight."""
+    return max([3] + [len(f"{x[k]:.8f}".rstrip("0").split(".")[1]) for k in ("value", "min", "max")])
+
+
+def _spots(g):
+    """What identifies each component from one program to the next: its name, or without one the exact place where it is used."""
+    into = {}
+    for a, i, b, j in g.wires: into.setdefault(a, []).append((i, b, j))
+    def spot(n):
+        if g.nodes[n]["named"]: return ("name", n)
+        if len(into.get(n, ())) != 1: return None
+        (i, b, j), = into[n]; there = spot(b); feeds = [a for a, _, m, k in g.wires if (m, k) == (b, j)]
+        return there and (there, _kind(g, b), j, feeds.index(n), len(feeds), i, g.nodes[n].get("nick"))
+    return {n: spot(n) for n in g.nodes}
+
+
+def _same(b, g):
+    """Which component of the new program takes the place of which in the previous build. In doubt: none."""
+    if not b or not b["graph"]: return {}
+    new = {s: n for n, s in _spots(g).items() if s}
+    return {n: new[s] for n, s in _spots(b["graph"]).items() if s in new and _kind(b["graph"], n) == _kind(g, new[s])}
+
+
 def _changes(b, now):
     """What was changed in the previous build since it was made: (in words, components, which part of their state).
 
     No part: a program can not hold it."""
     name = {i: n for n, i in b["ids"].items()}; was = b.get("state", {}); out = []; unsure = []; unread = []
+    def called(i):      # one without a name is easier to find with the place where it is used
+        n = name.get(i); x = n and b["graph"].nodes[n]
+        to = [(b["ids"][m], j) for a, _, m, j in b["graph"].wires if a == n] if x and not x["named"] and not x.get("of") else []
+        return (n or "a leftover component") + (f" (used in {port(*to[0], 'I')})" if to else "")
     def port(i, k, side):
         n = name.get(i)
         x = b["graph"].nodes[n] if n else None
         ps = _names(_info[x["entry"]["guid"]]["i" if side == "I" else "o"], side) if x and x["kind"] == "comp" else []
         return (n or "a leftover component") + (f".{ps[k]}" if k < len(ps) and (side == "I" or len(ps) > 1) else "")
     for i, new in now.items():      # what is there now decides: nothing is replaced without knowing how it was left
-        old, n = was.get(i), name.get(i, "a leftover component")
+        old, n = was.get(i), called(i)
         if not new or not old: (unsure if new else unread).append(i); continue
         add = lambda text, *what: out.append((text, [i], list(what)))
         v, w = new.get("value"), old.get("value")
@@ -586,7 +616,7 @@ def _changes(b, now):
                 for s in q["from"] + there:
                     if (s in q["from"]) != (s in there): add(f"the wire {port(*s, 'O')} -> {here} was {'added' if s in q['from'] else 'removed'}", by, k)
                 if len(q["from"]) > 1: add(f"the order of the wires into {here} is now {', '.join(port(*s, 'O') for s in q['from'])}", "from", k)
-            if p["data"] != q["data"]: add(f"the value set in {here} is now {q['show']}", "data", k)
+            if p["data"] != q["data"]: add(f"the value set in {here} is now {q['show']}", *(() if q["from"] else ("data", k)))     # under a wire no program can put it
             if p["how"] != q["how"]: add(f"{here} is now set to: {q['how']} (it was: {p['how']})")
         for k, (p, q) in enumerate(zip(old["out"], new["out"])):
             if p != q: add(f"{port(i, k, 'O')} is now set to: {q} (it was: {p})")
@@ -598,28 +628,28 @@ def _changes(b, now):
     return out
 
 
-def _might_keep(b, now, g, change):
+def _might_keep(b, now, g, same, change):
     """A first look at the program, to refuse early. What counts is the comparison in Rhino, with the finished components."""
     _, (i, *_), what = change
-    name = {i: n for n, i in b["ids"].items()}; n = name.get(i)
-    if not what or not n or _kind(g, n) != _kind(b["graph"], n): return False
+    name = {i: n for n, i in b["ids"].items()}; n = same.get(name.get(i))
+    if not what or not n: return False
     x, s = g.nodes[n], now[i]
     if what[0] == "value":
         if x["kind"] == "slider": return abs(float(x[("value", "min", "max")[what[1]]]) - float(s["value"][what[1]])) < .01
         return x["value"] is s["value"] if x["kind"] == "toggle" else x["text"] == s["value"][0]
     feeds = [(a, o) for a, o, m, j in g.wires if (m, j) == (n, what[1])]
     fixed = all(g.nodes[a]["kind"] == "panel" and not any(b == a for _, _, b, _ in g.wires) for a, _ in feeds)      # a control with the same value now is not the same
-    if what[0] == "data": return bool(feeds) and fixed and not s["in"][what[1]]["from"]       # under a wire it has no effect, and no program can put it there
-    return feeds == [(name.get(a), o) for a, o in s["in"][what[1]]["from"]]
+    if what[0] == "data": return bool(feeds) and fixed and not s["in"][what[1]]["from"]
+    return feeds == [(same.get(name.get(a)), o) for a, o in s["in"][what[1]]["from"]]
 
 
 def _refusal(every, missing):
     """Name every change, not only those in the way, so that the next program does not lose another one."""
     kept = [t for t, *_ in every if t not in [m[0] for m in missing]]
-    return ("The previous build stays as it is. The user, or another tool, changed it after it was made, and this program does not have these changes:\n  " + "\n  ".join(t for t, *_ in missing)
+    return ("The previous build stays as it is. The user, or another tool, changed it after it was made, and this program does not have these changes:\n  " + "\n  ".join(t + ("" if what else "   <- no program can have this") for t, _, what in missing)
             + ("\nAlso changed, and this program seems to have it:\n  " + "\n  ".join(kept) if kept else "")
-            + "\nTake every change over into the program exactly, under the same variable names, and build again. A fixed value has to be a plain value in the program, not a control. "
-              "Where that is not possible, or the user does not want the changes: gh.build(program, beside=True) builds the new version below and leaves the previous one, with its changes, to the user.")
+            + "\nTake every change over into the program exactly, under the same variable names (a part without a name: in the same place), and build again. A fixed value has to be a plain value in the program, not a control. "
+              "Where that is not possible, or the user does not want the changes, either change the existing components with Rook's gh_edit, or gh.build(program, beside=True) builds the new version below and leaves the previous one, with its changes, to the user.")
 
 
 _PAUSED = "Grasshopper's solver is switched off, so nothing can be calculated or checked. Ask the user to switch it on again (Solution menu)."

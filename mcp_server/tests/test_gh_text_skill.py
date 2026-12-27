@@ -1104,6 +1104,128 @@ def test_an_added_wire_is_named_with_its_place(gh) -> None:
     assert _build(gh, rook, program.replace("[a, b]", "[b, a, c]")).startswith("BUILT")
 
 
+ROWS = 'rows = Series(C=Slider(5, 1, 20, name="Rows"))\n'
+
+
+@pytest.mark.parametrize(
+    "program, kept",
+    [
+        ('columns = Series(C=Slider(10, 1, 20, name="Columns"))\n' + ROWS, False),
+        ("columns = Series(C=Slider(10, 1, 20))\n" + ROWS, False),
+        ('rows = Series(C=[Slider(10, 1, 20, name="Columns"), Slider(5, 1, 20, name="Rows")])\n', False),
+        ('rows = Series(N=Slider(10, 1, 20, name="Rows"), C=Slider(5, 1, 20, name="Rows"))\n', False),
+        ('rows = Addition(1, 1)\nslider = Slider(10, 1, 20, name="Rows")\nx = Series(C=slider)\n', False),
+        (ROWS.replace("(5", "(10"), True),
+        ("columns = Series(C=Slider(5, 1, 20))\n" + ROWS.replace("(5", "(10"), True),
+    ],
+)
+def test_a_control_without_a_name_is_known_by_where_it_is_used(gh, program, kept) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ROWS)
+    _by_nick(rook, "Rows").Slider.Value = 10
+    before = _guids(rook)
+    report = _build(gh, rook, program)
+    assert report.startswith("BUILT" if kept else "NOT BUILT")
+    assert kept or before == _guids(rook) and "rows.C" in report
+
+
+def test_a_wire_from_a_part_without_a_name_is_not_moved_to_another(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, "a = Series(C=Slider(5, 1, 20))\nb = Series(C=Slider(6, 1, 20))\n")
+    slider, b = (next(o for o in rook.doc.Objects if o.kind == "slider"), [o for o in rook.doc.Objects if o.kind == "component"][1])
+    wire(slider, 0, b, 1)
+    before = _guids(rook)
+    assert _build(gh, rook, "z = Slider(1, 1, 20)\nslider = Slider(9, 1, 20)\na = Series(C=Slider(5, 1, 20))\nb = Series(N=slider, C=Slider(6, 1, 20))\n").startswith("NOT BUILT")
+    assert _guids(rook) == before
+
+
+def test_the_refusal_says_which_changes_no_program_can_have(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].Reverse = True
+    _by_nick(rook, "count").Slider.Value = 7
+    lines = _build(gh, rook, ONE).splitlines()
+    assert "no program can" in next(x for x in lines if "Reverse" in x) and "no program can" not in next(x for x in lines if "is now 7" in x)
+    assert "gh_edit" in "".join(lines)
+
+
+def test_a_literal_that_got_a_source_meanwhile_is_not_a_fixed_value(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    port = _by_nick(rook, "Series").Params.Input[2]
+    port.Sources.clear()
+    _by_nick(rook, "count").Recipients.clear()
+    port.PersistentData = _Data([Goo("GH_Number", 5)])
+    before = _guids(rook)
+
+    def meddle():
+        new = [o for o in rook.doc.Objects if o.InstanceGuid not in before]
+        wire(next(o for o in new if o.kind == "slider"), 0, next(o for o in new if o.kind == "panel"), 0)
+
+    rook.after_edit = meddle
+    assert _build(gh, rook, "count = Slider(5, 1, 9)\ni = Series(C=5)\n").startswith("NOT BUILT")
+    assert before <= _guids(rook)
+
+
+@pytest.mark.parametrize("text", ["3.141592653589793", "pi", "0.12345678901234"])
+def test_a_number_reaches_the_canvas_with_all_its_digits(gh, text) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = _Data([Goo("GH_Number", {"pi": 3.141592653589793}.get(text) or float(text))])
+    assert _build(gh, rook, f"count = Slider(5, 1, 9)\ni = Series(N={text}, C=count)\n").startswith("BUILT")
+
+
+def test_a_fine_slider_keeps_its_value(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, "x = Slider(0.0004, 0.0, 1.0)\ni = Series(C=x)\n")
+    assert float(_by_nick(rook, "x").Slider.Value) == 0.0004
+    _build(gh, rook, "x = Slider(0.1 + 0.2, 0.0, 1.0)\ni = Series(C=x)\n")
+    assert _by_nick(rook, "x").Slider.DecimalPlaces == 3
+
+
+def test_a_slider_too_fine_for_grasshopper_is_refused(gh) -> None:
+    rook = FakeRook()
+    assert "8 decimals" in _build(gh, rook, "x = Slider(0.000000004, 0.0, 1.0)\ni = Series(C=x)\n")
+    assert _build(gh, rook, "x = Slider(1 / 3, 0.0, 1.0)\ni = Series(C=x)\n").startswith("BUILT")
+    assert _by_nick(rook, "x").Slider.DecimalPlaces == 8
+
+
+def test_a_closer_look_tells_similar_numbers_apart_and_marks_short_text(gh) -> None:
+    rook = FakeRook()
+    numbers = (0.1234561, 0.1234562, 2000000.00001, 1e-11, 6.1e-17)
+    rook.after_edit = lambda: setattr(_by_nick(rook, "Series").Params.Output[0], "VolatileData", _Data([Goo("GH_Number", x) for x in numbers]))
+    _build(gh, rook, "p = Panel(\"" + "A" * 200 + "END\")\ni = Series(C=p)\n")
+    assert "[0.1234561, 0.1234562, 2000000.00001, 1e-11, 0.0]" in _check(gh, "i")
+    assert "203 characters" in _check(gh, "p")
+
+
+def test_what_is_said_about_the_previous_build_beside_is_true(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    run = _cut_off(rook)
+    _build(gh, rook, ONE, beside=True)
+    rook.canvas.run = run
+    rook.canvas.sticky.clear()
+    report = _check(gh)
+    assert "2 of its 2 components" in report and "0 of the build before" not in report and "left alone" in report
+    rook.doc.RemoveObject(_by_nick(rook, "Series"), False)
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    rook.doc.RemoveObject(_by_nick(rook, "Series"), False)
+    report = _build(gh, rook, ONE, beside=True)
+    assert "1 of the 2 components of the previous build" in report
+
+
+def test_building_beside_does_not_read_the_previous_build(gh) -> None:
+    """Its contents can be too large for one answer."""
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    codes, run = [], rook.canvas.run
+    rook.canvas.run = lambda code: codes.append(run(code)) or codes[-1]
+    _build(gh, rook, ONE, beside=True)
+    assert '"state": {}' in codes[0]
+
+
 def test_a_calculated_slider_value_is_compared_as_the_slider_has_it(gh) -> None:
     rook = FakeRook()
     _build(gh, rook, "x = Slider(0.5, 0.0, 1.0)\ni = Series(C=x)\n")

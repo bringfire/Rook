@@ -31,6 +31,16 @@ def f(x):
     return round(x, min(10, max(4, 5 - math.floor(math.log10(abs(x)))))) if abs(x) > 1e-10 and math.isfinite(x) else 0.0 if abs(x) <= 1e-10 else x
 
 
+def exact(x):
+    """For a closer look: twelve digits. What is left of a zero after a calculation is shown as zero."""
+    x = float(x)
+    return 0.0 if abs(x) < 1e-14 else float("%.12g" % x)
+
+
+def cut(t, n):
+    return t if len(t) <= n else "%s ... (%d characters in all)" % (t[:n], len(t))
+
+
 def xyz(p):
     return [f(p.X), f(p.Y), f(p.Z)]
 
@@ -44,14 +54,14 @@ KIND = {"GH_Number": "number", "GH_Integer": "integer", "GH_Boolean": "true/fals
 def short(g):
     t = tn(g)
     v = g.Value
-    if t in ("GH_Number", "GH_Integer"): return f(v)
+    if t in ("GH_Number", "GH_Integer"): return exact(v)
     if t == "GH_Boolean": return bool(v)
     if t in ("GH_Point", "GH_Vector"): return xyz(v)
     if t == "GH_Line": return [xyz(v.From), xyz(v.To)]
     if t == "GH_Plane": return {"origin": xyz(v.Origin), "normal": xyz(v.ZAxis)}
     if t == "GH_Interval": return [f(v.T0), f(v.T1)]
     if t == "GH_Circle": return {"centre": xyz(v.Center), "radius": f(v.Radius)}
-    return None if t in GEO else str(g)[:80]
+    return None if t in GEO else cut(str(g), 80)
 
 
 def as_curve(g):
@@ -195,7 +205,7 @@ def saved(D):
 
 def shown(D):
     items = list(D.AllData(False)); n = D.PathCount
-    return (", ".join("null" if x is None else str(x)[:60] for x in items[:10]) or "empty") + (" and %d more" % (len(items) - 10) if len(items) > 10 else "") + (" in %d branches" % n if n > 1 else "")
+    return (", ".join("null" if x is None else cut(str(x), 60) for x in items[:10]) or "empty") + (" and %d more" % (len(items) - 10) if len(items) > 10 else "") + (" in %d branches" % n if n > 1 else "")
 
 
 def state(ids):
@@ -243,7 +253,8 @@ def lost():
             elif what[0] == "from": ok = [[same.get(s), i] for s, i in a["in"][what[1]]["from"]] == b["in"][what[1]]["from"]
             else:       # values set in the input itself: the same has to arrive at the new input
                 p, q = ports(find(g))[0][what[1]], ports(find(same[g]))[0][what[1]]
-                ok = not list(p.Sources) and saved(p.PersistentData) == saved(q.VolatileData)
+                fixed = all(tn(owner(x)) == "GH_Panel" and not list(owner(x).Sources) for x in q.Sources)
+                ok = fixed and not list(p.Sources) and saved(p.PersistentData) == saved(q.VolatileData)
         except Exception: ok = False
         if not ok: L.append(n)
     return L
@@ -419,7 +430,7 @@ try:
         own = JOB["builds"].get(OUT["doc"], [])
         OUT["own"] = alive(own)
         OUT["outside"] = outside(own)
-        OUT["state"] = state(own); OUT["digest"] = digest(OUT["state"])
+        OUT["state"] = {} if JOB["beside"] else state(own); OUT["digest"] = digest(OUT["state"])
         b = [(o.Attributes.Bounds.Bottom, str(o.InstanceGuid) in own) for o in d.Objects if o.Attributes is not None]
         OUT["bottom"] = max([float(y) for y, mine in b if not mine] or [None])       # below everything else, or below everything
         OUT["below"] = max([float(y) for y, _ in b] or [None])
@@ -430,7 +441,7 @@ try:
         for g, s in JOB["sliders"].items():
             o = find(g).Slider
             o.Type = G.GUI.Base.GH_SliderAccuracy.Integer if s["integer"] else G.GUI.Base.GH_SliderAccuracy.Float
-            o.DecimalPlaces = 0 if s["integer"] else 3
+            o.DecimalPlaces = 0 if s["integer"] else s["places"]
             o.Minimum = System.Decimal(s["min"]); o.Maximum = System.Decimal(s["max"]); o.Value = System.Decimal(s["value"])
         for g in JOB["nodes"].values(): find(g).ExpireSolution(False)
     if JOB["nodes"]: solve_and_read()
