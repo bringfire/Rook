@@ -13,6 +13,14 @@ def find(g):
     return d.FindObject(System.Guid(g), True)
 
 
+def alive(ids):
+    """Those still on the canvas. One that cannot be looked up counts as still there."""
+    def there(g):
+        try: return find(g) is not None
+        except Exception: return True
+    return [g for g in ids if there(g)]
+
+
 def tn(o):
     return o.GetType().Name
 
@@ -215,7 +223,7 @@ def remove(ids, title):
         for o in list(L):
             try: d.RemoveObject(o, False)
             except Exception: pass      # still there, and returned as such
-    return [g for g in ids if find(g) is not None]
+    return alive(ids)       # must not fail: the components are gone, and whatever replaces them has to stay
 
 
 def key(x):
@@ -231,19 +239,20 @@ def documents():
 def undo(ids):
     """Take the parts of an unfinished build off again, only in the document they were made for. In any other they are the user's."""
     global d
-    active = d; home = None; OUT["elsewhere"] = 0
+    active = d; home = None; OUT["elsewhere"] = []
     for x in documents():
         d = x
         if key(x) == JOB["doc"]: home = x
-        else: OUT["elsewhere"] = max(OUT["elsewhere"], sum(1 for g in ids if find(g) is not None))
+        elif any(find(g) is not None for g in ids): OUT["elsewhere"].append(sum(1 for g in ids if find(g) is not None))
     try:
         if home is None: return     # closed: no "stay", so nothing is claimed
         d = home
-        here = [g for g in ids if find(g) is not None]
+        here = alive(ids)
         OUT["found"] = len(here)
         try:
             if here and not outside(here): remove(here, "Rook: take off an unfinished build")
-        finally: OUT["stay"] = [g for g in ids if find(g) is not None]
+        finally: OUT["stay"] = alive(ids)
+        OUT["leftover"] = len(alive(JOB.get("stray", [])))
     finally: d = active
 
 
@@ -283,7 +292,9 @@ def solve_and_read():
             try: assign(find(g), v)
             except Exception: pass      # reported below
         try:
-            if old: d.NewSolution(False)
+            if old:
+                d.NewSolution(False)
+                OUT["unfinished"] = any(x.get("unsolved") for x in read().values())
         finally:        # only now: running the components again could have moved a control
             OUT["not_restored"] = [g for g, v in old if find(g) is None or value(find(g)) != v]
 
@@ -307,7 +318,7 @@ try:
             OUT = json.loads(RESULTS.get(JOB["recall"], UNKNOWN))
             if OUT.get("stop") == "unknown":
                 for d in documents():
-                    if key(d) == JOB["doc"]: OUT["alive"] = [g for g in JOB["own"] if find(g) is not None]
+                    if key(d) == JOB["doc"]: OUT["alive"] = alive(JOB["own"])
         raise Stop(OUT.get("stop"))
     if "discard" in JOB:    # Rook made only some of the parts
         undo(JOB["discard"])
@@ -320,7 +331,7 @@ try:
     if "begin" in JOB: RESULTS[JOB["begin"]] = "waiting"
     if "builds" in JOB:     # look before building: whose wires are at stake, and where is there room
         own = JOB["builds"].get(OUT["doc"], [])
-        OUT["own"] = [g for g in own if find(g) is not None]
+        OUT["own"] = alive(own)
         OUT["outside"] = outside(own)
         b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
         OUT["bottom"] = float(max(b)) if b else None
@@ -345,8 +356,7 @@ try:
                 w = [find(g) for g in w if find(g) is not None]
                 if w and not any(errors(o) for o in w): raise Stop("errors")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
-    mine = list(JOB["nodes"].values())
-    OUT["leftover"] = sum(1 for g in JOB["own"] if g not in mine and find(g) is not None)
+    OUT["leftover"] = len(OUT["left"] if "left" in OUT else alive(JOB.get("stray", [])))
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:
     if e.args[0]: OUT["stop"] = str(e)

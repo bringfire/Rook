@@ -187,7 +187,7 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 return False
             # Created inside the protected directory, so it inherits the same access rules.
             with temporary.open("x", encoding="utf-8", newline="\n") as stream:
-                json.dump(document, stream, ensure_ascii=False, indent=2)
+                json.dump(document, stream, ensure_ascii=False, indent=2, allow_nan=False)
                 stream.flush()
                 os.fsync(stream.fileno())
             if not held():
