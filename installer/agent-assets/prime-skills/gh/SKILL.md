@@ -20,6 +20,7 @@ print(await gh.check("ribs", set={"count": 24}))           # look closer, or try
 - For script or Chirp components, clusters and saved files, use Rook's own tools.
 - `gh` only knows what it built in this Python session and in the document that is open. After a restart, or in a saved copy, it builds a second copy below and leaves the first alone. Do not delete the first one unless the user tells you to.
 - If the user has wired something to your build, `gh.build` refuses to replace it. Change it with `gh_edit`, or ask the user. `gh.check(set=...)` also refuses to try a control that feeds a component of the user's.
+- What the user changed inside your build (a slider they moved, a wire they added) belongs to them. `gh.build` refuses a program that would undo it and lists it: take it over into the program under the same variable names. Use `gh.build(program, overwrite=True)` only when the user agreed to lose it.
 - A readonly conversation refuses it.
 
 ## Way of working
@@ -28,7 +29,7 @@ print(await gh.check("ribs", set={"count": 24}))           # look closer, or try
 2. Call `gh.ports(...)` ONCE with every component you plan to use. You do not need to search first: write the names you know, and a wrong name comes back with the closest real ones.
 3. Write the program and call `gh.build(...)`.
 4. `gh.build` solves the definition and reads the result itself, so its report is the evidence; it needs no readiness receipt or `gh_snapshot` afterwards. Read the report: counts, sizes, boxes, closed or open. Compare them with numbers you work out yourself from the request. "0 errors" only means it ran.
-5. Fix the program and build again. Each `gh.build` replaces the whole previous build, so always pass the complete program. If it says NOT BUILT, the previous build is still there. A program that gives errors does not replace a build without errors; the report shows the errors to fix.
+5. Fix the program and build again. Each `gh.build` replaces the whole previous build, so always pass the complete program. If it says NOT BUILT, it did not touch the previous build. A program that gives errors does not replace a build without errors; the report shows the errors to fix.
 6. Try each control with `gh.check(set={...})` and confirm the right thing changes and nothing breaks.
 7. Stop when the numbers match the request. Say what you built, its controls and your assumptions.
 

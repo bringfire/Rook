@@ -30,6 +30,7 @@ import logging
 import os
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -152,6 +153,14 @@ def ensure_local_replay(config_dir: Path, lock_dir: Path, *, wait_seconds: float
     return False
 
 
+def _exact(text: str) -> float:
+    """Writing a number back must not change it."""
+    number = float(text)
+    if Decimal(text) != Decimal(repr(number)):
+        raise ValueError("number out of range")
+    return number
+
+
 def _no_duplicates(pairs: list) -> dict:
     """Writing such a file again would drop one of the two entries."""
     if len({key for key, _ in pairs}) < len(pairs):
@@ -172,13 +181,13 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 logger.warning("models.json is busy; local replay setting was not checked")
                 return False
             original = path.read_bytes()
-            document = json.loads(original.decode("utf-8"), object_pairs_hook=_no_duplicates)
+            document = json.loads(original.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_float=_exact)
             providers = document.get("providers") if isinstance(document, dict) else None
             changed = False
             for entry in providers.values() if isinstance(providers, dict) else ():
                 if not isinstance(entry, dict) or entry.get("api") != "openai-completions":
                     continue
-                compat = entry.get("compat") or {}
+                compat = entry.get("compat", {})
                 if not isinstance(compat, dict) or _FLAG in compat or not _is_local(entry.get("baseUrl")):
                     continue
                 entry["compat"] = {**compat, _FLAG: True}

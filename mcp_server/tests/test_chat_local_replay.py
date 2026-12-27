@@ -65,6 +65,7 @@ def test_local_servers_get_the_setting_and_keep_everything_else(tmp_path, url):
         {**_provider("http://127.0.0.1:9/v1"), "api": "anthropic-messages"},
         _provider("http://127.0.0.1:11434/v1", compat={FLAG: False}),
         _provider("http://127.0.0.1:11434/v1", compat={FLAG: True}),
+        _provider("http://127.0.0.1:11434/v1", compat=False),
         {"models": [{"id": "m"}]},
         "not an object",
     ],
@@ -83,7 +84,7 @@ TWICE = '{"providers": {"a": {"models": []}, "a": {"api": "openai-completions", 
 HUGE = '{"x": 1e400, "providers": {"a": {"api": "openai-completions", "baseUrl": "http://localhost:1/v1"}}}'
 
 
-@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}', TWICE, HUGE])
+@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}', TWICE, HUGE, HUGE.replace("1e400", "1e-400")])
 def test_missing_or_unreadable_settings_are_left_to_prime(tmp_path, text):
     config, locks = _config(tmp_path, {})
     path = config / "models.json"

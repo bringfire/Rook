@@ -1,5 +1,5 @@
 # Runs inside Rhino through rhino_execute. JOB is filled in by gh/__init__.py.
-import clr, json, traceback, scriptcontext
+import clr, hashlib, json, traceback, scriptcontext
 clr.AddReference("Grasshopper")
 import Grasshopper as G, Rhino, System
 import Rhino.Geometry as rg
@@ -14,10 +14,10 @@ def find(g):
 
 
 def alive(ids):
-    """Those still on the canvas. One that cannot be looked up counts as still there."""
+    """Those still on the canvas. One that cannot be looked up counts as still there, and as doubtful."""
     def there(g):
         try: return find(g) is not None
-        except Exception: return True
+        except Exception: OUT["doubt"] = True; return True
     return [g for g in ids if there(g)]
 
 
@@ -185,6 +185,38 @@ def outside(ids):
     return W
 
 
+def state(ids):
+    """Everything about these components that a user may have changed by hand, apart from their place on the canvas."""
+    def how(p): return " ".join([str(getattr(p, "DataMapping", "None"))] + [k for k in ("Reverse", "Simplify") if getattr(p, k, False)])
+    def data(p):
+        try: return [str(x) for x in p.PersistentData.AllData(True)][:100]
+        except Exception: return None      # this kind of input holds no values of its own
+    def source(q):
+        o = owner(q)
+        return [str(o.InstanceGuid), [str(p.InstanceGuid) for p in ports(o)[1]].index(str(q.InstanceGuid))]
+    S = {}
+    for g in ids:
+        o = find(g)
+        if o is None: continue
+        ins, outs = ports(o); t = tn(o)
+        s = S[g] = {"locked": bool(getattr(o, "Locked", False)), "out": [how(p) for p in outs],
+                    "in": [{"from": [source(q) for q in p.Sources], "how": how(p), "data": data(p)} for p in ins]}
+        if t == "GH_NumberSlider": s["value"] = [float(str(x)) for x in (o.Slider.Value, o.Slider.Minimum, o.Slider.Maximum)]
+        elif t == "GH_BooleanToggle": s["value"] = bool(o.Value)
+        elif t == "GH_Panel": s["value"] = str(getattr(o, "UserText", ""))
+    return S
+
+
+def digest(ids):
+    return hashlib.sha1(json.dumps(state(ids), sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def note(ids):
+    """Remember how these components were left, to recognise later what the user changed."""
+    try: OUT["state"] = state(ids)
+    except Exception: pass
+
+
 def reached(ids, own):
     """Components that are not ours and that would run again if these controls changed."""
     seen = set(ids); todo = list(ids); W = []
@@ -242,10 +274,12 @@ def undo(ids):
     active = d; home = None; OUT["elsewhere"] = []
     for x in documents():
         d = x
-        if key(x) == JOB["doc"]: home = x
-        elif any(find(g) is not None for g in ids): OUT["elsewhere"].append(sum(1 for g in ids if find(g) is not None))
+        if key(x) == JOB["doc"]: home = x; continue
+        try: n = sum(1 for g in ids if find(g) is not None)
+        except Exception: continue      # not ours, whatever is wrong there
+        if n: OUT["elsewhere"].append(n)
     try:
-        if home is None: return     # closed: no "stay", so nothing is claimed
+        if home is None: OUT["closed"] = True; return     # no "stay", so nothing is claimed
         d = home
         here = alive(ids)
         OUT["found"] = len(here)
@@ -253,6 +287,7 @@ def undo(ids):
             if here and not outside(here): remove(here, "Rook: take off an unfinished build")
         finally: OUT["stay"] = alive(ids)
         OUT["leftover"] = len(alive(JOB.get("stray", [])))
+        note(OUT["stay"])
     finally: d = active
 
 
@@ -294,7 +329,11 @@ def solve_and_read():
         try:
             if old:
                 d.NewSolution(False)
-                OUT["unfinished"] = any(x.get("unsolved") for x in read().values())
+                OUT["after"] = {}       # the trial was read before this, so it says nothing about the definition as it is now
+                for name, g in JOB["nodes"].items():
+                    o = find(g)
+                    e = ["gone"] if o is None else errors(o) or ([] if str(o.Phase) in ("Computed", "Failed") else ["not calculated, the solution was interrupted"])
+                    if e: OUT["after"][name] = e
         finally:        # only now: running the components again could have moved a control
             OUT["not_restored"] = [g for g, v in old if find(g) is None or value(find(g)) != v]
 
@@ -318,7 +357,7 @@ try:
             OUT = json.loads(RESULTS.get(JOB["recall"], UNKNOWN))
             if OUT.get("stop") == "unknown":
                 for d in documents():
-                    if key(d) == JOB["doc"]: OUT["alive"] = alive(JOB["own"])
+                    if key(d) == JOB["doc"]: OUT["alive"] = alive(JOB["own"]); note(OUT["alive"]); break
         raise Stop(OUT.get("stop"))
     if "discard" in JOB:    # Rook made only some of the parts
         undo(JOB["discard"])
@@ -329,10 +368,12 @@ try:
     if JOB.get("doc") not in (None, OUT["doc"]): raise Stop("other document")
     OUT["paused"] = not (G.Kernel.GH_Document.EnableSolutions and d.Enabled)
     if "begin" in JOB: RESULTS[JOB["begin"]] = "waiting"
+    if "strays" in JOB: OUT["own"] = alive(JOB["strays"].get(OUT["doc"], []))
     if "builds" in JOB:     # look before building: whose wires are at stake, and where is there room
         own = JOB["builds"].get(OUT["doc"], [])
         OUT["own"] = alive(own)
         OUT["outside"] = outside(own)
+        OUT["state"] = state(own); OUT["digest"] = digest(own)
         b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
         OUT["bottom"] = float(max(b)) if b else None
     if JOB["nodes"] and OUT["paused"]: raise Stop("paused")
@@ -350,12 +391,14 @@ try:
         if not present(): raise Stop("incomplete")
         OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
+        if digest(JOB["retire"]) != JOB["digest"]: raise Stop("changed")
         if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
         if any(x.get("errors") for x in OUT["nodes"].values()):
             for w in JOB["working"]:
                 w = [find(g) for g in w if find(g) is not None]
                 if w and not any(errors(o) for o in w): raise Stop("errors")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
+        note(list(JOB["nodes"].values()) + OUT["left"])
     OUT["leftover"] = len(OUT["left"] if "left" in OUT else alive(JOB.get("stray", [])))
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:
