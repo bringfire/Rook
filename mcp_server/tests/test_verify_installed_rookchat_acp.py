@@ -160,7 +160,8 @@ def test_failed_comparison_never_publishes_report(tmp_path, monkeypatch, damage)
 
 @pytest.mark.parametrize("schema", [1, 2])
 @pytest.mark.parametrize(
-    ("changes", "code"), [({}, 0), ({"src/gh/inrhino.py": b"# something else\n"}, 1), ({"src/gh/extra.py": b"# extra\n"}, 1)]
+    ("changes", "code"), [({}, 0), ({"src/gh/inrhino.py": b"# something else\n"}, 1), ({"src/gh/extra.py": b"# extra\n"}, 1),
+     ({"runtime-manifest.json": b"{}"}, 1)]
 )
 def test_the_installed_grasshopper_skill_must_match_the_source(tmp_path, monkeypatch, capsys, changes, code, schema):
     module, argv, source, *_, report, _, _, runtime_id = fixture(

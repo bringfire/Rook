@@ -90,7 +90,7 @@ def output(p, deep):
             for i, x in enumerate(sol):
                 t = tn(x)
                 b = x.Value if t != "GH_Box" else x.Value.ToBrep()
-                solid = b.IsClosed if t == "GH_Mesh" else b.IsSolid
+                solid = b.IsSolid
                 S += 1 if solid else 0
                 if i >= 80: continue
                 m = rg.AreaMassProperties.Compute(b)
@@ -120,6 +120,12 @@ def output(p, deep):
     return r
 
 
+def safely(p, deep):
+    """One odd value must not hide everything else."""
+    try: return output(p, deep)
+    except Exception as e: return {"name": p.NickName, "count": p.VolatileData.DataCount, "branches": p.VolatileData.PathCount, "used": p.Recipients.Count, "unreadable": str(e)[:200]}
+
+
 def read():
     R = {}
     for name, g in JOB["nodes"].items():
@@ -134,7 +140,7 @@ def read():
                 if m: e[k] = m
         if name in JOB["show"]:
             ps = list(o.Params.Output) if hasattr(o, "Params") else [o]
-            e["outputs"] = [output(p, name in JOB["deep"]) for p in ps]
+            e["outputs"] = [safely(p, name in JOB["deep"]) for p in ps]
         R[name] = e
     return R
 
@@ -143,31 +149,71 @@ class Stop(Exception):
     """Nothing was changed; the text says why."""
 
 
+def ports(o):
+    """Inputs and outputs. A slider, toggle or panel is its own input and output."""
+    return (list(o.Params.Input), list(o.Params.Output)) if hasattr(o, "Params") else ([o], [o])
+
+
+def owner(p):
+    return p.Attributes.GetTopLevel.DocObject
+
+
+def foreign(o, mine, from_mine):
+    return {"mine": mine, "other": str(o.NickName or o.Name), "from_mine": from_mine}
+
+
 def outside(ids):
     """Wires between these components and anything else on the canvas."""
-    own = set(ids); W = []
+    W = []
     for g in ids:
         o = find(g)
         if o is None: continue
-        ins, outs = (o.Params.Input, o.Params.Output) if hasattr(o, "Params") else ([o], [o])
-        for ps, side in ((ins, "Sources"), (outs, "Recipients")):
-            for p in ps:
-                for q in getattr(p, side):
-                    t = q.Attributes.GetTopLevel.DocObject
-                    if str(t.InstanceGuid) not in own: W.append({"mine": g, "other": str(t.NickName or t.Name), "from_mine": side == "Recipients"})
+        ins, outs = ports(o)
+        for q in [q for p in ins for q in p.Sources]:
+            if str(owner(q).InstanceGuid) not in ids: W.append(foreign(owner(q), g, False))
+        for q in [q for p in outs for q in p.Recipients]:
+            if str(owner(q).InstanceGuid) not in ids: W.append(foreign(owner(q), g, True))
     return W
 
 
-def remove(ids):
-    """Take components off the canvas as one undo step. Returns those still there."""
+def reached(ids, own):
+    """Components that are not ours and that would run again if these controls changed."""
+    seen = set(ids); todo = list(ids); W = []
+    while todo:
+        g = todo.pop()
+        for q in [q for p in ports(find(g))[1] for q in p.Recipients]:
+            t = owner(q); k = str(t.InstanceGuid)
+            if k not in own: W.append(foreign(t, g, True))
+            elif k not in seen: seen.add(k); todo.append(k)
+    return W
+
+
+def present():
+    """Whether every new component and wire is on this canvas now."""
+    if any(find(g) is None for g in JOB["nodes"].values()): return False
+    for a, i, b, j in JOB["wires"]:
+        p = ports(find(a))[1][i].InstanceGuid
+        if not any(q.InstanceGuid == p for q in ports(find(b))[0][j].Sources): return False
+    return True
+
+
+def remove(ids, title):
+    """Take components off this canvas as one undo step. Returns those still there."""
     L = System.Collections.Generic.List[G.Kernel.IGH_DocumentObject]()
     for g in ids:
         o = find(g)
         if o is not None: L.Add(o)
     if len(list(L)):
-        d.UndoUtil.RecordRemoveObjectEvent("Rook: replace the previous build", L)
-        for o in list(L): d.RemoveObject(o, False)
+        d.UndoUtil.RecordRemoveObjectEvent(title, L)
+        for o in list(L):
+            try: d.RemoveObject(o, False)
+            except Exception: pass      # still there, and returned as such
     return [g for g in ids if find(g) is not None]
+
+
+def key(x):
+    """A saved copy keeps the document id and every component id; the runtime id tells it apart."""
+    return "%s/%s" % (x.DocumentID, x.RuntimeID)
 
 
 def value(o):
@@ -182,43 +228,48 @@ def assign(o, v):
 
 def solve_and_read():
     """Try the control values in JOB, solve, read, and always put the controls back."""
-    want = []
-    for g, v in JOB.get("set", {}).items():
-        o = find(g)
-        if o is None: OUT.setdefault("gone", []).append(g)
-        else: want.append((g, o, v))
-    if OUT.get("gone"): raise Stop("gone")
-    old = []
+    tries = JOB.get("set", {})
+    OUT["gone"] = [g for g in tries if find(g) is None]
+    if OUT["gone"]: raise Stop("gone")
+    OUT["reached"] = reached(list(tries), JOB["own"])
+    if OUT["reached"]: raise Stop("reached")
+    old = []; OUT["applied"] = {}; OUT["clipped"] = []
     try:
-        for g, o, v in want:
-            old.append((g, o, value(o)))
+        for g, v in tries.items():
+            o = find(g)
+            old.append((g, value(o)))
             if tn(o) == "GH_NumberSlider":
-                if v < float(str(o.Slider.Minimum)) or v > float(str(o.Slider.Maximum)): OUT.setdefault("clipped", []).append(g)
+                if v < float(str(o.Slider.Minimum)) or v > float(str(o.Slider.Maximum)): OUT["clipped"].append(g)
                 assign(o, System.Decimal(float(v)))
-            else: assign(o, bool(v))
-        if JOB.get("fresh"):    # only our own components, and what is wired to them
-            for g in JOB["nodes"].values():
-                o = find(g)
-                if o is not None: o.ExpireSolution(False)
+                OUT["applied"][g] = float(str(value(o)))
+            else:
+                assign(o, v)
+                OUT["applied"][g] = bool(value(o))
         d.NewSolution(False)
         OUT["nodes"] = read()
-        OUT["canvas_objects"] = d.ObjectCount
     finally:
-        OUT["not_restored"] = []
-        for g, o, v in old:
-            try:
-                assign(o, v)
-                ok = value(o) == v
-            except Exception: ok = False
-            if not ok: OUT["not_restored"].append(g)
-        if old: d.NewSolution(False)
+        for g, v in old:
+            try: assign(find(g), v)
+            except Exception: pass      # reported below
+        try:
+            if old: d.NewSolution(False)
+        finally:        # only now: running the components again could have moved a control
+            OUT["not_restored"] = [g for g, v in old if find(g) is None or value(find(g)) != v]
 
 
 OUT = {}
 try:
+    if "discard" in JOB:    # parts of a build that failed: they are in whichever document was active then
+        OUT["left"] = {}
+        for x in [d] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]:
+            d = x
+            if d is None: continue
+            L = [g for g in JOB["discard"] if find(g) is not None]
+            if L and not outside(L): L = remove(L, "Rook: take off an unfinished build")
+            if L: OUT["left"][key(d)] = L
+        raise Stop("discarded")
     if d is None: raise Stop("no document")
-    # A saved copy keeps the document id and every component id; the runtime id tells it apart.
-    OUT["doc"] = "%s/%s" % (d.DocumentID, d.RuntimeID)
+    OUT["doc"] = key(d)
     OUT["document_id"] = str(d.DocumentID)
     if JOB.get("doc") not in (None, OUT["doc"]): raise Stop("other document")
     OUT["paused"] = not (G.Kernel.GH_Document.EnableSolutions and d.Enabled)
@@ -227,22 +278,23 @@ try:
         OUT["outside"] = outside(own)
         b = [o.Attributes.Bounds.Bottom for o in d.Objects if o.Attributes is not None and str(o.InstanceGuid) not in own]
         OUT["bottom"] = float(max(b)) if b else None
-    if JOB.get("remove"):
-        OUT["outside"] = outside(JOB["remove"])
+    if JOB["nodes"] and OUT["paused"]: raise Stop("paused")
+    if "retire" in JOB:     # finish a build. Nothing else can happen on the canvas until this script ends
+        if not present(): raise Stop("incomplete")
+        for g in JOB["lists"]: find(g).Properties.Multiline = False
+        for g, s in JOB["sliders"].items():
+            o = find(g).Slider
+            o.Type = G.GUI.Base.GH_SliderAccuracy.Integer if s["integer"] else G.GUI.Base.GH_SliderAccuracy.Float
+            o.DecimalPlaces = 0 if s["integer"] else 3
+            o.Minimum = System.Decimal(s["min"]); o.Maximum = System.Decimal(s["max"]); o.Value = System.Decimal(s["value"])
+        for g in JOB["nodes"].values(): find(g).ExpireSolution(False)
+    if JOB["nodes"]: solve_and_read()
+    if "retire" in JOB:     # the previous build goes only now that the new one is there and has been solved
+        if not present(): raise Stop("incomplete")
+        OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
-        OUT["left"] = remove(JOB["remove"])
-    for g in JOB.get("lists", []):
-        o = find(g)
-        o.Properties.Multiline = False
-        o.ExpireSolution(False)
-    for g, s in JOB.get("sliders", {}).items():
-        o = find(g).Slider
-        o.Type = G.GUI.Base.GH_SliderAccuracy.Integer if s["integer"] else G.GUI.Base.GH_SliderAccuracy.Float
-        o.DecimalPlaces = 0 if s["integer"] else 3
-        o.Minimum = System.Decimal(s["min"]); o.Maximum = System.Decimal(s["max"]); o.Value = System.Decimal(s["value"])
-    if JOB["nodes"]:
-        if OUT["paused"]: raise Stop("paused")
-        solve_and_read()
+        OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
+    OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:
     OUT["stop"] = str(e)
 except Exception:

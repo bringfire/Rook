@@ -19,7 +19,7 @@ print(await gh.check("ribs", set={"count": 24}))           # look closer, or try
 - To change a definition `gh` did not build in this conversation, such as the user's own, use Rook's `gh_snapshot` and `gh_edit`. `gh.build` never touches it: it puts new work below what is already on the canvas.
 - For script or Chirp components, clusters and saved files, use Rook's own tools.
 - `gh` only knows what it built in this Python session and in the document that is open. After a restart, or in a saved copy, it builds a second copy below and leaves the first alone. Do not delete the first one unless the user tells you to.
-- If the user has wired something to your build, `gh.build` refuses to replace it. Change it with `gh_edit`, or ask the user.
+- If the user has wired something to your build, `gh.build` refuses to replace it. Change it with `gh_edit`, or ask the user. `gh.check(set=...)` also refuses to try a control that feeds a component of the user's.
 - A readonly conversation refuses it.
 
 ## Way of working

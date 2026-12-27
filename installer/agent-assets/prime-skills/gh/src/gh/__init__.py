@@ -66,17 +66,25 @@ class ProgramError(Exception): pass
 
 # ---------------------------------------------------------------- talking to Rook
 async def _raw(name, args):
+    failed = False
     try:
         if _caller: r = await _caller(name, args)
         else:
             from rlm import mcp
             r = await mcp.call_tool("rook", name, args)
-    except Exception as e: r = str(e)       # Rook puts the details of a failure, also of a partial one, in this text
+    except Exception as e: r = str(e); failed = True    # Rook puts the details of a failure, also of a partial one, in this text
     if isinstance(r, str):
         m = re.search(r"\{.*\}", r, re.S)
         try: r = json.loads(m.group(0)) if m else {"error": r}
         except ValueError: r = {"error": r}
+    if isinstance(r, dict) and (failed or r.get("success") is False): r["failed"] = True
     return r
+
+
+def _error(r):
+    """Rook's error code. Only for a call that failed: an answer also holds text from the user's canvas."""
+    if not isinstance(r, dict) or not r.get("failed"): return None
+    return r.get("error") or (r.get("data") or {}).get("error")
 
 
 async def _call(name, args=None, document_id=None):
@@ -86,7 +94,7 @@ async def _call(name, args=None, document_id=None):
     for _ in range(2):
         if document_id and _need_doc: args["expectedGhDocumentId"] = document_id
         r = await _raw(name, args)
-        if document_id and not _need_doc and "gh_target_required" in json.dumps(r):
+        if document_id and not _need_doc and _error(r) == "gh_target_required":
             _need_doc = True
             continue
         break
@@ -94,7 +102,7 @@ async def _call(name, args=None, document_id=None):
 
 
 async def _rhino(job):
-    code = _SCRIPT.replace("@@JOB@@", json.dumps({"nodes": {}, "show": [], "deep": [], **job}).replace("'", "\\u0027"))
+    code = _SCRIPT.replace("@@JOB@@", json.dumps({"nodes": {}, "show": [], "deep": [], "own": [], **job}).replace("'", "\\u0027"))
     r = await _call("rhino_execute", {"code": code})
     m = re.search(r"GHJSON(\{.*\})", (r.get("output") or "") if isinstance(r, dict) else "")
     return json.loads(m.group(1)) if m else {"crash": json.dumps(r)[:600]}
@@ -309,7 +317,7 @@ def _compile(tree, lib):
             if idx is None: continue
             if idx >= len(ps): bad(node, f"{e['call']} takes {len(ps)} inputs: {', '.join(_names(ps, 'I'))}"); continue
             feed(node, n, idx, v, ps[idx])
-        return ("out", (n, 0))
+        return ("out", (n, {"floor": 1, "ceil": 2}.get(_key(name), 0)))    # Round gives nearest, floor and ceiling
 
     def ev(e, label=None):
         c = None if label and isinstance(e, ast.Tuple) else _const(e, taken)     # p = (1, 2, 3) is a component
@@ -343,10 +351,14 @@ def _compile(tree, lib):
                 whole = all(isinstance(a[n], int) for n in ("value", "min", "max"))
                 return ("out", (g.add(label or "slider", kind="slider", integer=whole, nick=str(a.get("name") or label or "Slider"), **{n: a[n] for n in ("value", "min", "max")}), 0))
             if k in ("toggle", "booleantoggle"):
-                v = _const(e.args[0], taken) if e.args else True
+                a = list(e.args) + [x.value for x in e.keywords]; v = _const(a[0], taken) if a else True
+                if len(a) > 1 or not isinstance(v, (bool, int)): return bad(e, "write a toggle as Toggle(True) or Toggle(False)")
                 return ("out", (g.add(label or "toggle", kind="toggle", value=bool(v)), 0))
             if k == "panel":
-                n = g.add(label or "panel", kind="panel", text=_text(_const(e.args[0], taken) if _const(e.args[0], taken) is not None else getattr(e.args[0], "value", "")) if e.args else "", items=False, of=None)
+                a = list(e.args) + [x.value for x in e.keywords]; v = ev(a[0]) if a else ("const", "")
+                if v[0] == "bad": return v
+                n = g.add(label or "panel", kind="panel", text=_text(v[1]) if v[0] == "const" else "", items=False, of=None)
+                if v[0] != "const": feed(e, n, 0, v, None)
                 return ("out", (n, 0))
             return comp(e, e.func.id, [(None, ev(x)) for x in e.args] + [(x.arg, ev(x.value)) for x in e.keywords], label)
         return bad(e, f"only component calls, names, numbers, text, lists and + - * / ** % comparisons are allowed, not {ast.unparse(e)[:70]!r}. To repeat something, feed a list (for example from Series) into one component instead of looping")
@@ -356,6 +368,8 @@ def _compile(tree, lib):
         elif isinstance(s, (ast.Import, ast.ImportFrom)) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant): pass
         elif isinstance(s, ast.Expr): ev(s.value)
         else: bad(s, f"only lines like name = Component(...) are allowed, not {ast.unparse(s).splitlines()[0][:70]!r}. To repeat something, feed a list (for example from Series) into one component instead of looping")
+    for a, i, b, j in {w for w in g.wires if g.wires.count(w) > 1}:
+        g.problems.append(f"{a!r} goes into the same input of {b!r} more than once, but Grasshopper keeps only one wire. Make a second component for the repeat, for example {a}_again, and use that")
     g.picked = {v[1] for v in env.values() if v[0] == "out"}     # the outputs the program gave a name
     return g
 
@@ -410,7 +424,7 @@ async def build(program):
         elif x["kind"] == "toggle": c |= {"type": "toggle", "value": x["value"], "nick": n}
         else: c |= {"type": "panel", "content": x["text"]}
         create.append(c)
-    connect = list(dict.fromkeys(f"{T[a]}.O{i}>{T[b]}.I{j}" for a, i, b, j in g.wires))
+    connect = [f"{T[a]}.O{i}>{T[b]}.I{j}" for a, i, b, j in g.wires]
     kept = " The previous build is unchanged." if before and before["ids"] else ""
     snap = await _call("gh_snapshot", {"include_data": False})
     if "epoch" not in snap: return Report(f"NOT BUILT.{kept} Rook could not read the canvas: " + json.dumps(snap)[:400])
@@ -418,25 +432,30 @@ async def build(program):
     r = await _call("gh_edit", {"epoch": snap["epoch"], "create": create, "connect": connect}, look["document_id"])
     s = r.get("edit_summary") or (r.get("data") or {}).get("edit_summary") or {}
     ids, wired = s.get("instance_guids") or {}, s.get("connected")
-    if "gh_target_changed" in json.dumps(r): return Report(f"NOT BUILT.{kept} {_OTHER}")
+    if _error(r) == "gh_target_changed": return Report(f"NOT BUILT.{kept} {_OTHER}")
     if not ids: return Report(f"NOT BUILT.{kept} Rook did not say what it made. Look with gh_snapshot before trying again: new components may be on the canvas. Rook answered: " + json.dumps(r)[:600])
     back = {t: n for n, t in T.items()}
     errs = [re.sub(r"\bT\d+\b", lambda m: back.get(m.group(0), m.group(0)), str(e)) for e in s.get("errors") or []]
-    if errs or set(ids) != set(back) or wired != len(connect):     # all of it or none of it
-        left = await _take_off(doc, list(ids.values()))
-        if left: _builds.setdefault(doc, {"ids": {}, "graph": None, "stray": []})["stray"] += left
-        return Report(f"NOT BUILT.{kept} Rook made {len(ids)} of {len(create)} components and {wired} of {len(connect)} wires"
-                      + (f"; {len(left)} of them could not be taken off again and are still on the canvas" if left else ", and they were taken off again")
-                      + ".\nROOK REPORTED: " + ("; ".join(errs) or "no reason"))
+    if r.get("failed") or errs or set(ids) != set(back) or wired != len(connect):     # all of it or none of it
+        return Report(f"NOT BUILT.{kept} Rook made {len(ids)} of {len(create)} components and {wired} of {len(connect)} wires" + await _discard(doc, list(ids.values()))
+                      + ".\nROOK REPORTED: " + ("; ".join(errs) or str(_error(r) or "a failure without a reason")[:400]))
+    ids = {back[t]: i for t, i in ids.items()}
     old = _owned(before)
-    now = _builds[doc] = {"ids": {back[t]: i for t, i in ids.items()}, "graph": g, "stray": old}
-    if old: now["stray"] = await _take_off(doc, old)
+    _builds[doc] = {"ids": ids, "graph": g, "stray": old}       # known from here on, even if the next answer is lost
+    r = await _ask(doc, {"retire": old, "wires": [[ids[a], i, ids[b], j] for a, i, b, j in g.wires],
+                         "lists": [ids[n] for n, x in g.nodes.items() if x.get("items")],
+                         "sliders": {ids[n]: {k: x[k] for k in ("integer", "min", "max", "value")} for n, x in g.nodes.items() if x["kind"] == "slider"}})
+    if "doc" not in r: return Report("It is NOT KNOWN whether the build was finished: the answer was lost. Look with gh.check(), or build again, which replaces whatever is there. Rook answered: " + r["crash"])
+    if "left" not in r:
+        if before: _builds[doc] = before
+        else: del _builds[doc]
+        why = {"paused": _PAUSED, "other document": _OTHER, "incomplete": "Some of the new parts were gone before the last step.",
+               "outside": "The user has wired something to it meanwhile:\n" + _wires(r.get("outside", []), before)}.get(r.get("stop")) or "It could not be solved: " + r.get("crash", "")
+        return Report(f"NOT BUILT.{kept} The new parts were made" + await _discard(doc, list(ids.values())) + f". {why}")
+    _builds[doc]["stray"] = left = r["left"]
     head = f"BUILT {len(ids)} of {len(create)} components, {wired} wires."
-    if now["stray"]: head += f"\nFROM THE PREVIOUS BUILD, STILL ON THE CANVAS: {len(now['stray'])} component{'s' if len(now['stray']) > 1 else ''} that could not be removed. The next build tries again."
-    ids = now["ids"]
-    job = {"lists": [ids[n] for n, x in g.nodes.items() if x.get("items")],
-           "sliders": {ids[n]: {k: x[k] for k in ("integer", "min", "max", "value")} for n, x in g.nodes.items() if x["kind"] == "slider"}, "fresh": True}
-    return Report(head + "\n" + (await _report(doc, job, ()))[0])
+    if left: head += f"\nFROM THE PREVIOUS BUILD, STILL ON THE CANVAS: {len(left)} component{'s' if len(left) > 1 else ''} that could not be removed. The next build tries again."
+    return Report(head + "\n" + _text_of(r, g, ids, ()))
 
 
 _PAUSED = "Grasshopper's solver is switched off, so nothing can be calculated or checked. Ask the user to switch it on again (Solution menu)."
@@ -451,16 +470,22 @@ def _wires(W, b):
     return "\n".join(dict.fromkeys("  " + " -> ".join((name.get(w["mine"], "a leftover component"), w["other"])[::1 if w["from_mine"] else -1]) for w in W))
 
 
-async def _take_off(doc, ids):
-    """Remove components build() made. Returns those still on the canvas."""
-    return (await _rhino({"doc": doc, "remove": ids})).get("left", ids)
+async def _discard(doc, ids):
+    """Take the parts of a failed build off again, and say how that went."""
+    left = (await _rhino({"discard": ids})).get("left")
+    for k, L in ({doc: ids} if left is None else left).items():     # still ours, so the next build there removes them
+        _builds.setdefault(k, {"ids": {}, "graph": None, "stray": []})["stray"] += L
+    if left is None: return ", and it is NOT KNOWN whether they were taken off again"
+    n = sum(map(len, left.values()))
+    return f"; {n} of them could not be taken off again and are still on the canvas" if n else ", and they were taken off again"
 
 
 def _fmt(o):
     v = lambda x: "(" + ", ".join(f"{a:g}" for a in x) + ")"
     rg = lambda x: f"{x[0]:g}" if x[0] == x[1] else f"{x[0]:g} to {x[1]:g}"
     s = f"{o['count']} {o.get('type', 'items')}"
-    if o.get("branches", 1) > 1: s += f" in {o['branches']} branches of {rg(o['per_branch'])}"
+    if "per_branch" in o: s += f" in {o['branches']} branches of {rg(o['per_branch'])}"
+    if "unreadable" in o: s += f", could not be read: {o['unreadable']}"
     if o.get("empty_or_invalid"): s += f", {o['empty_or_invalid']} EMPTY OR INVALID"
     for k, t, m in (("range", "values", ""), ("length", "length", "length_of"), ("area", "area", "mass_of"), ("volume", "volume", "mass_of")):
         if k in o: s += f", {t} {rg(o[k])}" + (f" (only the first {o[m][0]} of {o[m][1]} measured)" if m in o else "")
@@ -472,15 +497,16 @@ def _fmt(o):
     return s
 
 
-async def _report(doc, job, names):
-    """Returns the text and Rhino's answer."""
-    g, ids = _builds[doc]["graph"], _builds[doc]["ids"]
-    comps = [n for n in ids if g.nodes[n]["kind"] == "comp"]
-    r = await _rhino({**job, "doc": doc, "nodes": ids, "show": list(names) or comps, "deep": list(names)})
-    if r.get("stop"): return {"paused": "NOT SOLVED. " + _PAUSED, "other document": "NOT CHECKED. " + _OTHER}.get(r["stop"], r["stop"]), r
-    if r.get("crash"): return "THE CHECK FAILED: " + r["crash"], r
+async def _ask(doc, job, names=()):
+    """Let Rhino solve and read the build in this document."""
+    b = _builds[doc]; ids = b["ids"]
+    comps = [n for n in ids if b["graph"].nodes[n]["kind"] == "comp"]
+    return await _rhino({**job, "doc": doc, "nodes": ids, "own": _owned(b), "show": list(names) or comps, "deep": list(names)})
+
+
+def _text_of(r, g, ids, names):
     R = r["nodes"]; out = []
-    if r["canvas_objects"] > len(ids): out.append(f"The canvas also holds {r['canvas_objects'] - len(ids)} objects that gh.build() did not make; they are not checked here.")
+    if r.get("others"): out.append(f"The canvas also holds {r['others']} objects that gh.build() did not make; they are not checked here.")
     gone = [n for n, x in R.items() if x.get("missing")]
     if gone: out.append("NO LONGER ON THE CANVAS: " + ", ".join(gone))
     for k in ("errors", "warnings"):
@@ -494,7 +520,7 @@ async def _report(doc, job, names):
             picks = {j for m, j in g.picked if m == n}
             if not o["used"] and not names and i not in (picks or {0}): continue
             out.append(f"  {n}{'.' + nm if nm else ''}: {_fmt(o)}{'' if o['used'] or names else '   <- end result'}")
-    return "\n".join(out), r
+    return "\n".join(out)
 
 
 async def check(*names, set=None):
@@ -504,19 +530,35 @@ async def check(*names, set=None):
     if where.get("crash"): return Report("NOT CHECKED. Rook answered: " + where["crash"])
     if not b or not b["ids"]: return Report("Nothing has been built with gh.build() in the Grasshopper document that is open now.")
     ids, g = b["ids"], b["graph"]
-    names = [n.split(".")[0] for n in names]      # "cross.A" shows cross
-    low = {n.lower(): n for n in ids} | {str(x.get("nick", "")).lower(): n for n, x in g.nodes.items() if x["kind"] == "slider"}
-    unknown = [n for n in list(names) + list(set or {}) if n.lower() not in low]
-    controls = [n for n, x in g.nodes.items() if x["kind"] in ("slider", "toggle")]
-    if unknown: return Report(f"Unknown: {', '.join(unknown)}. Controls: {', '.join(controls)}. Others: {', '.join(n for n in ids if n not in controls and not n.endswith('_value'))}")
-    fixed = [n for n in (set or {}) if low[n.lower()] not in controls]
-    if fixed: return Report(f"Only sliders and toggles can be tried: {', '.join(controls)}")
-    t, r = await _report(where["doc"], {"set": {ids[low[n.lower()]]: v for n, v in (set or {}).items()}, "fresh": not set}, [low[n.lower()] for n in names])
-    if not set: return Report(t)
+    controls = {n: x["kind"] for n, x in g.nodes.items() if x["kind"] in ("slider", "toggle")}
+    wrong = []
+
+    def pick(n):
+        """A variable name first, then the same in other letters, then a slider's label."""
+        for L in ([n] if n in ids else [], [m for m in ids if m.lower() == n.lower()], [m for m in controls if str(g.nodes[m].get("nick", "")).lower() == n.lower()]):
+            if len(L) == 1: return L[0]
+            if L: wrong.append(f"{n} can mean {', '.join(L)}: use one of these names"); return None
+        wrong.append(f"Unknown: {n}. Controls: {', '.join(controls)}. Others: {', '.join(m for m in ids if m not in controls and not m.endswith('_value'))}")
+
+    names = [pick(n.split(".")[0]) for n in names]      # "cross.A" shows cross
+    tries = {pick(n): v for n, v in (set or {}).items()}
+    for n, v in tries.items():
+        if n is None: continue
+        if n not in controls: wrong.append(f"{n} is not a control. Only sliders and toggles can be tried: {', '.join(controls)}")
+        elif controls[n] == "toggle" and not isinstance(v, bool): wrong.append(f"{n} is a toggle: use True or False")
+        elif controls[n] == "slider" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)): wrong.append(f"{n} is a slider: use a plain number")
+    if wrong: return Report(("NOT TRIED, nothing was changed. " if set else "") + "\n".join(wrong))
+    r = await _ask(where["doc"], {"set": {ids[n]: v for n, v in tries.items()}}, names)
     name = {i: n for n, i in ids.items()}
-    tried = ", ".join(f"{k}={v}" for k, v in set.items())
-    if r.get("gone"): return Report("NOT TRIED, nothing was changed. No longer on the canvas: " + ", ".join(name[i] for i in r["gone"]))
-    if r.get("stop"): return Report("NOT TRIED, nothing was changed. " + t)
-    if "not_restored" not in r: return Report(f"TRIED {tried}. It is NOT KNOWN whether the controls were put back: look at them with gh.check({', '.join(repr(low[n.lower()]) for n in set)}).\n{t}")
+    say = {"paused": _PAUSED, "other document": _OTHER, "gone": "No longer on the canvas: " + ", ".join(name[i] for i in r.get("gone", [])),
+           "reached": "This would also run components the user added, with a value they did not choose:\n" + _wires(r.get("reached", []), b)}
+    if r.get("stop"): return Report(("NOT TRIED, nothing was changed. " if tries else "NOT CHECKED. ") + say[r["stop"]])
+    t = "THE CHECK FAILED: " + r["crash"] if r.get("crash") else _text_of(r, g, ids, names)
+    if not tries: return Report(t)
+    def shown(n, v):
+        got = r.get("applied", {}).get(ids[n], v)
+        return f"{n}={int(got) if isinstance(got, float) and got == int(got) else got}" + ("" if got == v else f" (asked for {v})")
+    tried = ", ".join(shown(n, v) for n, v in tries.items())
+    if "not_restored" not in r: return Report(f"TRIED {tried}. It is NOT KNOWN whether the controls were put back. Tell the user to look at them.\n{t}")
     if r["not_restored"]: return Report(f"TRIED {tried}. COULD NOT PUT BACK: {', '.join(name[i] for i in r['not_restored'])}. Tell the user.\n{t}")
     return Report(f"TRIED {tried} (now put back):\n{t}")

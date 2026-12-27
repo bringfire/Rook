@@ -144,7 +144,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Schema 1 payloads predate this skill; schema 2 releases must carry it.
         if verified.manifest["schemaVersion"] == 2 or grasshopper_skill.exists():
             source_skill = source / "installer/agent-assets/prime-skills/gh"
-            if not grasshopper_skill.is_dir() or artifact.grasshopper_skill_source_rows(source_skill) != artifact.payload_rows(grasshopper_skill):
+            names = {item.relative_to(grasshopper_skill).as_posix() for item in grasshopper_skill.rglob("*") if not item.is_dir()}
+            if names != set(artifact.GRASSHOPPER_SKILL_FILES) or artifact.grasshopper_skill_source_rows(source_skill) != artifact.payload_rows(grasshopper_skill):
                 raise artifact.RuntimeUnavailable("installed Grasshopper skill differs from reviewed source")
         if artifact.read_current_runtime_id(prime) != runtime_id or git(source, "rev-parse", "HEAD") != verifier_commit or git(source, "status", "--porcelain"):
             raise artifact.RuntimeUnavailable("identity changed during installed verification")

@@ -12,8 +12,8 @@ The same flag makes Prime put one short assistant line between a tool result and
 user message that directly follows it. That is harmless to a local model.
 
 A save by someone who does not use Prime's lock is kept: the file is read again just
-before it is replaced, and nothing is written if it changed. Only a save that lands
-between that read and the replacement, one system call later, could still be lost.
+before it is replaced, and the version that was really replaced is looked at once more.
+If that was a newer one, it is put back and the setting is applied to it instead.
 
 Only local ``openai-completions`` servers are touched, an explicit value is always
 kept, and nothing read from the file is logged: it may hold request headers.
@@ -22,6 +22,7 @@ kept, and nothing read from the file is logged: it may hold request headers.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import ipaddress
 import json
 import logging
@@ -68,26 +69,63 @@ def config_lock_path(file: Path, lock_dir: Path) -> Path:
     return lock_dir / f"{file.name}.{digest:016x}.lock"
 
 
+def _swap(path: Path, new: Path, kept: Path) -> None:
+    """Replace path by new, and keep exactly the version that was replaced as kept."""
+    if os.name == "nt":
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.ReplaceFileW.argtypes = [ctypes.c_wchar_p] * 3 + [ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
+        if not kernel.ReplaceFileW(str(path), str(new), str(kept), 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        os.link(path, kept)
+        os.replace(new, path)
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    found = path.stat()
+    return found.st_ino, found.st_mtime_ns
+
+
+def _discard_stale(path: Path) -> None:
+    """Remove a lock left by a crash, but never one that another process has just taken.
+
+    Moving it aside works for one process only, and shows which lock was caught.
+    """
+    aside = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
+    os.rename(path, aside)
+    if time.time() - aside.stat().st_mtime <= _STALE_LOCK_SECONDS:
+        with contextlib.suppress(OSError):  # a third process may have locked meanwhile
+            os.rename(aside, path)
+            return
+    aside.rmdir()
+
+
 @contextlib.contextmanager
 def _config_lock(file: Path, lock_dir: Path, wait_seconds: float):
     """Yield a function that tells whether we hold Prime's lock for this file."""
     lock_dir.mkdir(parents=True, exist_ok=True)
     path = config_lock_path(file, lock_dir)
     deadline = time.monotonic() + wait_seconds
-    since = None
+    since = mine = None
 
     def held() -> bool:
-        return since is not None and time.monotonic() - since < _OWN_LOCK_SECONDS
+        if since is None or time.monotonic() - since >= _OWN_LOCK_SECONDS:
+            return False
+        try:
+            return _identity(path) == mine
+        except OSError:
+            return False
 
     while since is None:
         try:
             before = time.monotonic()
             path.mkdir()
+            mine = _identity(path)
             since = before
         except FileExistsError:
             with contextlib.suppress(OSError):
                 if time.time() - path.stat().st_mtime > _STALE_LOCK_SECONDS:
-                    path.rmdir()
+                    _discard_stale(path)
                     continue
             if time.monotonic() >= deadline:
                 break
@@ -95,7 +133,7 @@ def _config_lock(file: Path, lock_dir: Path, wait_seconds: float):
     try:
         yield held
     finally:
-        if held():  # otherwise it may be someone else's by now, and Prime clears an old one
+        if held():  # otherwise it is someone else's by now, or old enough for Prime to clear
             with contextlib.suppress(OSError):
                 path.rmdir()
 
@@ -117,6 +155,7 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
     """Whether the file was changed, or None if someone else saved it meanwhile."""
     path = config_dir / "models.json"
     temporary = config_dir / f".models-{uuid.uuid4().hex}.tmp"
+    kept = temporary.with_suffix(".old")
     try:
         if not path.is_file():
             return False
@@ -148,11 +187,21 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 return False
             if path.read_bytes() != original:
                 return None
-            os.replace(temporary, path)
-            return True
+            ours = temporary.read_bytes()
+            _swap(path, temporary, kept)
+            if kept.read_bytes() == original:
+                return True
+            if path.read_bytes() == ours:  # otherwise there is an even newer save
+                os.replace(kept, path)
+            return None
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning("local replay setting was not applied: %s", type(exc).__name__)
         return False
     finally:
         with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
+            if kept.exists() and not path.exists():  # the swap stopped half way
+                os.rename(kept, path)
+        for leftover in (temporary, kept):
+            with contextlib.suppress(OSError):
+                if leftover == temporary or path.exists():
+                    leftover.unlink(missing_ok=True)

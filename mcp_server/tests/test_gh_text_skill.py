@@ -23,6 +23,8 @@ COMPONENTS = {
     "Series": ("Sets", "SNC", ["S"]),
     "Addition": ("Maths", "AB", ["R"]),
     "LargerThan": ("Maths", "AB", [">", ">="]),
+    "Round": ("Maths", "x", ["Nearest", "Floor", "Ceiling"]),
+    "PolyLine": ("Curve", "VC", ["Pl"]),
     "ConstructPoint": ("Vector", "XYZ", ["Pt"]),
 }
 
@@ -32,7 +34,7 @@ class FakeRook:
 
     def __init__(self, *own_work, locked=True):
         self.canvas, self.locked = Canvas(Document()), locked
-        self.edits, self.scripts, self.edit_fault, self.before_edit = [], [], None, None
+        self.edits, self.scripts, self.edit_fault, self.before_edit, self.after_edit = [], [], None, None, None
         for obj in own_work:
             self.canvas.document.add(obj)
 
@@ -61,7 +63,10 @@ class FakeRook:
                 self.before_edit()
             if self.locked and args["expectedGhDocumentId"] != self.doc.DocumentID:
                 return {"success": False, "data": {"error": "gh_target_changed"}}
-            return self._edit(args)
+            r = self._edit(args)
+            if self.after_edit:
+                self.after_edit()
+            return r
         if name == "gh_status":
             return {"success": True, "data": {"document_id": self.doc.DocumentID}}
         assert name == "rhino_execute"
@@ -99,8 +104,10 @@ class FakeRook:
             wire(made[a], int(i), made[b], int(j))
             connected += 1
         summary = {"instance_guids": {t: o.InstanceGuid for t, o in made.items()}, "connected": connected, "errors": errors or None}
-        self.edit_fault = None
-        return {"success": not errors, "data": {"edit_summary": summary}}
+        # Everything was made, but Rook failed afterwards and has no single operation to blame.
+        late, self.edit_fault = self.edit_fault == "late", None
+        nicks = [{"nick": o.NickName} for o in self.doc.Objects]
+        return {"success": not errors and not late, "data": {"edit_summary": summary, "components": nicks}}
 
 
 @pytest.fixture
@@ -176,7 +183,7 @@ def test_a_rebuild_replaces_only_the_previous_build_and_can_be_undone(gh) -> Non
     assert [set(u) for u in rook.doc.undo] == [first]
 
 
-@pytest.mark.parametrize("fault", ["snapshot", "component", "wire"])
+@pytest.mark.parametrize("fault", ["snapshot", "component", "wire", "late"])
 def test_a_failed_rebuild_leaves_the_previous_build_as_it_was(gh, fault) -> None:
     rook = FakeRook()
     _build(gh, rook)
@@ -198,7 +205,9 @@ def test_leftovers_that_could_not_be_removed_are_named_and_tried_again(gh) -> No
     old = _guids(rook)
     rook.doc.stuck = {_by_nick(rook, "count").InstanceGuid}
 
-    assert "STILL ON THE CANVAS: 1 component" in _build(gh, rook)
+    report = _build(gh, rook)
+    assert "STILL ON THE CANVAS: 1 component" in report
+    assert "did not make" not in report
     rook.doc.stuck = set()
     _build(gh, rook)
     assert len(rook.doc.Objects) == 4 and not old & _guids(rook)
@@ -251,6 +260,83 @@ def test_a_document_switched_during_the_build_is_not_touched(gh) -> None:
     report = _build(gh, rook)
     assert report.startswith("NOT BUILT") and "Another Grasshopper document became active" in report
     assert second.Objects == [] and {o.InstanceGuid for o in first.Objects} == before
+
+
+def test_a_switch_to_a_saved_copy_and_back_leaves_both_alone(gh) -> None:
+    """Rook's own check cannot tell the copy from the original: they share the document id."""
+    rook = FakeRook()
+    _build(gh, rook)
+    first, copy = rook.doc, Document(rook.doc.DocumentID, runtime_id=1)
+    theirs = copy.add(Obj("panel", "in the copy"))
+    before = _guids(rook)
+    rook.before_edit = lambda: setattr(rook.canvas, "document", copy)
+    rook.after_edit = lambda: setattr(rook.canvas, "document", first)
+
+    assert _build(gh, rook).startswith("NOT BUILT. The previous build is unchanged.")
+    assert _guids(rook) == before
+    assert copy.Objects == [theirs]
+
+
+@pytest.mark.parametrize("lost", ["component", "wire"])
+def test_the_previous_build_goes_only_once_the_new_one_is_really_there(gh, lost) -> None:
+    """The user can press Undo between Rook's edit and the last step."""
+    rook = FakeRook()
+    _build(gh, rook)
+    before = _guids(rook)
+
+    def undo():
+        new = next(o for o in rook.doc.Objects if o.InstanceGuid not in before and o.kind == "component")
+        if lost == "component":
+            rook.doc.RemoveObject(new, False)
+        else:
+            new.Params.Input[0].Sources.clear()
+
+    rook.after_edit = undo
+    assert _build(gh, rook).startswith("NOT BUILT. The previous build is unchanged.")
+    assert _guids(rook) == before
+
+
+def test_a_build_that_cannot_be_solved_does_not_replace_the_previous_one(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    before = _guids(rook)
+    rook.after_edit = lambda: setattr(rook.doc, "solve_error", "a component crashed")
+    report = _build(gh, rook)
+    assert report.startswith("NOT BUILT. The previous build is unchanged.") and "a component crashed" in report
+    assert _guids(rook) == before
+
+
+def test_an_error_while_removing_the_previous_build_keeps_the_new_one(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    old, remove, stubborn = _guids(rook), rook.doc.RemoveObject, _by_nick(rook, "Series")
+
+    def fails_once(obj, update):
+        if obj is stubborn:
+            raise RuntimeError("refused")
+        return remove(obj, update)
+
+    rook.doc.RemoveObject = fails_once
+    report = _build(gh, rook)
+    assert report.startswith("BUILT 4 of 4") and "STILL ON THE CANVAS: 1 component" in report
+    assert len(rook.doc.Objects) == 5 and len(old & _guids(rook)) == 1
+
+
+def test_a_lost_answer_to_the_last_step_is_not_reported_as_either_outcome(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    run = rook.canvas.run
+    rook.canvas.run = lambda code: (run(code), "")[1] if '"retire": [' in code else run(code)
+    report = _build(gh, rook)
+    assert "NOT KNOWN" in report and not report.startswith("BUILT") and "STILL ON" not in report
+    rook.canvas.run = run
+    assert _build(gh, rook).startswith("BUILT 4 of 4")
+    assert len(rook.doc.Objects) == 4
+
+
+def test_text_on_the_canvas_is_not_mistaken_for_an_answer_from_rook(gh) -> None:
+    rook = FakeRook(Obj("slider", "gh_target_changed", value=1), Obj("slider", "gh_target_required", value=1))
+    assert _build(gh, rook).startswith("BUILT 4 of 4")
 
 
 def test_no_open_canvas_is_named_and_nothing_is_sent(gh) -> None:
@@ -321,6 +407,46 @@ def test_check_puts_values_back_when_solving_fails(gh) -> None:
     assert _by_nick(rook, "a").Slider.Value == 5
 
 
+def test_check_never_runs_the_users_components_with_a_trial_value(gh) -> None:
+    script, seen = Obj("component", "writes a file", inputs="x"), []
+    rook = FakeRook(script)
+    _build(gh, rook, TWO)
+    a = _by_nick(rook, "a")
+    wire(a, 0, script, 0)
+    script.on_solve = lambda: seen.append(a.Slider.Value)
+
+    report = _check(gh, set={"a": 7})
+    assert report.startswith("NOT TRIED") and "writes a file" in report
+    _check(gh)
+    assert seen == []
+    assert _check(gh, set={"b": 4}).startswith("TRIED b=4 (now put back)")
+    assert seen == []
+
+
+def test_put_back_is_confirmed_after_everything_has_run_again(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, TWO)
+    a = _by_nick(rook, "a")
+    _by_nick(rook, "Addition").on_solve = lambda: setattr(a.Slider, "Value", 9)
+    assert "COULD NOT PUT BACK: a" in _check(gh, set={"a": 7})
+
+
+def test_check_reports_the_value_that_was_really_tried(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, TWO)
+    assert _check(gh, set={"a": 6.6}).startswith("TRIED a=7 (asked for 6.6) (now put back)")
+    for wrong in ({"on": "False"}, {"a": "7"}, {"a": True}):
+        assert _check(gh, set=wrong).startswith("NOT TRIED, nothing was changed")
+
+
+def test_a_variable_wins_over_another_sliders_label(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, 'a = Slider(1, 0, 10)\nb = Slider(2, 0, 10, name="a")\nc = a + b\n')
+    assert _check(gh, "a", set={"a": 6}).startswith("TRIED a=6 (now put back)")
+    _build(gh, rook, 'x = Slider(1, 0, 10, name="r")\ny = Slider(2, 0, 10, name="r")\nc = x + y\n')
+    assert "x, y" in _check(gh, set={"r": 6})
+
+
 def test_check_says_so_when_a_value_could_not_be_put_back(gh) -> None:
     rook = FakeRook()
     _build(gh, rook, TWO)
@@ -351,6 +477,35 @@ def test_the_output_a_comparison_really_uses_is_reported(gh) -> None:
     assert line.strip().startswith("ok.O1") and "end result" in line and "true" in line.lower()
 
 
+@pytest.mark.parametrize(("call", "output"), [("floor", 1), ("ceil", 2), ("round", 0)])
+def test_floor_and_ceil_are_not_plain_rounding(gh, call, output) -> None:
+    rook = FakeRook()
+    _build(gh, rook, f"x = Slider(5.5, 0.0, 10.0)\ny = {call}(x)\nz = y + 1\n")
+    assert any(f".O{output}>" in flow for flow in rook.edits[0]["connect"])
+    assert len(_by_nick(rook, "Round").Params.Output[output].Recipients) == 1
+
+
+def test_a_panel_shows_what_it_is_given(gh) -> None:
+    rook = FakeRook()
+    assert _build(gh, rook, "i = Series(0, 1, 5)\nshow = Panel(i)\n").startswith("BUILT 5 of 5 components, 4 wires.")
+    assert len(_by_nick(rook, "Series").Params.Output[0].Recipients) == 1
+
+
+@pytest.mark.parametrize(
+    ("program", "says"),
+    [
+        ("x = Slider(1, 0, 5)\nt = Toggle(x)\n", "Toggle(True)"),
+        ('t = Toggle("False")\n', "Toggle(True)"),
+        ("a = (0, 0, 0)\nb = (1, 0, 0)\np = PolyLine([a, b, a])\n", "only one wire"),
+    ],
+)
+def test_what_grasshopper_cannot_do_is_refused_and_not_quietly_changed(gh, program, says) -> None:
+    rook = FakeRook()
+    report = _build(gh, rook, program)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and says in report
+    assert rook.edits == []
+
+
 def test_a_point_on_its_own_line_becomes_a_component(gh) -> None:
     assert _build(gh, FakeRook(), "p = (1, 2, 3)\n").startswith("BUILT 4 of 4")
 
@@ -369,6 +524,7 @@ def _curve(closed):
         ([_solid(True)] * 80 + [_solid(False)] * 20, ["closed solids 80 of 100", "first 80 of 100"]),
         ([_curve(True)] * 300 + [_curve(False)] * 50, ["closed 300 of 350", "first 300 of 350"]),
         ([_solid(True)] * 3, ["closed solids 3 of 3"]),
+        ([Goo("GH_Mesh", types.SimpleNamespace(IsClosed=True, IsSolid=False, area=1.0))] * 2, ["closed solids 0 of 2"]),
     ],
 )
 def test_nothing_measured_on_a_sample_is_passed_off_as_the_whole(gh, items, says) -> None:
@@ -379,6 +535,14 @@ def test_nothing_measured_on_a_sample_is_passed_off_as_the_whole(gh, items, says
     for text in says:
         assert text in report
     assert ("first" in report) == (len(says) > 1)
+
+
+def test_one_value_that_cannot_be_read_does_not_hide_the_rest(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    _by_nick(rook, "Series").Params.Output[0].VolatileData.items = [Goo("GH_Brep", None)]
+    report = _check(gh)
+    assert report.startswith("0 errors") and "could not be read" in report
 
 
 def test_a_program_with_a_mistake_never_touches_the_canvas(gh) -> None:

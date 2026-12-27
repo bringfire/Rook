@@ -52,6 +52,7 @@ class _Branch(list):
 class Param:
     def __init__(self, owner, name, items=()):
         self.NickName, self.Sources, self.Recipients = name, _Branch(), _Branch()
+        self.InstanceGuid = str(uuid.uuid4())
         self.VolatileData = _Data(list(items))
         self.Attributes = types.SimpleNamespace(GetTopLevel=types.SimpleNamespace(DocObject=owner))
 
@@ -61,7 +62,8 @@ class Obj:
 
     def __init__(self, kind, nick, y=0.0, inputs=(), outputs=(), value=None):
         self.kind, self.NickName, self.Name, self.InstanceGuid = kind, nick, nick, str(uuid.uuid4())
-        self.expired = 0
+        self.expired, self.dirty = 0, False
+        self.on_solve = lambda: None  # what running this component does, for a component with side effects
         self.Attributes = types.SimpleNamespace(
             Bounds=types.SimpleNamespace(Bottom=y + 20), GetTopLevel=types.SimpleNamespace(DocObject=self)
         )
@@ -83,10 +85,16 @@ class Obj:
         return _Type({"slider": "GH_NumberSlider", "toggle": "GH_BooleanToggle", "panel": "GH_Panel"}.get(self.kind, "Component"))
 
     def SetSliderValue(self, value):
-        self.Slider.Value = value
+        """Like Grasshopper: limited to the range, and rounded on a whole-number slider."""
+        value = min(max(value, self.Slider.Minimum), self.Slider.Maximum)
+        self.Slider.Value = round(value) if getattr(self.Slider, "Type", None) == "int" else value
 
-    def ExpireSolution(self, _recompute):
-        self.expired += 1
+    def ExpireSolution(self, recompute):
+        """Everything downstream has to run again too."""
+        self.expired, self.dirty = self.expired + 1, True
+        for param in self.Params.Output if self.kind == "component" else [self]:
+            for target in param.Recipients:
+                target.Attributes.GetTopLevel.DocObject.ExpireSolution(recompute)
 
     def RuntimeMessages(self, _level):
         return []
@@ -135,13 +143,27 @@ class Document:
         if self.solve_error:
             error, self.solve_error = self.solve_error, None
             raise RuntimeError(error)
+        for obj in [o for o in self.Objects if o.dirty or expire_all]:
+            obj.dirty = False
+            obj.on_solve()
 
 
 class Canvas:
     """What is open in Grasshopper: `document` is the active one, or None."""
 
     def __init__(self, document=None):
+        self.documents = []  # all open ones
         self.document, self.solver_on = document, True
+
+    @property
+    def document(self):
+        return self._document
+
+    @document.setter
+    def document(self, document):
+        self._document = document
+        if document is not None and document not in self.documents:
+            self.documents.append(document)
 
     def run(self, code: str) -> str:
         """Run a script the way Rook's rhino_execute does and return what it printed."""
@@ -167,7 +189,9 @@ class Canvas:
         system.Collections = types.SimpleNamespace(Generic=types.SimpleNamespace(List=_List))
         level = types.SimpleNamespace(Error="error", Warning="warning")
         grasshopper = types.ModuleType("Grasshopper")
-        grasshopper.Instances = types.SimpleNamespace(ActiveCanvas=types.SimpleNamespace(Document=self.document))
+        grasshopper.Instances = types.SimpleNamespace(
+            ActiveCanvas=types.SimpleNamespace(Document=self.document), DocumentServer=list(self.documents)
+        )
         grasshopper.Kernel = types.SimpleNamespace(
             GH_RuntimeMessageLevel=level,
             GH_Document=types.SimpleNamespace(EnableSolutions=self.solver_on),
