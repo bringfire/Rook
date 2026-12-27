@@ -9,6 +9,7 @@ import importlib.util
 import json
 import re
 import sys
+import time
 import tomllib
 import types
 from pathlib import Path
@@ -1539,6 +1540,59 @@ def test_unfinished_parts_the_user_changed_are_not_removed(gh, forgotten) -> Non
     assert report.startswith("NOT BUILT, the canvas is unchanged") and "beside=True" in report
     assert _guids(rook) == before
     assert _build(gh, rook, ONE, beside=True).startswith("BUILT") and before < _guids(rook)
+
+
+def _hold(rook, *kinds):
+    """These scripts stay in Rhino's queue: the caller gets no answer, and they can still be run later."""
+    run, held = rook.canvas.run, []
+
+    def queue(code):
+        if any(f'"{k}": ' in code for k in kinds):
+            held.append(code)
+            return ""
+        return run(code)
+
+    rook.canvas.run = queue
+
+    def release():
+        rook.canvas.run = run
+        for code in held:
+            run(code)
+
+    return release
+
+
+def _ten_minutes_later(monkeypatch):
+    now = time.time() + 600
+    monkeypatch.setattr(time, "time", lambda: now)
+
+
+def test_a_finish_that_runs_late_changes_nothing_the_user_did_meanwhile(gh, monkeypatch) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    good = _guids(rook)
+    release = _hold(rook, "retire", "recall")
+    assert "NOT KNOWN" in _build(gh, rook, ONE)
+    before = _guids(rook)
+    new = next(o for o in rook.doc.Objects if o.NickName == "count" and o.InstanceGuid not in good)
+    new.SetSliderValue(7)
+    _ten_minutes_later(monkeypatch)
+    release()
+    assert (new.Slider.Value, _guids(rook)) == (7, before)
+    assert "Rhino never ran the last step" in _check(gh)
+
+
+def test_a_discard_that_runs_late_removes_nothing(gh, monkeypatch) -> None:
+    rook = FakeRook()
+    rook.edit_fault = "wire"
+    release = _hold(rook, "discard")
+    assert _build(gh, rook).startswith("NOT BUILT")
+    before = _guids(rook)
+    assert before
+    _by_nick(rook, "count").SetSliderValue(7)
+    _ten_minutes_later(monkeypatch)
+    release()
+    assert _guids(rook) == before
 
 
 def test_a_wire_into_an_unfinished_build_is_not_lost(gh) -> None:
