@@ -30,6 +30,9 @@ class Goo:
     def Boundingbox(self):
         return None
 
+    def __str__(self):
+        return str(self.Value)
+
 
 class _Data:
     def __init__(self, items):
@@ -155,6 +158,7 @@ class Canvas:
 
     def __init__(self, document=None):
         self.documents = []  # all open ones
+        self.sticky = {}  # what Rhino remembers between scripts
         self.document, self.solver_on = document, True
 
     @property
@@ -204,7 +208,9 @@ class Canvas:
         )
         clr = types.ModuleType("clr")
         clr.AddReference = lambda _name: None
-        fakes = {"clr": clr, "Grasshopper": grasshopper, "Rhino": rhino, "Rhino.Geometry": geometry, "System": system}
+        context = types.ModuleType("scriptcontext")
+        context.sticky = self.sticky
+        fakes = {"scriptcontext": context, "clr": clr, "Grasshopper": grasshopper, "Rhino": rhino, "Rhino.Geometry": geometry, "System": system}
         before = {name: sys.modules.get(name) for name in fakes}
         sys.modules.update(fakes)
         printed = io.StringIO()

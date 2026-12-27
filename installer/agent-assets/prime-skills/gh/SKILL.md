@@ -27,7 +27,7 @@ print(await gh.check("ribs", set={"count": 24}))           # look closer, or try
 1. Decide the stages of the definition: controls, layout, geometry, result.
 2. Call `gh.ports(...)` ONCE with every component you plan to use. You do not need to search first: write the names you know, and a wrong name comes back with the closest real ones.
 3. Write the program and call `gh.build(...)`.
-4. Read the report: counts, sizes, boxes, closed or open. Compare them with numbers you work out yourself from the request. "0 errors" only means it ran.
+4. `gh.build` solves the definition and reads the result itself, so its report is the evidence; it needs no readiness receipt or `gh_snapshot` afterwards. Read the report: counts, sizes, boxes, closed or open. Compare them with numbers you work out yourself from the request. "0 errors" only means it ran.
 5. Fix the program and build again. Each `gh.build` replaces the whole previous build, so always pass the complete program. If it says NOT BUILT, the previous build is still there. A program that gives errors does not replace a build without errors; the report shows the errors to fix.
 6. Try each control with `gh.check(set={...})` and confirm the right thing changes and nothing breaks.
 7. Stop when the numbers match the request. Say what you built, its controls and your assumptions.

@@ -1,5 +1,5 @@
 # Runs inside Rhino through rhino_execute. JOB is filled in by gh/__init__.py.
-import clr, json, traceback
+import clr, json, traceback, scriptcontext
 clr.AddReference("Grasshopper")
 import Grasshopper as G, Rhino, System
 import Rhino.Geometry as rg
@@ -265,15 +265,11 @@ def solve_and_read():
 
 
 OUT = {}
+RESULTS = scriptcontext.sticky.setdefault("rook_gh_results", {})     # stays in Rhino, so a lost answer can be asked for again
 try:
-    if "exist" in JOB:      # only look, also in a document that is not the active one
-        OUT["exist"] = None
-        for x in [d] + list(G.Instances.DocumentServer):
-            if x is not None and key(x) == JOB["exist"]["doc"]:
-                d = x
-                OUT["exist"] = [g for g in JOB["exist"]["ids"] if find(g) is not None]
-                break
-        raise Stop("looked")
+    if "recall" in JOB:     # only look up how the last step of a build ended
+        OUT = json.loads(RESULTS.get(JOB["recall"]) or '{"stop": "never ran"}')
+        raise Stop(OUT.get("stop"))
     if "discard" in JOB:    # parts of a build that failed: they are in whichever document was active then
         left = {}; copies = []
         for x in [d] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]:
@@ -281,11 +277,13 @@ try:
             if d is None: continue
             here = [g for g in JOB["discard"] if find(g) is not None]
             if here: left[key(d)] = here; copies.append(d)
-        if len(copies) == 1:    # in two open copies of a file nobody can tell which one is ours
+        # In two open copies of a file nobody can tell which one is ours, and a copy may be the user's when ours is closed
+        certain = len(copies) == 1 and any(x is not None and key(x) == JOB["doc"] for x in [canvas.Document if canvas is not None else None] + list(G.Instances.DocumentServer))
+        if certain:
             d = copies[0]; here = left.pop(key(d))
             if not outside(here): here = remove(here, "Rook: take off an unfinished build")
             if here: left[key(d)] = here
-        OUT["left"] = left; OUT["copies"] = len(copies) > 1
+        OUT["left"] = left; OUT["copies"] = bool(copies) and not certain
         raise Stop("discarded")
     if d is None: raise Stop("no document")
     OUT["doc"] = key(d)
@@ -319,7 +317,10 @@ try:
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:
-    OUT["stop"] = str(e)
+    if e.args[0]: OUT["stop"] = str(e)
 except Exception:
     OUT["crash"] = traceback.format_exc()[-900:]
+if "step" in JOB:
+    for k in list(RESULTS)[:-20]: del RESULTS[k]
+    RESULTS[JOB["step"]] = json.dumps(OUT)
 print("GHJSON" + json.dumps(OUT))
