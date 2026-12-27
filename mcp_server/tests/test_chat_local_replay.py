@@ -242,3 +242,38 @@ def test_a_swap_that_fails_half_way_leaves_the_file_in_place(tmp_path, monkeypat
     assert ensure_local_replay(config, locks) is False
     assert (config / "models.json").read_bytes() == before
     assert [p.name for p in config.iterdir()] == ["models.json"]
+
+
+def test_two_saves_in_a_row_leave_the_newest(tmp_path, monkeypatch):
+    """The second one lands while the first is being put back."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, swap, calls = config / "models.json", local_replay._swap, []
+
+    def save_first(*args):
+        calls.append(True)
+        if len(calls) <= 2:
+            path.write_text(json.dumps({"providers": {f"save{len(calls)}": _provider("https://x.example")}}), encoding="utf-8")
+        return swap(*args)
+
+    monkeypatch.setattr(local_replay, "_swap", save_first)
+    ensure_local_replay(config, locks)
+    assert list(json.loads(path.read_text(encoding="utf-8"))["providers"]) == ["save2"]
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+
+
+def test_a_save_that_cannot_be_put_back_is_never_deleted(tmp_path, monkeypatch, caplog):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, swap, calls = config / "models.json", local_replay._swap, []
+
+    def once(*args):
+        calls.append(True)
+        if len(calls) > 1:
+            raise PermissionError("in use")
+        path.write_text(json.dumps({"providers": {"secret-name": _provider("https://x.example")}}), encoding="utf-8")
+        return swap(*args)
+
+    monkeypatch.setattr(local_replay, "_swap", once)
+    assert ensure_local_replay(config, locks) is False
+    kept = [p for p in config.iterdir() if p.name != "models.json"]
+    assert len(kept) == 1 and "secret-name" in kept[0].read_text(encoding="utf-8")
+    assert kept[0].name in caplog.text and "secret-name" not in caplog.text

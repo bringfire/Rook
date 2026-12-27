@@ -13,7 +13,8 @@ user message that directly follows it. That is harmless to a local model.
 
 A save by someone who does not use Prime's lock is kept: the file is read again just
 before it is replaced, and the version that was really replaced is looked at once more.
-If that was a newer one, it is put back and the setting is applied to it instead.
+If that was a newer one, it is put back and the setting is applied to it instead. If it
+cannot be put back it is kept beside models.json, and the log names it.
 
 Only local ``openai-completions`` servers are touched, an explicit value is always
 kept, and nothing read from the file is logged: it may hold request headers.
@@ -155,7 +156,7 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
     """Whether the file was changed, or None if someone else saved it meanwhile."""
     path = config_dir / "models.json"
     temporary = config_dir / f".models-{uuid.uuid4().hex}.tmp"
-    kept = temporary.with_suffix(".old")
+    displaced: list[Path] = []
     try:
         if not path.is_file():
             return False
@@ -187,21 +188,25 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 return False
             if path.read_bytes() != original:
                 return None
-            ours = temporary.read_bytes()
-            _swap(path, temporary, kept)
-            if kept.read_bytes() == original:
-                return True
-            if path.read_bytes() == ours:  # otherwise there is an even newer save
-                os.replace(kept, path)
-            return None
+            candidate, expected = temporary, original
+            for number in range(_ATTEMPTS):
+                content = candidate.read_bytes()
+                displaced.append(temporary.with_suffix(f".{number}.old"))
+                _swap(path, candidate, displaced[-1])
+                if displaced[-1].read_bytes() == expected:
+                    displaced.pop().unlink()
+                    return True if candidate == temporary else None
+                candidate, expected = displaced[-1], content  # someone saved in between: that one goes back
+            return False
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning("local replay setting was not applied: %s", type(exc).__name__)
         return False
     finally:
         with contextlib.suppress(OSError):
-            if kept.exists() and not path.exists():  # the swap stopped half way
-                os.rename(kept, path)
-        for leftover in (temporary, kept):
+            temporary.unlink(missing_ok=True)
+        for version in displaced:  # a version that was replaced is only ever deleted above, once it is known to be old
             with contextlib.suppress(OSError):
-                if leftover == temporary or path.exists():
-                    leftover.unlink(missing_ok=True)
+                if version.exists() and not path.exists():  # the swap stopped half way
+                    os.rename(version, path)
+                elif version.exists():
+                    logger.warning("models.json was saved meanwhile; that version is kept as %s", version.name)

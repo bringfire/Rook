@@ -138,6 +138,7 @@ def read():
             for k, l in (("errors", L.Error), ("warnings", L.Warning)):
                 m = [str(x) for x in o.RuntimeMessages(l)]
                 if m: e[k] = m
+        if str(o.Phase) not in ("Computed", "Failed"): e["unsolved"] = True     # the document itself says finished, also after Esc
         if name in JOB["show"]:
             ps = list(o.Params.Output) if hasattr(o, "Params") else [o]
             e["outputs"] = [safely(p, name in JOB["deep"]) for p in ps]
@@ -195,6 +196,10 @@ def present():
         p = ports(find(a))[1][i].InstanceGuid
         if not any(q.InstanceGuid == p for q in ports(find(b))[0][j].Sources): return False
     return True
+
+
+def errors(o):
+    return [str(x) for x in o.RuntimeMessages(L.Error)] if o is not None and hasattr(o, "RuntimeMessages") else []
 
 
 def remove(ids, title):
@@ -260,13 +265,17 @@ def solve_and_read():
 OUT = {}
 try:
     if "discard" in JOB:    # parts of a build that failed: they are in whichever document was active then
-        OUT["left"] = {}
+        left = {}; copies = []
         for x in [d] + [x for x in G.Instances.DocumentServer if d is None or key(x) != key(d)]:
             d = x
             if d is None: continue
-            L = [g for g in JOB["discard"] if find(g) is not None]
-            if L and not outside(L): L = remove(L, "Rook: take off an unfinished build")
-            if L: OUT["left"][key(d)] = L
+            here = [g for g in JOB["discard"] if find(g) is not None]
+            if here: left[key(d)] = here; copies.append(d)
+        if len(copies) == 1:    # in two open copies of a file nobody can tell which one is ours
+            d = copies[0]; here = left.pop(key(d))
+            if not outside(here): here = remove(here, "Rook: take off an unfinished build")
+            if here: left[key(d)] = here
+        OUT["left"] = left
         raise Stop("discarded")
     if d is None: raise Stop("no document")
     OUT["doc"] = key(d)
@@ -293,6 +302,9 @@ try:
         if not present(): raise Stop("incomplete")
         OUT["outside"] = outside(JOB["retire"])
         if OUT["outside"]: raise Stop("outside")
+        if any(find(g) is not None for g in JOB["working"]):
+            if any(x.get("unsolved") for x in OUT["nodes"].values()): raise Stop("unsolved")
+            if any(x.get("errors") for x in OUT["nodes"].values()) and not any(errors(find(g)) for g in JOB["working"]): raise Stop("errors")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
     OUT["others"] = sum(1 for o in d.Objects if str(o.InstanceGuid) not in JOB["own"])
 except Stop as e:

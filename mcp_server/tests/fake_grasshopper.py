@@ -62,7 +62,7 @@ class Obj:
 
     def __init__(self, kind, nick, y=0.0, inputs=(), outputs=(), value=None):
         self.kind, self.NickName, self.Name, self.InstanceGuid = kind, nick, nick, str(uuid.uuid4())
-        self.expired, self.dirty = 0, False
+        self.expired, self.dirty, self.Phase, self.errors = 0, False, "Blank", []
         self.on_solve = lambda: None  # what running this component does, for a component with side effects
         self.Attributes = types.SimpleNamespace(
             Bounds=types.SimpleNamespace(Bottom=y + 20), GetTopLevel=types.SimpleNamespace(DocObject=self)
@@ -91,13 +91,13 @@ class Obj:
 
     def ExpireSolution(self, recompute):
         """Everything downstream has to run again too."""
-        self.expired, self.dirty = self.expired + 1, True
+        self.expired, self.dirty, self.Phase = self.expired + 1, True, "Blank"
         for param in self.Params.Output if self.kind == "component" else [self]:
             for target in param.Recipients:
                 target.Attributes.GetTopLevel.DocObject.ExpireSolution(recompute)
 
-    def RuntimeMessages(self, _level):
-        return []
+    def RuntimeMessages(self, level):
+        return self.errors if level == "error" else []
 
     def port(self, side, index):
         return getattr(self.Params, side)[index] if self.kind == "component" else self
@@ -112,7 +112,7 @@ def wire(a, i, b, j):
 class Document:
     def __init__(self, document_id=None, runtime_id=0):
         self.DocumentID, self.RuntimeID, self.Enabled = document_id or str(uuid.uuid4()), runtime_id, True
-        self.Objects, self.undo, self.solutions, self.solve_error = [], [], [], None
+        self.Objects, self.undo, self.solutions, self.solve_error, self.interrupted = [], [], [], None, False
         self.stuck = set()  # components Grasshopper refuses to remove
         self.UndoUtil = types.SimpleNamespace(
             RecordRemoveObjectEvent=lambda _name, objects: self.undo.append([o.InstanceGuid for o in objects])
@@ -144,7 +144,9 @@ class Document:
             error, self.solve_error = self.solve_error, None
             raise RuntimeError(error)
         for obj in [o for o in self.Objects if o.dirty or expire_all]:
-            obj.dirty = False
+            if self.interrupted:  # Esc: this and everything after it stays uncalculated
+                break
+            obj.dirty, obj.Phase = False, "Computed"
             obj.on_solve()
 
 
