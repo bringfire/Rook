@@ -264,6 +264,45 @@ def test_repair_private_store_is_noop_and_missing_files_stay_absent(private_pare
     assert descriptor(root) == original and not list(root.iterdir())
 
 
+def test_repair_includes_settings_that_rookchat_set_aside(exposed_store, monkeypatch):
+    """The backup is made on purpose, and can hold the same keys as models.json."""
+    from rook.agent.chat import local_replay
+    s, root = exposed_store
+    path, swap, calls = root / 'models.json', local_replay._swap, []
+    path.write_text('{"providers": {"p": {"api": "openai-completions", "baseUrl": "http://localhost:1/v1"}}}')
+
+    def save_then_fail(*args):
+        calls.append(True)
+        if len(calls) > 1:
+            raise PermissionError('in use')
+        path.write_text('{"providers": {}, "synthetic": 1}')
+        return swap(*args)
+
+    monkeypatch.setattr(local_replay, '_swap', save_then_fail)
+    local_replay.ensure_local_replay(root, root.parent / 'locks')
+    kept, = root.glob('*.old')
+    content = kept.read_bytes()
+    result = repair(s, root)
+    assert result['outcome'] == 'repaired' and result['admission'] == 'passed'
+    assert [r['name'] for r in result['objects']] == ['prime-config', 'auth.json', 'settings.json', 'models.json', kept.name]
+    assert all(r['verified'] for r in result['objects'])
+    assert kept.read_bytes() == content
+    w = s._Windows()
+    with w.open(kept) as handle:
+        w.inspect(handle, directory=False)
+    assert repair(s, root)['outcome'] == 'unchanged'
+
+
+@pytest.mark.parametrize('name', ['.models-x.old', '.models-' + 'a' * 32 + '.0.old.txt', 'x.models-' + 'a' * 32 + '.0.old',
+                                  '.auth-' + 'a' * 32 + '.0.old'])
+def test_repair_still_refuses_names_rookchat_never_makes(exposed_store, name):
+    s, root = exposed_store
+    (root / name).write_bytes(b'unchanged')
+    before = {p: descriptor(p) for p in [root, *root.iterdir()]}
+    assert repair(s, root)['outcome'] == 'refused'
+    assert {p: descriptor(p) for p in before} == before
+
+
 @pytest.mark.parametrize('problem', ['unknown_file', 'directory', 'hardlink', 'owner', 'identity', 'elevated'])
 def test_repair_prewrite_refusals_preserve_storage(exposed_store, monkeypatch, problem):
     s, root = exposed_store

@@ -64,6 +64,69 @@ async def test_privacy_refusal_releases_prechild_claim(tmp_path, monkeypatch, re
     assert root.exists()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("schema_version", [1, 2])
+async def test_newer_settings_set_aside_are_named_in_the_chat_instead_of_using_the_older_ones(
+    tmp_path, monkeypatch, schema_version
+):
+    from aiohttp.test_utils import TestClient, TestServer
+    from rook.agent.chat import server
+    from rook.agent.chat.configuration_storage import admit_configuration_storage
+
+    data = tmp_path / "data"
+    data.mkdir()
+    config = data / "prime-config"
+    admit_configuration_storage(config)
+    config.mkdir(exist_ok=True)
+    kept = config / f".models-{'a' * 32}.0.old"
+    for path, port in ((config / "models.json", 11434), (kept, 1234)):
+        path.write_text(json.dumps({"providers": {"p": {"baseUrl": f"http://localhost:{port}/v1"}}}), encoding="utf-8")
+
+    launched = []
+
+    async def launch(*args, **kwargs):
+        launched.append(True)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr("rook.agent.chat.acp_conversation.OwnedAcpProcess.start", launch)
+    daemon = SimpleNamespace(data_root=data, ensure_running=launch, register_exit_callback=lambda _callback: None)
+    contract = replace(
+        _contract(tmp_path),
+        schema_version=schema_version,
+        compatibility_patch_commit="c2055d6aff5891b918a24accf584a76852676445",
+    )
+    paths = _paths(tmp_path)
+    manager = AcpConversationManager(
+        AssociationStore(paths),
+        FakeRuntimeCatalog(contract),
+        DirectAcpProcessFactory({"ROOK_DATA_DIR": str(data)}, daemon_manager=daemon),
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+    )
+    binding = _binding()
+    client = TestClient(TestServer(server.create_chat_app(manager, expected_nonce="set-aside")))
+    await client.start_server()
+    try:
+        response = await client.post(
+            "/agent/chat/conversations",
+            json={
+                "profile": binding.profile,
+                "hostGenerationId": binding.host_generation_id,
+                "documentSerialNumber": binding.rhino_document_serial,
+                "routeProcessId": binding.route_process_id,
+            },
+            headers={"X-Rook-Session": "set-aside"},
+        )
+        error = (await response.json())["error"]
+    finally:
+        await client.close()
+    assert not launched
+    # The panel shows this message in the conversation.
+    assert (response.status, error["code"]) == (409, "settings_set_aside")
+    assert kept.name in error["message"] and str(config) in error["message"]
+    assert not list(paths.claims_root.glob("*"))
+
+
 def _paths(tmp_path: Path) -> AcpDataPaths:
     runtime = RuntimePaths(
         mode="dev",

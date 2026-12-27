@@ -38,6 +38,7 @@ from .acp_storage import AcpStorageError, RookBinding
 from .prime_runtime import PrimeLaunchError, RuntimeUnavailable, SUPPORTED_REASONING
 from .configuration_http import CONFIGURATION_KEY, ConfigurationHttp, register_configuration_routes
 from .configuration_storage import ConfigurationStorageRefused
+from .local_replay import SettingsSetAside
 from ...providers.vertex_token_lease import VertexTokenLeaseService
 from .vertex_media_http import register_vertex_media_routes
 from .vertex_configuration_http import register_vertex_configuration_routes, VertexConfigurationHttp
@@ -114,7 +115,7 @@ def _classified_error(exc: Exception) -> tuple[str, int]:
     code = getattr(exc, "code", None)
     if isinstance(exc, _HttpContractError):
         return exc.code, exc.status
-    if isinstance(exc, ConfigurationStorageRefused):
+    if isinstance(exc, (ConfigurationStorageRefused, SettingsSetAside)):
         return exc.code, 409
     if isinstance(exc, RuntimeUnavailable) or code == "runtime_unavailable":
         return "runtime_unavailable", 503

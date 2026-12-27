@@ -14,7 +14,8 @@ user message that directly follows it. That is harmless to a local model.
 A save by someone who does not use Prime's lock is kept: the file is read again just
 before it is replaced, and the version that was really replaced is looked at once more.
 If that was a newer one, it is put back and the setting is applied to it instead. If it
-cannot be put back it is kept beside models.json, and the log names it.
+cannot be put back it is kept beside models.json, and the log names it. No conversation
+starts until the user has chosen between the two: refuse_set_aside_settings tells them.
 
 Only local ``openai-completions`` servers are touched, an explicit value is always
 kept, and nothing read from the file is logged: it may hold request headers.
@@ -28,6 +29,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from decimal import Decimal
@@ -40,6 +42,29 @@ _FLAG = "requiresAssistantAfterToolResult"
 _STALE_LOCK_SECONDS = 10.0  # Prime's own threshold for models.json
 _OWN_LOCK_SECONDS = 8.0  # stop relying on our lock well before Prime may take it over
 _ATTEMPTS = 3
+_SET_ASIDE = re.compile(r"\.models-[0-9a-f]{32}\.[0-9]\.old")
+
+
+class SettingsSetAside(RuntimeError):
+    """The message is shown in the chat. It names files, and never what is in them."""
+
+    code = "settings_set_aside"
+
+    def __init__(self, config_dir: Path, names: list[str]) -> None:
+        kept = names[0] if len(names) == 1 else ", ".join(names[:3]) + " (last saved first)"
+        super().__init__(
+            "Conversation not started, because it could use outdated model settings. models.json was saved by "
+            "another program while RookChat was updating it, and that newer version could not be put back. "
+            f"It is kept in {config_dir} as {kept}. "
+            "To use it, rename it to models.json and replace the file there. "
+            "To keep the current models.json instead, delete the .old file. "
+            "Then open the conversation again."
+        )
+
+
+def is_set_aside(name: str) -> bool:
+    """Whether RookChat gives this name to a version of models.json that it keeps."""
+    return _SET_ASIDE.fullmatch(name) is not None
 
 
 def _is_local(url: object) -> bool:
@@ -171,6 +196,56 @@ def _no_duplicates(pairs: list) -> dict:
     return dict(pairs)
 
 
+def _with_flag(raw: bytes) -> tuple[object, bool]:
+    """The settings with the flag on local servers, and whether that changed them."""
+    document = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_float=_exact)
+    providers = document.get("providers") if isinstance(document, dict) else None
+    changed = False
+    for entry in providers.values() if isinstance(providers, dict) else ():
+        if not isinstance(entry, dict) or entry.get("api") != "openai-completions":
+            continue
+        compat = entry.get("compat", {})
+        if not isinstance(compat, dict) or _FLAG in compat or not _is_local(entry.get("baseUrl")):
+            continue
+        entry["compat"] = {**compat, _FLAG: True}
+        changed = True
+    return document, changed
+
+
+def _same_settings(first: Path, second: Path) -> bool:
+    """Whether two versions differ in nothing but the flag. Unreadable ones count as different."""
+    try:
+        # Compared as text: in Python 1 == True.
+        return json.dumps(_with_flag(first.read_bytes())[0]) == json.dumps(_with_flag(second.read_bytes())[0])
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _set_aside(config_dir: Path) -> list[Path]:
+    return [path for path in config_dir.glob(".models-*.old") if is_set_aside(path.name)]
+
+
+def refuse_set_aside_settings(config_dir: Path, lock_dir: Path, *, wait_seconds: float = 1.0) -> None:
+    """Raise SettingsSetAside while a kept version holds settings that models.json does not."""
+    before = _set_aside(config_dir)
+    if not before:
+        return
+    # Another conversation may be replacing the file right now, and its .old then exists for an
+    # instant only. Whatever is still there with the lock, or after waiting for it, was left behind.
+    with _config_lock(config_dir / "models.json", lock_dir, wait_seconds):
+        kept = []
+        for path in _set_aside(config_dir):
+            if path not in before:
+                continue
+            if _same_settings(path, config_dir / "models.json"):
+                with contextlib.suppress(OSError):  # nothing would be lost, and nothing is wrong if it stays
+                    path.unlink()
+            elif path.exists():
+                kept.append((path.stat().st_mtime_ns, path.name))
+    if kept:
+        raise SettingsSetAside(config_dir, [name for _, name in sorted(kept, reverse=True)])
+
+
 def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool | None:
     """Whether the file was changed, or None if someone else saved it meanwhile."""
     path = config_dir / "models.json"
@@ -184,17 +259,7 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 logger.warning("models.json is busy; local replay setting was not checked")
                 return False
             original = path.read_bytes()
-            document = json.loads(original.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_float=_exact)
-            providers = document.get("providers") if isinstance(document, dict) else None
-            changed = False
-            for entry in providers.values() if isinstance(providers, dict) else ():
-                if not isinstance(entry, dict) or entry.get("api") != "openai-completions":
-                    continue
-                compat = entry.get("compat", {})
-                if not isinstance(compat, dict) or _FLAG in compat or not _is_local(entry.get("baseUrl")):
-                    continue
-                entry["compat"] = {**compat, _FLAG: True}
-                changed = True
+            document, changed = _with_flag(original)
             if not changed:
                 return False
             # Created inside the protected directory, so it inherits the same access rules.

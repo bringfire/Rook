@@ -13,6 +13,8 @@ import os
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from .local_replay import is_set_aside
+
 
 class ConfigurationStorageRefused(RuntimeError):
     code = "configuration_storage_refused"
@@ -231,7 +233,7 @@ def _known_children(path):
     names = set()
     with os.scandir(path) as children:
         for child in children:
-            if child.name not in _FILES or child.name in names:
+            if (child.name not in _FILES and not is_set_aside(child.name)) or child.name in names:
                 raise ConfigurationStorageRefused()
             names.add(child.name)
     return names
@@ -240,7 +242,8 @@ def _known_children(path):
 def repair_configuration_storage(path: Path) -> dict:
     """Explicit maintenance only, with all store users closed by the operator.
 
-    Finite selection: existing root and at most three known files. No ancestor
+    Finite selection: existing root, at most three known files, and the versions of
+    models.json that RookChat set aside (they can hold the same keys). No ancestor
     admission, recursive permission writes, content access, creation or rollback.
     """
     rows = [{"name": name, "present": None, "attempted": False,
@@ -253,6 +256,7 @@ def repair_configuration_storage(path: Path) -> dict:
             raise ConfigurationStorageRefused()
         windows = _Windows()
         windows.require_unelevated()
+        rows.extend({**rows[0], "name": name} for name in sorted(filter(is_set_aside, os.listdir(path))))
         selected = []
         for index, row in enumerate(rows):
             directory = index == 0

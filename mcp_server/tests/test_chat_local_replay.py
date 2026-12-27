@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -284,3 +285,103 @@ def test_a_save_that_cannot_be_put_back_is_never_deleted(tmp_path, monkeypatch, 
     kept = [p for p in config.iterdir() if p.name != "models.json"]
     assert len(kept) == 1 and "secret-name" in kept[0].read_text(encoding="utf-8")
     assert kept[0].name in caplog.text and "secret-name" not in caplog.text
+
+
+def _set_aside(tmp_path, monkeypatch) -> tuple[Path, Path, Path]:
+    """The real failure: a newer save (port 1234) was displaced and could not be put back."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, swap, calls = config / "models.json", local_replay._swap, []
+
+    def once(*args):
+        calls.append(True)
+        if len(calls) > 1:
+            raise PermissionError("in use")
+        newer = _provider("http://127.0.0.1:1234/v1", headers={"X-Key": "secret-value"})
+        path.write_text(json.dumps({"providers": {"p": newer}}), encoding="utf-8")
+        return swap(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local_replay, "_swap", once)
+        assert ensure_local_replay(config, locks) is False
+    (kept,) = config.glob("*.old")
+    return config, locks, kept
+
+
+def test_newer_settings_that_were_set_aside_are_reported_until_the_user_decides(tmp_path, monkeypatch):
+    config, locks, kept = _set_aside(tmp_path, monkeypatch)
+    for _ in range(2):  # not only once: the next conversation would use the older settings too
+        ensure_local_replay(config, locks)
+        with pytest.raises(local_replay.SettingsSetAside) as refused:
+            local_replay.refuse_set_aside_settings(config, locks)
+        assert kept.name in str(refused.value) and str(config) in str(refused.value)
+        assert "secret-value" not in str(refused.value) and "1234" not in str(refused.value)
+        assert len(str(refused.value).encode("utf-8")) <= 1024  # longer messages lose their end in the panel
+    assert "secret-value" in kept.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("choice", ["rename", "copy", "delete"])
+def test_each_way_the_user_can_decide_ends_the_report(tmp_path, monkeypatch, choice):
+    config, locks, kept = _set_aside(tmp_path, monkeypatch)
+    if choice == "rename":
+        os.replace(kept, config / "models.json")
+    elif choice == "copy":
+        (config / "models.json").write_bytes(kept.read_bytes())
+    else:
+        kept.unlink()
+
+    ensure_local_replay(config, locks)
+    local_replay.refuse_set_aside_settings(config, locks)
+    assert _saved(config)["p"]["baseUrl"].endswith(":11434/v1" if choice == "delete" else ":1234/v1")
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+
+
+def test_an_old_version_that_could_not_be_deleted_is_not_reported(tmp_path, monkeypatch):
+    """A virus scanner can hold the replaced file for a moment. It holds nothing models.json lacks."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    unlink = Path.unlink
+
+    def in_use(self, **kwargs):
+        if self.suffix == ".old":
+            raise PermissionError("in use")
+        return unlink(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", in_use)
+        ensure_local_replay(config, locks)
+        assert len(list(config.glob("*.old"))) == 1
+        local_replay.refuse_set_aside_settings(config, locks)
+    local_replay.refuse_set_aside_settings(config, locks)
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+    assert _saved(config)["p"]["compat"][FLAG] is True
+
+
+def test_a_difference_in_type_only_is_still_a_difference(tmp_path):
+    config, locks = _config(tmp_path, {"p": {"reasoning": True}})
+    kept = config / f".models-{'a' * 32}.0.old"
+    kept.write_text(json.dumps({"providers": {"p": {"reasoning": 1}}}), encoding="utf-8")
+    with pytest.raises(local_replay.SettingsSetAside):
+        local_replay.refuse_set_aside_settings(config, locks)
+    assert kept.exists()
+
+
+def test_a_replacement_in_progress_elsewhere_is_not_reported(tmp_path):
+    """Another conversation has the lock, and its .old file exists only for an instant."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+    passing = config / f".models-{'b' * 32}.0.old"
+    passing.write_text('{"providers": {}}', encoding="utf-8")
+    finish = threading.Timer(0.2, lambda: (passing.unlink(), held.rmdir()))
+    finish.start()
+    try:
+        local_replay.refuse_set_aside_settings(config, locks, wait_seconds=5)
+    finally:
+        finish.join()
+
+
+def test_a_busy_lock_does_not_hide_the_report(tmp_path, monkeypatch):
+    config, locks, kept = _set_aside(tmp_path, monkeypatch)
+    config_lock_path(config / "models.json", locks).mkdir(parents=True, exist_ok=True)
+    with pytest.raises(local_replay.SettingsSetAside):
+        local_replay.refuse_set_aside_settings(config, locks, wait_seconds=0.1)
+    assert kept.exists()
