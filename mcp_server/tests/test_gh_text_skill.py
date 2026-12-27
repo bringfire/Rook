@@ -990,7 +990,7 @@ def test_a_changed_build_stays_as_it_is_beside_the_new_one(gh) -> None:
     before = _guids(rook)
     assert _build(gh, rook, ONE).startswith("NOT BUILT, the canvas is unchanged")
     report = _build(gh, rook, ONE, beside=True)
-    assert report.startswith("BUILT") and "previous build" in report and "still on the canvas" in report
+    assert report.startswith("BUILT") and "previous build" in report and "left on the canvas" in report
     assert before < _guids(rook) and old.Params.Input[2].DataMapping == "Graft" and mine.Sources
     new = _guids(rook) - before
     assert _build(gh, rook, ONE).startswith("BUILT")
@@ -1108,25 +1108,82 @@ ROWS = 'rows = Series(C=Slider(5, 1, 20, name="Rows"))\n'
 
 
 @pytest.mark.parametrize(
-    "program, kept",
+    "first, second",
     [
-        ('columns = Series(C=Slider(10, 1, 20, name="Columns"))\n' + ROWS, False),
-        ("columns = Series(C=Slider(10, 1, 20))\n" + ROWS, False),
-        ('rows = Series(C=[Slider(10, 1, 20, name="Columns"), Slider(5, 1, 20, name="Rows")])\n', False),
-        ('rows = Series(N=Slider(10, 1, 20, name="Rows"), C=Slider(5, 1, 20, name="Rows"))\n', False),
-        ('rows = Addition(1, 1)\nslider = Slider(10, 1, 20, name="Rows")\nx = Series(C=slider)\n', False),
-        (ROWS.replace("(5", "(10"), True),
-        ("columns = Series(C=Slider(5, 1, 20))\n" + ROWS.replace("(5", "(10"), True),
+        (ROWS, 'columns = Series(C=Slider(10, 1, 20, name="Columns"))\n' + ROWS),
+        (ROWS, ROWS.replace("(5", "(10")),  # looks right, but nothing says that it is the same slider
+        (
+            "rows = [Slider(5, 1, 20), Slider(6, 1, 20)]\ncolumns = [Slider(10, 1, 20), Slider(8, 1, 20)]\ngrid = Merge(rows, columns)\n",
+            "rows = [Slider(5, 1, 20), Slider(6, 1, 20)]\ncolumns = [Slider(10, 1, 20), Slider(8, 1, 20)]\ngrid = Merge(columns, rows)\n",
+        ),
+        ("a = [5, 6]\nb = [10, 8]\ngrid = Merge(a, b)\n", "a = [5, 6]\nb = [10, 8]\ngrid = Merge(b, a)\n"),
     ],
 )
-def test_a_control_without_a_name_is_known_by_where_it_is_used(gh, program, kept) -> None:
+def test_a_change_to_a_part_without_a_name_is_never_taken_for_kept(gh, first, second) -> None:
     rook = FakeRook()
-    _build(gh, rook, ROWS)
-    _by_nick(rook, "Rows").Slider.Value = 10
+    _build(gh, rook, first)
+    part = next(o for o in rook.doc.Objects if o.kind != "component")
+    if part.kind == "slider":
+        part.Slider.Value = 10
+    else:
+        part.UserText = "10\n8"
     before = _guids(rook)
-    report = _build(gh, rook, program)
-    assert report.startswith("BUILT" if kept else "NOT BUILT")
-    assert kept or before == _guids(rook) and "rows.C" in report
+    report = _build(gh, rook, second)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "no program can have this" in report
+    assert before == _guids(rook)
+
+
+@pytest.mark.parametrize("feed", ["p", "Panel(5)"])
+def test_a_shared_panel_does_not_bring_a_removed_wire_back(gh, feed) -> None:
+    rook, program = FakeRook(), "p = Panel(5)\ni = Series(N=p)\nj = Series(N=p)\n"
+    _build(gh, rook, program)
+    panel, i = (next(o for o in rook.doc.Objects if o.kind == k) for k in ("panel", "component"))
+    port = i.Params.Input[1]
+    port.Sources.clear()
+    panel.Recipients.remove(port)
+    port.PersistentData = _Data([Goo("GH_Number", 5)])
+    before = _guids(rook)
+    assert _build(gh, rook, program.replace("i = Series(N=p)", f"i = Series(N={feed})")).startswith("NOT BUILT")
+    assert _guids(rook) == before
+    assert _build(gh, rook, program.replace("i = Series(N=p)", "i = Series(N=5)")).startswith("BUILT")
+
+
+def test_a_literal_that_is_shared_meanwhile_is_not_a_fixed_value(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = _Data([Goo("GH_Number", 5)])
+    before = _guids(rook)
+
+    def meddle():
+        new = [o for o in rook.doc.Objects if o.InstanceGuid not in before]
+        wire(next(o for o in new if o.kind == "panel"), 0, next(o for o in new if o.kind == "component"), 0)
+
+    rook.after_edit = meddle
+    assert _build(gh, rook, ONE.replace("C=", "N=5, C=")).startswith("NOT BUILT")
+    assert before <= _guids(rook)
+
+
+def test_a_wire_from_a_part_without_a_name_is_called_impossible(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, "a = Series(C=Slider(5, 1, 20))\nb = Series()\n")
+    slider, b = (next(o for o in rook.doc.Objects if o.kind == "slider"), [o for o in rook.doc.Objects if o.kind == "component"][1])
+    wire(slider, 0, b, 2)
+    report = _build(gh, rook, "count = Slider(5, 1, 20)\na = Series(C=count)\nb = Series(C=count)\n")
+    assert "no program can have this" in next(x for x in report.splitlines() if "-> b.C" in x)
+
+
+def test_a_range_of_close_numbers_is_not_shown_as_one(gh) -> None:
+    rook = FakeRook()
+    rook.after_edit = lambda: setattr(_by_nick(rook, "Series").Params.Output[0], "VolatileData", _Data([Goo("GH_Number", x) for x in (1.0, 1.000001)]))
+    assert "values 1 to 1.000001" in _build(gh, rook, ONE)
+
+
+def test_building_beside_does_not_look_at_the_wires_of_the_previous_build(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    port = types.SimpleNamespace(VolatileData=_Data([]), Attributes=None)  # belongs to nothing any more
+    _by_nick(rook, "Series").Params.Input[1].Sources.append(port)
+    assert _build(gh, rook, ONE, beside=True).startswith("BUILT")
 
 
 def test_a_wire_from_a_part_without_a_name_is_not_moved_to_another(gh) -> None:
@@ -1326,7 +1383,7 @@ def test_a_list_in_a_panel_is_not_kept_as_one_text(gh) -> None:
     report = _build(gh, rook, 'i = Merge("3\\n4")\n')
     assert report.startswith("NOT BUILT") and "text of" in report
     assert _guids(rook) == before
-    assert _build(gh, rook, "i = Merge([3, 4])\n").startswith("BUILT")
+    assert _build(gh, rook, "i = Merge([3, 4])\n").startswith("NOT BUILT")  # it has no name
 
 
 def test_the_smallest_step_of_a_large_slider_is_not_lost(gh) -> None:

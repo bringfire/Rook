@@ -123,7 +123,9 @@ def output(p, deep):
             if V: r["volume"] = rng(V)
     else:
         t = tn(items[0])
-        if t in ("GH_Number", "GH_Integer"): r["range"] = rng([x.Value for x in items])
+        if t in ("GH_Number", "GH_Integer"):
+            v = [float(x.Value) for x in items]; r["range"] = rng(v)
+            if r["range"][0] == r["range"][1]: r["range"] = [exact(min(v)), exact(max(v))]
         if t == "GH_Point":
             bb = rg.BoundingBox([x.Value for x in items])
             r["box"] = [xyz(bb.Min), xyz(bb.Max)]
@@ -253,7 +255,7 @@ def lost():
             elif what[0] == "from": ok = [[same.get(s), i] for s, i in a["in"][what[1]]["from"]] == b["in"][what[1]]["from"]
             else:       # values set in the input itself: the same has to arrive at the new input
                 p, q = ports(find(g))[0][what[1]], ports(find(same[g]))[0][what[1]]
-                fixed = all(tn(owner(x)) == "GH_Panel" and not list(owner(x).Sources) for x in q.Sources)
+                fixed = all(tn(owner(x)) == "GH_Panel" and not list(owner(x).Sources) and len(list(x.Recipients)) == 1 for x in q.Sources)
                 ok = fixed and not list(p.Sources) and saved(p.PersistentData) == saved(q.VolatileData)
         except Exception: ok = False
         if not ok: L.append(n)
@@ -429,7 +431,7 @@ try:
     if "builds" in JOB:     # look before building: whose wires are at stake, and where is there room
         own = JOB["builds"].get(OUT["doc"], [])
         OUT["own"] = alive(own)
-        OUT["outside"] = outside(own)
+        OUT["outside"] = [] if JOB["beside"] else outside(own)
         OUT["state"] = {} if JOB["beside"] else state(own); OUT["digest"] = digest(OUT["state"])
         b = [(o.Attributes.Bounds.Bottom, str(o.InstanceGuid) in own) for o in d.Objects if o.Attributes is not None]
         OUT["bottom"] = max([float(y) for y, mine in b if not mine] or [None])       # below everything else, or below everything

@@ -522,7 +522,7 @@ async def _settle(doc, r=None):
     if "left" in r:
         _builds[doc] = {"ids": ids, "graph": g, "stray": r["left"], "state": r.get("state", {})}
         n = len(last["ids"]) if last and not before else 0
-        beside = f"{'The previous build is' if b['there'] == n else str(b['there']) + f' of the {n} components of the previous build are'} still on the canvas, above this one. gh.build() and gh.check() no longer touch that. Tell the user.\n" if n and b["there"] else ""
+        beside = f"{'The previous build was' if b['there'] == n else str(b['there']) + f' of the {n} components of the previous build were'} left on the canvas, above this one. gh.build() and gh.check() no longer touch that. Tell the user.\n" if n and b["there"] else ""
         return Report(f"BUILT {len(ids)} of {len(ids)} components, {b['wired']} wires.\n{beside}" + _text_of(r, g, ids, ()))
     if stop == "unknown":       # nothing may be removed. A later build must not replace either of them with errors
         alive = r.get("alive") or []; there = {"stray": [i for i in b["stray"] if i in alive], "state": (before or {}).get("state", {})}     # how the new ones were left is not known
@@ -565,23 +565,11 @@ def _places(x):
     return max([3] + [len(f"{x[k]:.8f}".rstrip("0").split(".")[1]) for k in ("value", "min", "max")])
 
 
-def _spots(g):
-    """What identifies each component from one program to the next: its name, or without one the exact place where it is used."""
-    into = {}
-    for a, i, b, j in g.wires: into.setdefault(a, []).append((i, b, j))
-    def spot(n):
-        if g.nodes[n]["named"]: return ("name", n)
-        if len(into.get(n, ())) != 1: return None
-        (i, b, j), = into[n]; there = spot(b); feeds = [a for a, _, m, k in g.wires if (m, k) == (b, j)]
-        return there and (there, _kind(g, b), j, feeds.index(n), len(feeds), i, g.nodes[n].get("nick"))
-    return {n: spot(n) for n in g.nodes}
-
-
 def _same(b, g):
-    """Which component of the new program takes the place of which in the previous build. In doubt: none."""
+    """Which component of the new program takes the place of which in the previous build. Only a name given in both programs tells."""
     if not b or not b["graph"]: return {}
-    new = {s: n for n, s in _spots(g).items() if s}
-    return {n: new[s] for n, s in _spots(b["graph"]).items() if s in new and _kind(b["graph"], n) == _kind(g, new[s])}
+    old = b["graph"]
+    return {n: n for n, x in old.nodes.items() if x["named"] and n in g.nodes and g.nodes[n]["named"] and _kind(old, n) == _kind(g, n)}
 
 
 def _changes(b, now):
@@ -589,6 +577,7 @@ def _changes(b, now):
 
     No part: a program can not hold it."""
     name = {i: n for n, i in b["ids"].items()}; was = b.get("state", {}); out = []; unsure = []; unread = []
+    named = lambda i: i in name and b["graph"].nodes[name[i]]["named"]
     def called(i):      # one without a name is easier to find with the place where it is used
         n = name.get(i); x = n and b["graph"].nodes[n]
         to = [(b["ids"][m], j) for a, _, m, j in b["graph"].wires if a == n] if x and not x["named"] and not x.get("of") else []
@@ -599,9 +588,9 @@ def _changes(b, now):
         ps = _names(_info[x["entry"]["guid"]]["i" if side == "I" else "o"], side) if x and x["kind"] == "comp" else []
         return (n or "a leftover component") + (f".{ps[k]}" if k < len(ps) and (side == "I" or len(ps) > 1) else "")
     for i, new in now.items():      # what is there now decides: nothing is replaced without knowing how it was left
-        old, n = was.get(i), called(i)
+        old, n = was.get(i), called(i); mine = named(i)
         if not new or not old: (unsure if new else unread).append(i); continue
-        add = lambda text, *what: out.append((text, [i], list(what)))
+        add = lambda text, *what: out.append((text, [i], list(what) if mine else []))
         v, w = new.get("value"), old.get("value")
         if v != w and isinstance(v, list) and len(v) == 3:
             for k in range(3):
@@ -612,10 +601,12 @@ def _changes(b, now):
         for k, (p, q) in enumerate(zip(old["in"], new["in"])):
             here = port(i, k, "I"); there = [s for s in p["from"] if s[0] in now]       # a deleted source is no change here
             by = "data" if p["data"] != q["data"] and not q["from"] else "from"      # a value typed in place of the wire: that value counts
+            if any(not named(s[0]) for s in q["from"]): by = None       # no program can name that source
+            wired = (by, k) if by else ()
             if there != q["from"]:
                 for s in q["from"] + there:
-                    if (s in q["from"]) != (s in there): add(f"the wire {port(*s, 'O')} -> {here} was {'added' if s in q['from'] else 'removed'}", by, k)
-                if len(q["from"]) > 1: add(f"the order of the wires into {here} is now {', '.join(port(*s, 'O') for s in q['from'])}", "from", k)
+                    if (s in q["from"]) != (s in there): add(f"the wire {port(*s, 'O')} -> {here} was {'added' if s in q['from'] else 'removed'}", *wired)
+                if len(q["from"]) > 1: add(f"the order of the wires into {here} is now {', '.join(port(*s, 'O') for s in q['from'])}", *wired)
             if p["data"] != q["data"]: add(f"the value set in {here} is now {q['show']}", *(() if q["from"] else ("data", k)))     # under a wire no program can put it
             if p["how"] != q["how"]: add(f"{here} is now set to: {q['how']} (it was: {p['how']})")
         for k, (p, q) in enumerate(zip(old["out"], new["out"])):
@@ -638,7 +629,7 @@ def _might_keep(b, now, g, same, change):
         if x["kind"] == "slider": return abs(float(x[("value", "min", "max")[what[1]]]) - float(s["value"][what[1]])) < .01
         return x["value"] is s["value"] if x["kind"] == "toggle" else x["text"] == s["value"][0]
     feeds = [(a, o) for a, o, m, j in g.wires if (m, j) == (n, what[1])]
-    fixed = all(g.nodes[a]["kind"] == "panel" and not any(b == a for _, _, b, _ in g.wires) for a, _ in feeds)      # a control with the same value now is not the same
+    fixed = all(g.nodes[a].get("of") == n for a, _ in feeds)       # written at this input. Anything with a wire to elsewhere only happens to have the same value now
     if what[0] == "data": return bool(feeds) and fixed and not s["in"][what[1]]["from"]
     return feeds == [(same.get(name.get(a)), o) for a, o in s["in"][what[1]]["from"]]
 
@@ -648,7 +639,7 @@ def _refusal(every, missing):
     kept = [t for t, *_ in every if t not in [m[0] for m in missing]]
     return ("The previous build stays as it is. The user, or another tool, changed it after it was made, and this program does not have these changes:\n  " + "\n  ".join(t + ("" if what else "   <- no program can have this") for t, _, what in missing)
             + ("\nAlso changed, and this program seems to have it:\n  " + "\n  ".join(kept) if kept else "")
-            + "\nTake every change over into the program exactly, under the same variable names (a part without a name: in the same place), and build again. A fixed value has to be a plain value in the program, not a control. "
+            + "\nTake every change over into the program exactly, under the same variable names, and build again. A value typed into an input has to be written at that input as a plain value, not as a control or Panel. "
               "Where that is not possible, or the user does not want the changes, either change the existing components with Rook's gh_edit, or gh.build(program, beside=True) builds the new version below and leaves the previous one, with its changes, to the user.")
 
 
