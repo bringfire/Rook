@@ -100,6 +100,9 @@ class FakeRook:
                 _, inputs, outputs = COMPONENTS[c["guid"]]
                 values = {">": [Goo("GH_Boolean", False)], ">=": [Goo("GH_Boolean", True)]}
                 obj = Obj("component", c["guid"], y, inputs, [(o, values.get(o, [Goo("GH_Number", 1.0)])) for o in outputs])
+                obj.ComponentGuid = c["guid"]
+                for port in obj.Params.Input if c["guid"] != "Merge" else ():
+                    port.type = "GH_Number"
             else:
                 obj = Obj(c["type"], c.get("nick", ""), y, value=c.get("value"))
                 obj.UserText = c.get("content", "")
@@ -947,14 +950,156 @@ NUMBERS = [Goo("GH_Number", n) for n in range(1, 102)]
         (_Data([Goo("GH_Number", 3), Goo("GH_Number", 4)]), '"3\\n4"'),  # one text, not two numbers
         (_Data([Goo("GH_Number", 3.14159265358979)]), "3.14159"),
         (_Data([Goo("GH_Curve", "Planar Curve")]), '"Planar Curve"'),
+        (_Data([Goo("GH_Number", 3), None, Goo("GH_Number", 4)]), "[3, 4]"),
+        (_Data([Goo("GH_Number", 2000000.001)]), "2000000.002"),
     ],
 )
 def test_values_that_only_look_the_same_are_not_taken_for_the_users(gh, data, program) -> None:
     rook = FakeRook()
     _build(gh, rook, ONE)
     _by_nick(rook, "Series").Params.Input[1].PersistentData = data
+    before = _guids(rook)
     report = _build(gh, rook, f"count = Slider(5, 1, 9)\ni = Series(N={program}, C=count)\n")
-    assert report.startswith("NOT BUILT, the canvas is unchanged") and "i.N" in report
+    assert report.startswith("NOT BUILT") and "i.N" in report and "overwrite=True" in report
+    assert _guids(rook) == before
+
+
+def test_a_value_under_a_wire_is_refused_before_anything_is_made(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[2].PersistentData = _Data([Goo("GH_Number", 5)])
+    edits = len(rook.edits)
+    assert _build(gh, rook, ONE).startswith("NOT BUILT, the canvas is unchanged")
+    assert len(rook.edits) == edits
+
+
+def test_a_long_list_of_values_can_be_taken_over(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = _Data(NUMBERS)
+    assert _build(gh, rook, f"count = Slider(5, 1, 9)\ni = Series(N={list(range(1, 102))}, C=count)\n").startswith("BUILT")
+
+
+def test_text_is_not_taken_for_a_number_where_both_fit(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, "i = Merge(D1=1)\n")
+    _by_nick(rook, "Merge").Params.Input[1].PersistentData = _Data([Goo("GH_Integer", 3)])
+    assert _build(gh, rook, 'i = Merge(1, "3")\n').startswith("NOT BUILT")
+
+
+def test_only_what_grasshopper_saves_counts_not_how_it_shows_it(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    port = _by_nick(rook, "Series").Params.Input[1]
+    port.PersistentData = _Data([Goo("GH_Number", 3)])
+    program = "count = Slider(5, 1, 9)\ni = Series(N=3, C=count)\n"
+    assert _build(gh, rook, program).startswith("BUILT")
+    port = _by_nick(rook, "Series").Params.Input[2]
+    port.PersistentData = shown = _Data([Goo("GH_Number", 10)])
+    assert _build(gh, rook, program, overwrite=True).startswith("BUILT")
+    port = _by_nick(rook, "Series").Params.Input[0]
+    port.PersistentData = shown = _Data([Goo("GH_Number", 1)])
+    assert _build(gh, rook, program, overwrite=True).startswith("BUILT")
+    rook.after_edit = lambda: setattr(shown.items[0], "__class__", type("Other", (Goo,), {"__str__": lambda self: "1.00"}))
+    assert _build(gh, rook, program).startswith("BUILT")
+
+
+def test_values_grasshopper_could_not_save_are_not_known(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    _by_nick(rook, "Series").Params.Input[1].PersistentData = data = _Data([Goo("GH_Number", 3)])
+    data.broken = True
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and "could not be read" in report
+
+
+@pytest.mark.parametrize("program", ["a = Slider(3, 1, 9)\nb = Slider(6, 1, 9)\ni = Series(C=a)\nj = Series(C=b)\n", "a = Slider(3, 1, 9)\ni = Series(C=a)\n"])
+def test_an_order_is_not_kept_by_a_part_of_it(gh, program) -> None:
+    rook = FakeRook()
+    _build(gh, rook, LIST)
+    _by_nick(rook, "Series").Params.Input[2].Sources.reverse()
+    before = _guids(rook)
+    assert _build(gh, rook, program).startswith("NOT BUILT")
+    assert _guids(rook) == before
+
+
+def test_the_order_of_wires_in_a_leftover_is_not_lost(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, LIST)
+    rook.doc.stuck = _guids(rook)
+    assert _build(gh, rook, ONE).startswith("BUILT")
+    rook.doc.stuck, old = set(), next(o for o in rook.doc.Objects if o.kind == "component" and len(o.Params.Input[2].Sources) == 2)
+    old.Params.Input[2].Sources.reverse()
+    before = _guids(rook)
+    assert _build(gh, rook, ONE).startswith("NOT BUILT, the canvas is unchanged")
+    assert _guids(rook) == before
+
+
+def test_a_wire_is_not_kept_by_the_same_name_on_another_component(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    wire(_by_nick(rook, "count"), 0, _by_nick(rook, "Series"), 0)
+    assert _build(gh, rook, "count = Slider(5, 1, 9)\ni = Addition(count, 1)\n").startswith("NOT BUILT")
+
+
+def test_a_list_in_a_panel_is_not_kept_as_one_text(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, "i = Merge([1, 2])\n")
+    next(o for o in rook.doc.Objects if o.kind == "panel").UserText = "3\n4"
+    before = _guids(rook)
+    report = _build(gh, rook, 'i = Merge("3\\n4")\n')
+    assert report.startswith("NOT BUILT") and "text of" in report
+    assert _guids(rook) == before
+    assert _build(gh, rook, "i = Merge([3, 4])\n").startswith("BUILT")
+
+
+def test_the_smallest_step_of_a_large_slider_is_not_lost(gh) -> None:
+    rook, program = FakeRook(), "x = Slider(2000000.0, 1999999.0, 2000001.0)\ni = Series(C=x)\n"
+    _build(gh, rook, program)
+    _by_nick(rook, "x").Slider.Value = 2000000.001
+    report = _build(gh, rook, program)
+    assert report.startswith("NOT BUILT") and "2000000.001" in report
+    assert _build(gh, rook, program.replace("2000000.0,", "2000000.001,")).startswith("BUILT")
+
+
+@pytest.mark.parametrize("name, value", [("UseDegrees", True), ("Expression", "x*2"), ("Invert", True), ("Unitize", True), ("Reparameterize", True)])
+def test_a_setting_of_an_input_is_not_lost(gh, name, value) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    setattr(_by_nick(rook, "Series").Params.Input[1], name, value)
+    report = _build(gh, rook, ONE)
+    assert report.startswith("NOT BUILT, the canvas is unchanged") and name in report
+
+
+def test_only_old_leftovers_survive_a_lost_build(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook, ONE)
+    old = rook.doc.stuck = _guids(rook)
+    _build(gh, rook, ONE)
+    rook.doc.stuck, run = set(), _cut_off(rook)
+    _build(gh, rook, ONE)
+    rook.canvas.run = run
+    rook.canvas.sticky.clear()
+    rook.doc.Objects[:] = [o for o in rook.doc.Objects if o.InstanceGuid in old]
+    report = _check(gh)
+    assert "0 of its 2" in report and "2 older" in report and "now shows" not in report
+    assert "Nothing has been built" in _check(gh) and _guids(rook) == old
+
+
+def test_unfinished_parts_that_cannot_be_looked_up_are_not_called_present(gh) -> None:
+    rook = FakeRook()
+    run, find = _cut_off(rook), rook.doc.FindObject
+    _build(gh, rook, ONE)
+    rook.canvas.run = run
+    rook.doc.Objects.clear()
+
+    def fails(*_):
+        raise RuntimeError("busy")
+
+    rook.doc.FindObject = fails
+    report = _check(gh)
+    assert "possibly" in report and "overwrite=True" in report
+    rook.doc.FindObject = find
 
 
 def test_a_long_list_of_values_that_changes_during_the_build_is_noticed(gh) -> None:

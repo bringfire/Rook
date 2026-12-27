@@ -37,6 +37,7 @@ class Goo:
 class _Data:
     def __init__(self, items, sizes=None):
         """sizes: how many of the items are in each branch, if there are several."""
+        self.broken = False
         self.items, self.sizes = items, sizes or ([len(items)] if items else [])
 
     DataCount = property(lambda self: len(self.items))
@@ -44,11 +45,14 @@ class _Data:
     Paths = property(lambda self: ["{%d}" % n for n in range(len(self.sizes))])
 
     def Write(self, chunk):
-        chunk.content = repr([self.sizes, [(x.GetType().Name, x.Value) for x in self.items]])
+        if self.broken:
+            return False  # Grasshopper does not raise here
+        value = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+        chunk.content = repr([self.sizes, [x and (x.GetType().Name, value(x.Value)) for x in self.items]])
         return True
 
-    def AllData(self, _skip):
-        return list(self.items)
+    def AllData(self, skip_nulls):
+        return [x for x in self.items if x is not None or not skip_nulls]
 
     def get_Branch(self, _index):
         return _Branch(self.items)
@@ -71,8 +75,17 @@ class Param:
     def __init__(self, owner, name, items=()):
         self.NickName, self.Sources, self.Recipients = name, _Branch(), _Branch()
         self.InstanceGuid = str(uuid.uuid4())
-        self.VolatileData = _Data(list(items))
+        self.VolatileData, self.type = _Data(list(items)), None  # type: what an input makes of a value, None for anything
         self.Attributes = types.SimpleNamespace(GetTopLevel=types.SimpleNamespace(DocObject=owner))
+
+
+def _convert(goo, type_name):
+    if type_name is None or goo is None or goo.GetType().Name == type_name:
+        return goo
+    try:
+        return Goo(type_name, float(goo.Value))
+    except ValueError:
+        return None
 
 
 class Obj:
@@ -116,6 +129,19 @@ class Obj:
 
     def RuntimeMessages(self, level):
         return self.errors if level == "error" else []
+
+    def collect(self):
+        """What arrives at the inputs: from the sources, else what is set in the input itself."""
+        if self.kind == "panel":
+            text = getattr(self, "UserText", "")
+            self.VolatileData = _Data([Goo("GH_String", t) for t in ([text] if self.Properties.Multiline else text.split("\n"))])
+        elif self.kind == "slider":
+            self.VolatileData = _Data([Goo("GH_Number", float(self.Slider.Value))])
+        for param in self.Params.Input if self.kind == "component" else ():
+            if param.Sources:
+                param.VolatileData = _Data([_convert(x, param.type) for q in param.Sources for x in q.VolatileData.items])
+            elif isinstance(getattr(param, "PersistentData", None), _Data):
+                param.VolatileData = param.PersistentData
 
     def port(self, side, index):
         return getattr(self.Params, side)[index] if self.kind == "component" else self
@@ -161,6 +187,8 @@ class Document:
         if self.solve_error:
             error, self.solve_error = self.solve_error, None
             raise RuntimeError(error)
+        for obj in sorted(self.Objects, key=lambda o: o.kind == "component"):
+            obj.collect()
         for obj in [o for o in self.Objects if o.dirty or expire_all]:
             if self.interrupted:  # Esc: this and everything after it stays uncalculated
                 break

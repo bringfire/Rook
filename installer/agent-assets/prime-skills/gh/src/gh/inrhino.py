@@ -185,20 +185,27 @@ def outside(ids):
     return W
 
 
-def data(p):
-    """The values set in an input itself. "print" covers all of it, as Grasshopper would save it; the rest is only for showing and comparing."""
-    if not hasattr(p, "PersistentData"): return None
-    D = p.PersistentData; c = GH_IO.Serialization.GH_LooseChunk("data"); D.Write(c)
-    items = list(D.AllData(True)); T = {"GH_Number": float, "GH_Integer": int, "GH_String": str, "GH_Boolean": bool}
-    r = {"print": hashlib.sha1(bytes(bytearray(c.Serialize_Binary()))).hexdigest(), "show": [str(x)[:60] for x in items[:10]], "count": len(items)}
-    if len(items) <= 100 and D.PathCount <= 1 and all(str(x) == "{0}" for x in D.Paths) and all(x is not None and tn(x) in T for x in items):
-        r["plain"] = [T[tn(x)](x.Value) for x in items]     # one plain list, which a program can hold
-    return r
+def saved(D):
+    """A fingerprint of these values as Grasshopper itself would save them: all of them, with their types and branches."""
+    c = GH_IO.Serialization.GH_LooseChunk("data")
+    if not D.Write(c): raise ValueError("Grasshopper could not save these values")
+    return hashlib.sha1(bytes(bytearray(c.Serialize_Binary()))).hexdigest()
+
+
+def shown(D):
+    items = list(D.AllData(False)); n = D.PathCount
+    return (", ".join("null" if x is None else str(x)[:60] for x in items[:10]) or "empty") + (" and %d more" % (len(items) - 10) if len(items) > 10 else "") + (" in %d branches" % n if n > 1 else "")
 
 
 def state(ids):
     """Everything about these components that a user may have changed by hand, apart from their looks. None: it could not be read."""
-    def how(p): return " ".join([str(getattr(p, "DataMapping", "None"))] + [k for k in ("Reverse", "Simplify") if getattr(p, k, False)])
+    def how(p):
+        on = [k for k in ("Reverse", "Simplify", "UseDegrees", "Invert", "Negate", "Reparameterize", "Unitize") if getattr(p, k, False)]
+        x = getattr(p, "Expression", None)
+        return " ".join([str(getattr(p, "DataMapping", "None"))] + on + (["Expression " + str(x)] if x else []))
+    def own(p):
+        D = getattr(p, "PersistentData", None)
+        return {"data": None, "show": "empty"} if D is None else {"data": saved(D), "show": shown(D)}
     def source(q):
         o = owner(q)
         return [str(o.InstanceGuid), [str(p.InstanceGuid) for p in ports(o)[1]].index(str(q.InstanceGuid))]
@@ -209,17 +216,35 @@ def state(ids):
             if o is None: continue
             ins, outs = ports(o); t = tn(o)
             s = {"locked": bool(getattr(o, "Locked", False)), "out": [how(p) for p in outs],
-                 "in": [{"from": [source(q) for q in p.Sources], "how": how(p), "data": data(p)} for p in ins]}
+                 "in": [{"from": [source(q) for q in p.Sources], "how": how(p), **own(p)} for p in ins]}
             if t == "GH_NumberSlider": s["value"] = [float(str(x)) for x in (o.Slider.Value, o.Slider.Minimum, o.Slider.Maximum)]
             elif t == "GH_BooleanToggle": s["value"] = bool(o.Value)
-            elif t == "GH_Panel": s["value"] = str(getattr(o, "UserText", ""))
+            elif t == "GH_Panel": s["value"] = [str(getattr(o, "UserText", "")), bool(o.Properties.Multiline)]
             S[g] = s
         except Exception: S[g] = None
     return S
 
 
 def digest(S):
-    return hashlib.sha1(json.dumps(S, sort_keys=True).encode("utf-8")).hexdigest()
+    bare = {g: s and {**s, "in": [{k: v for k, v in p.items() if k != "show"} for p in s["in"]]} for g, s in S.items()}
+    return hashlib.sha1(json.dumps(bare, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def lost():
+    """Which of the user's changes the new components do not have, compared one by one and exactly. Whatever fails counts as lost."""
+    same = JOB["same"]      # previous component -> the new one with its name, if it is of the same kind
+    was, now = state([g for g, _ in JOB["keep"]]), state(list(JOB["nodes"].values())); L = []
+    for n, (g, what) in enumerate(JOB["keep"]):
+        try:
+            a, b = was[g], now[same[g]]
+            if what[0] == "value": ok = a["value"] == b["value"] if len(what) == 1 else a["value"][what[1]] == b["value"][what[1]]
+            elif what[0] == "from": ok = [[same.get(s), i] for s, i in a["in"][what[1]]["from"]] == b["in"][what[1]]["from"]
+            else:       # values set in the input itself: the same has to arrive at the new input
+                p, q = ports(find(g))[0][what[1]], ports(find(same[g]))[0][what[1]]
+                ok = not list(p.Sources) and saved(p.PersistentData) == saved(q.VolatileData)
+        except Exception: ok = False
+        if not ok: L.append(n)
+    return L
 
 
 def reached(ids, own):
@@ -408,6 +433,8 @@ try:
             for w in JOB["working"]:
                 w = [find(g) for g in w if find(g) is not None]
                 if w and not any(errors(o) for o in w): raise Stop("errors")
+        OUT["lost"] = lost()
+        if OUT["lost"]: raise Stop("lost")
         OUT["left"] = remove(JOB["retire"], "Rook: replace the previous build")
         OUT["state"] = state(list(JOB["nodes"].values()) + OUT["left"])     # to recognise later what the user changed
     OUT["leftover"] = len(OUT["left"] if "left" in OUT else alive(JOB.get("stray", [])))
