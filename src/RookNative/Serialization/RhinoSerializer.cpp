@@ -73,6 +73,8 @@ nlohmann::json SerializeObject(const ObjectSnapshot& obj)
         j["layerLocked"] = obj.layerLocked;
     }
     j["bbox"] = SerializeBBox(obj.bbox);
+    if (!obj.bboxMethod.empty())
+        j["bboxMethod"] = obj.bboxMethod;
 
     if (obj.color.has_value())
         j["color"] = SerializeColor(*obj.color);
@@ -288,6 +290,8 @@ nlohmann::json SerializeGeometryDetailed(const GeometrySnapshot& snap)
         j["layerLocked"] = snap.layerLocked;
     }
     j["bbox"] = SerializeBBox(snap.bbox);
+    if (!snap.bboxMethod.empty())
+        j["bboxMethod"] = snap.bboxMethod;
 
     if (snap.color.has_value())
         j["color"] = SerializeColor(*snap.color);

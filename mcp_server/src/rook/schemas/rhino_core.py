@@ -332,6 +332,9 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
             "object is hidden or its layer is off. Read these before acting: a hidden or "
             "off-layer object cannot be selected, rhino_delete refuses mode hidden unless its "
             "includeHidden is passed, and refuses mode locked or layerLocked always. "
+            "`bbox` fits the visible geometry and `bboxMethod` says how it was read, as in "
+            "rhino_measure_bbox, except for block instances: their box is marked loose_block and "
+            "may be larger than the visible geometry, so use rhino_measure_bbox for their size. "
             "Geometry inside block definitions and worksession reference objects are never listed."
         ),
         inputSchema={
@@ -370,7 +373,8 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
         name="rhino_selection",
         description=(
             "Get currently selected objects in Rhino. Each object carries the same state fields "
-            "as in rhino_objects: mode, layerVisible and layerLocked."
+            "as in rhino_objects (mode, layerVisible and layerLocked) and the same bbox and "
+            "bboxMethod, including loose_block for block instances."
         ),
         inputSchema={"type": "object", "properties": {}, "required": []}
     ),
@@ -448,7 +452,8 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
         description=(
             "Get detailed geometry information for a specific object by ID. The result carries "
             "the same state fields as rhino_objects: mode (normal, locked or hidden; "
-            "instanceDefinition for a block definition's member), layerVisible and layerLocked."
+            "instanceDefinition for a block definition's member), layerVisible and layerLocked, "
+            "and a bbox and bboxMethod as in rhino_measure_bbox, tight for block instances too."
         ),
         inputSchema={
             "type": "object",

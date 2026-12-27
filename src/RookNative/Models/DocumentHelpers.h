@@ -8,6 +8,7 @@
 
 #include "Threading/RequestContext.h"
 #include "Models/Snapshots.h"
+#include "Models/ObjectBounds.h"
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -523,6 +524,23 @@ inline void CaptureObjectState(const CRhinoObject* obj, CRhinoDoc* pDoc, ObjectS
     snap.layerLocked = state.layerLocked;
 }
 
+// --- Object bounds ---
+
+// Fill a snapshot's box and bboxMethod. MUST only be called on the main thread.
+inline void CaptureObjectBounds(const CRhinoObject* obj, BBoxSnapshot& bbox, std::string& method,
+    BlockBounds blocks = BlockBounds::Tight)
+{
+    const ObjectBounds bounds = ReadObjectBounds(obj, blocks);
+    method = bounds.method;
+    if (bounds.box.IsValid())
+    {
+        const ON_3dPoint& lo = bounds.box.m_min;
+        const ON_3dPoint& hi = bounds.box.m_max;
+        bbox.min = { RoundTo(lo.x, 4), RoundTo(lo.y, 4), RoundTo(lo.z, 4) };
+        bbox.max = { RoundTo(hi.x, 4), RoundTo(hi.y, 4), RoundTo(hi.z, 4) };
+    }
+}
+
 // --- Object snapshot capture ---
 
 // Capture an ObjectSnapshot from a CRhinoObject on the main thread.
@@ -558,12 +576,9 @@ inline ObjectSnapshot CaptureObjectSnapshot(const CRhinoObject* obj, CRhinoDoc* 
     }
     CaptureObjectState(obj, pDoc, snap);
 
-    ON_BoundingBox bbox = obj->BoundingBox();
-    if (bbox.IsValid())
-    {
-        snap.bbox.min = { RoundTo(bbox.m_min.x, 4), RoundTo(bbox.m_min.y, 4), RoundTo(bbox.m_min.z, 4) };
-        snap.bbox.max = { RoundTo(bbox.m_max.x, 4), RoundTo(bbox.m_max.y, 4), RoundTo(bbox.m_max.z, 4) };
-    }
+    // A listing can hold hundreds of instances of large blocks, so they keep
+    // their own box here and are marked loose_block.
+    CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod, BlockBounds::Loose);
 
     if (obj->Attributes().ColorSource() == ON::color_from_object)
     {

@@ -97,8 +97,8 @@ void HandleMeasureDistance(const httplib::Request& req, httplib::Response& res)
         const CRhinoObject* obj2 = LookupObjectOrThrow(pDoc, toUuid);
 
         // Bounding-box approximation (matching C# behavior)
-        ON_BoundingBox bb1 = obj1->BoundingBox();
-        ON_BoundingBox bb2 = obj2->BoundingBox();
+        ON_BoundingBox bb1 = ReadObjectBounds(obj1).box;
+        ON_BoundingBox bb2 = ReadObjectBounds(obj2).box;
         ON_3dPoint cp1 = bb1.ClosestPoint(bb2.Center());
         ON_3dPoint cp2 = bb2.ClosestPoint(bb1.Center());
         double distance = cp1.DistanceTo(cp2);
@@ -107,6 +107,7 @@ void HandleMeasureDistance(const httplib::Request& req, httplib::Response& res)
         data["distance"] = RoundTo(distance, 6);
         data["closestPointOnFrom"] = PointToJson(cp1);
         data["closestPointOnTo"] = PointToJson(cp2);
+        data["method"] = "bounding_box_approximation";
         return data;
     });
 
@@ -356,7 +357,8 @@ void HandleMeasureBbox(const httplib::Request& req, httplib::Response& res)
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         const CRhinoObject* obj = LookupObjectOrThrow(pDoc, uuid);
 
-        ON_BoundingBox bbox = obj->BoundingBox();
+        const ObjectBounds bounds = ReadObjectBounds(obj);
+        const ON_BoundingBox& bbox = bounds.box;
         if (!bbox.IsValid())
             throw std::invalid_argument("Object has no valid bounding box");
 
@@ -368,6 +370,7 @@ void HandleMeasureBbox(const httplib::Request& req, httplib::Response& res)
         data["width"] = RoundTo(fabs(diag.x), 6);
         data["depth"] = RoundTo(fabs(diag.y), 6);
         data["height"] = RoundTo(fabs(diag.z), 6);
+        data["bboxMethod"] = bounds.method;
         data["id"] = idStr;
         return data;
     });
@@ -483,7 +486,7 @@ void HandleMeasureCentroid(const httplib::Request& req, httplib::Response& res)
         // Final fallback: bounding box center
         if (!centroid.IsValid())
         {
-            ON_BoundingBox bbox = obj->BoundingBox();
+            const ON_BoundingBox bbox = ReadObjectBounds(obj).box;
             if (bbox.IsValid())
                 centroid = bbox.Center();
             else
