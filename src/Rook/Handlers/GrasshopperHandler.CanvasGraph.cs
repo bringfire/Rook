@@ -136,7 +136,7 @@ namespace Rook.Handlers
                         // Skip objects with inaccessible InstanceGuid (corrupted, placeholder, etc.)
                     }
                 }
-                var epoch = _idRegistry.Rebuild(objectGuids);
+                var epoch = _idRegistry.Rebuild(objectGuids, gh.Document);
 
                 // Phase 2: Single pass — classify objects, extract components, groups, relays
                 var components = new List<object>();
@@ -326,18 +326,19 @@ namespace Rook.Handlers
                 }
 
                 // Build document info
-                string? docName = null, docPath = null;
+                string? docName = null, docPath = null, runtimeId = null;
                 try
                 {
                     docName = gh.Document.GetType().GetProperty("DisplayName")?.GetValue(gh.Document)?.ToString();
                     docPath = gh.Document.GetType().GetProperty("FilePath")?.GetValue(gh.Document)?.ToString();
+                    runtimeId = gh.Document.GetType().GetProperty("RuntimeID")?.GetValue(gh.Document)?.ToString();
                 }
                 catch { }
 
                 var snapshot = new Dictionary<string, object?>
                 {
                     ["version"] = "1.0.0",
-                    ["document"] = new { name = docName ?? "untitled", path = docPath ?? "" },
+                    ["document"] = new { name = docName ?? "untitled", path = docPath ?? "", runtime_id = runtimeId },
                     ["epoch"] = epoch,
                     ["components"] = components,
                     ["flows"] = flows
@@ -1059,6 +1060,18 @@ namespace Rook.Handlers
                         current_epoch = _idRegistry.Epoch,
                         requested_epoch = requestedEpoch,
                         message = "Canvas has changed since last snapshot. Call gh_snapshot first."
+                    }
+                };
+            }
+            if (!_idRegistry.IsFor(gh.Document!))
+            {
+                return new ApiResponse
+                {
+                    Success = false,
+                    Data = new
+                    {
+                        error = "gh_target_changed",
+                        message = "Another Grasshopper document is active than the one gh_snapshot last read. It may be another open copy of the same file. Nothing was changed. If the active document is the right one, call gh_snapshot again."
                     }
                 };
             }

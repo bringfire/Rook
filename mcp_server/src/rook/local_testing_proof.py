@@ -2434,8 +2434,17 @@ async def _run_slow_chirp_smoke_mutation(
     }
 
 
+# NativeGhBridgeRegistrar.RunOnUiThread writes the last two. The first is from older plug-ins.
+_CALLBACK_TIMEOUTS = (
+    "GH callback request timed out.",
+    "GH callback request timed out. It never started, so nothing was changed, and it will not run later.",
+    "GH callback request timed out. It had already started and may still finish. "
+    "Read the current state before retrying (gh_snapshot for Grasshopper).",
+)
+
+
 def _is_retryable_slow_inspection_timeout(response: Any) -> bool:
-    return response == {"success": False, "data": "GH callback request timed out."}
+    return response in [{"success": False, "data": text} for text in _CALLBACK_TIMEOUTS]
 
 
 async def run_live_smoke(

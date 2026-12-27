@@ -23,13 +23,24 @@ namespace Rook.Handlers
         /// </summary>
         public int Epoch { get; private set; }
 
+        private WeakReference<object>? _document;
+
+        /// <summary>
+        /// Whether the last Rebuild read this very document. Compares the open document itself, because
+        /// two open copies of one file share their DocumentID and every InstanceGuid.
+        /// True if there was no Rebuild yet.
+        /// </summary>
+        public bool IsFor(object document) =>
+            _document == null || (_document.TryGetTarget(out var known) && ReferenceEquals(known, document));
+
         /// <summary>
         /// Rebuild active mappings from current document objects.
         /// Reuses cached IDs for known GUIDs (session stability).
         /// Returns the new epoch.
         /// </summary>
-        public int Rebuild(IEnumerable<(Guid guid, bool isGroup)> objects)
+        public int Rebuild(IEnumerable<(Guid guid, bool isGroup)> objects, object document)
         {
+            _document = new WeakReference<object>(document);
             _shortToGuid.Clear();
             _guidToShort.Clear();
 
@@ -99,6 +110,7 @@ namespace Rook.Handlers
             _nextComponentId = 1;
             _nextGroupId = 1;
             Epoch = 0;
+            _document = null;
         }
     }
 }

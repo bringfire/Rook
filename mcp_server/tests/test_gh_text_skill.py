@@ -38,6 +38,8 @@ class FakeRook:
 
     def __init__(self, *own_work, locked=True):
         self.canvas, self.locked, self.pages = Canvas(Document()), locked, []
+        self.old_companion = False  # it cannot tell two open copies of one file apart
+        self.snapshotted = self.before_snapshot = None
         self.too_large = None  # more components than this do not fit into one answer
         self.edits, self.scripts, self.edit_fault, self.before_edit, self.after_edit = [], [], None, None, None
         for obj in own_work:
@@ -59,14 +61,20 @@ class FakeRook:
             if self.edit_fault == "snapshot":
                 self.edit_fault = None
                 return {"success": False, "error": "timed out"}
+            if self.before_snapshot:
+                self.before_snapshot()
+            self.snapshotted = self.doc
             locked = {"ghDocumentId": self.doc.DocumentID} if self.locked else {}
-            return {"success": True, "data": {"epoch": 1, **locked}}
+            runtime = {} if self.old_companion else {"runtime_id": str(self.doc.RuntimeID)}
+            return {"success": True, "data": {"epoch": 1, "document": {"name": "untitled", "path": "", **runtime}, **locked}}
         if name == "gh_edit":
             if self.locked and "expectedGhDocumentId" not in args:
                 return {"success": False, "error": "gh_target_required"}
             if self.before_edit:
                 self.before_edit()
             if self.locked and args["expectedGhDocumentId"] != self.doc.DocumentID:
+                return {"success": False, "data": {"error": "gh_target_changed"}}
+            if not self.old_companion and self.snapshotted not in (None, self.doc):
                 return {"success": False, "data": {"error": "gh_target_changed"}}
             r = self._edit(args)
             if self.after_edit:
@@ -281,8 +289,9 @@ def test_a_document_switched_during_the_build_is_not_touched(gh) -> None:
 
 
 def test_a_switch_to_a_saved_copy_and_back_leaves_both_alone(gh) -> None:
-    """Rook's own check cannot tell the copy from the original: they share the document id."""
+    """An older companion cannot tell the copy from the original: they share the document id."""
     rook = FakeRook()
+    rook.old_companion = True
     _build(gh, rook)
     first, copy = rook.doc, Document(rook.doc.DocumentID, runtime_id=1)
     theirs = copy.add(Obj("panel", "in the copy"))
@@ -294,6 +303,20 @@ def test_a_switch_to_a_saved_copy_and_back_leaves_both_alone(gh) -> None:
     assert report.startswith("NOT BUILT. This did not touch the previous build.") and "another open copy of this file: 4" in report
     assert _guids(rook) == before
     assert theirs in copy.Objects and len(copy.Objects) == 5
+
+
+@pytest.mark.parametrize("locked", [True, False])
+@pytest.mark.parametrize("moment", ["before_snapshot", "before_edit"])
+def test_nothing_is_built_in_another_open_copy_of_the_file(gh, moment, locked) -> None:
+    rook = FakeRook(locked=locked)
+    _build(gh, rook)
+    first, copy = rook.doc, Document(rook.doc.DocumentID, runtime_id=1)
+    before, edits = _guids(rook), len(rook.edits)
+    setattr(rook, moment, lambda: setattr(rook.canvas, "document", copy))
+
+    report = _build(gh, rook)
+    assert report.startswith("NOT BUILT") and "Another Grasshopper document became active" in report
+    assert copy.Objects == [] and {o.InstanceGuid for o in first.Objects} == before and len(rook.edits) == edits
 
 
 @pytest.mark.parametrize("lost", ["component", "wire"])
@@ -1593,6 +1616,38 @@ def test_a_discard_that_runs_late_removes_nothing(gh, monkeypatch) -> None:
     _ten_minutes_later(monkeypatch)
     release()
     assert _guids(rook) == before
+
+
+def _starts_late(rook, kind):
+    """Rhino gets to this script too late, but its answer still arrives."""
+    run = rook.canvas.run
+    rook.canvas.run = lambda code: run(re.sub(r'"until": [\d.]+', '"until": 0', code) if f'"{kind}": ' in code else code)
+
+
+def test_a_late_look_says_that_nothing_was_done(gh) -> None:
+    rook = FakeRook()
+    _starts_late(rook, "begin")
+    report = _build(gh, rook)
+    assert report.startswith("NOT BUILT") and "Rhino was busy" in report
+    assert rook.doc.Objects == [] and not rook.edits
+
+
+def test_a_late_trial_says_that_nothing_was_tried(gh) -> None:
+    rook = FakeRook()
+    _build(gh, rook)
+    _starts_late(rook, "set")
+    report = _check(gh, set={"count": 3})
+    assert report.startswith("NOT TRIED, nothing was changed.") and "Rhino was busy" in report and "NOT KNOWN" not in report
+    assert _by_nick(rook, "count").Slider.Value == 5
+
+
+def test_a_late_discard_says_that_the_parts_are_still_there(gh) -> None:
+    rook = FakeRook()
+    rook.edit_fault = "wire"
+    _starts_late(rook, "discard")
+    report = _build(gh, rook)
+    assert "still on the canvas" in report and "NOT KNOWN" not in report
+    assert len(rook.doc.Objects) == 4
 
 
 def test_a_wire_into_an_unfinished_build_is_not_lost(gh) -> None:

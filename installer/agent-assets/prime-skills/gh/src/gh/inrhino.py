@@ -1,5 +1,5 @@
 # Runs inside Rhino through rhino_execute. JOB is filled in by gh/__init__.py.
-import clr, decimal, hashlib, json, math, traceback, scriptcontext
+import clr, decimal, hashlib, json, math, time, traceback, scriptcontext
 clr.AddReference("Grasshopper"); clr.AddReference("GH_IO")
 import Grasshopper as G, GH_IO, Rhino, System
 import Rhino.Geometry as rg
@@ -403,6 +403,7 @@ RESULTS = scriptcontext.sticky.setdefault("rook_gh_results", {})
 UNKNOWN = '{"stop": "unknown"}'
 record = None
 try:
+    if time.time() > JOB["until"]: raise Stop("late")       # it waited in Rhino's queue, and nobody waits for it any more
     if "step" in JOB:
         if RESULTS.get(JOB["step"]) != "waiting": raise Stop("spent")      # it ran before, or was called off
         record = JOB["step"]; RESULTS[record] = UNKNOWN
