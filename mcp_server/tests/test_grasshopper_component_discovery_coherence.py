@@ -308,6 +308,29 @@ async def test_library_search_rejects_each_invalid_evidence_field_without_raisin
     assert result == {"success": False, "data": "Malformed gh_library response"}
 
 
+def test_batch_component_info_accepts_the_document_stamp_of_a_locked_target():
+    """The companion stamps ghDocumentId on every answer when Rook is locked to one document."""
+    host = _host_batch([_compiled_success("name", "Area")])
+    host["data"]["ghDocumentId"] = "11111111-2222-3333-4444-555555555555"
+
+    result = server._project_gh_batch_component_info_result("name", ["Area"], host)
+
+    assert result["success"] is True
+    assert result["data"]["ghDocumentId"] == "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.mark.parametrize(
+    "extra", [{"ghDocumentId": "not-a-guid"}, {"ghDocumentId": None}, {"unexpected": 1}]
+)
+def test_batch_component_info_still_rejects_a_bad_stamp_or_unknown_field(extra):
+    host = _host_batch([_compiled_success("name", "Area")])
+    host["data"].update(extra)
+
+    assert server._project_gh_batch_component_info_result("name", ["Area"], host) == {
+        "success": False, "data": "Malformed gh_batch_component_info response",
+    }
+
+
 def test_shared_ambiguity_fixture_passes_only_ambiguity_projection():
     candidate = SHARED_CANDIDATE_FIXTURES["ambiguity"]
     host = _host_batch(

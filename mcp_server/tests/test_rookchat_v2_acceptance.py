@@ -155,6 +155,8 @@ class MockOpenAiProvider:
             index = len(self.requests)
             self.requests.append({"headers": headers, "body": body})
         action = self._responder(index, body, headers)
+        if action["type"] == "refuse":
+            return web.json_response({"error": {"message": action["message"]}}, status=400)
         if action["type"] == "hold":
             response = web.StreamResponse(
                 status=200,
@@ -243,6 +245,17 @@ def _sse_chunks_for_action(action: dict[str, Any]) -> list[str]:
             "model": "mock-v2",
             "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+        }
+    elif kind == "reasoning_cut_off":
+        base = {"id": "chatcmpl-cut", "object": "chat.completion.chunk", "created": 1, "model": "mock-v2"}
+        first = {
+            **base,
+            "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": action["content"]}, "finish_reason": None}],
+        }
+        end = {
+            **base,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4096, "total_tokens": 4108},
         }
     else:
         raise ValueError(f"Unsupported mock action type: {kind!r}")
@@ -725,6 +738,120 @@ async def test_m4_offline_clean_profile_kernel_goal_mcp_and_zero_drift(
         provisioned_v2_runtime.kernel_lock_sha256,
     )
     assert verified_kernel_after["kernelPythonVersion"] == "3.11.9"
+
+
+@pytest.mark.asyncio
+async def test_the_grasshopper_skill_works_in_the_real_kernel(
+    provisioned_v2_runtime: ProvisionedV2Runtime,
+    tmp_path: Path,
+) -> None:
+    """`import gh` must work with only the packaged files, and must reach Rook."""
+    contract = prime_runtime.load_and_verify_runtime(
+        provisioned_v2_runtime.prime_root, provisioned_v2_runtime.runtime_id
+    )
+    if contract.grasshopper_skill_path is None:
+        message = "Staged v2 payload was packaged without the Grasshopper skill"
+        if os.environ.get("ROOK_ACCEPTANCE_REQUIRE_LIVE") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    data_dir = tmp_path / "data"
+    base_env = _isolated_base_env(tmp_path / "isolated", provisioned_v2_runtime.install_dir, data_dir)
+    code = (
+        "import gh\n"
+        "print('GH_FILE=' + gh.__file__)\n"
+        "print(await gh.build('i = 1 +'))\n"
+        "r = await gh._call('rook_tools_read', {'name': 'gh_status'})\n"
+        "print('ROOK_ANSWERED=' + str(r.get('name') == 'gh_status' and r['input_schema']['type'] == 'object'))\n"
+    )
+
+    def responder(_index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        if not any(m.get("role") == "tool" for m in body["messages"]):
+            return {"type": "tool_call", "id": "call_gh", "name": "ipython", "arguments": {"code": code}}
+        return {"type": "text", "content": "GH_DONE"}
+
+    provider = MockOpenAiProvider(responder)
+    await provider.start()
+    chat_mgr = None
+    try:
+        _write_local_gw_config(data_dir, provider)
+        _, chat_mgr, _ = _build_stack(
+            provisioned_v2_runtime.prime_root,
+            data_dir,
+            base_env,
+            rhino_pid=os.getpid(),
+            service_instance_id="gh-skill",
+        )
+        view = await chat_mgr.create(CreateConversationRequest(_binding(), None, None, None))
+        result, _ = await _run_turn_with_timeout(chat_mgr, view.conversation_id, "Use gh.")
+        assert result.outcome == "settled"
+        system = _messages_text([m for m in provider.requests[0]["body"]["messages"] if m["role"] == "system"])
+        assert "# RookChat Operating Contract" in system
+        assert "# Grasshopper from a text program" in system
+        output = _messages_text([m for m in provider.requests[-1]["body"]["messages"] if m["role"] == "tool"])
+        assert str(contract.grasshopper_skill_path).lower() in output.lower()
+        assert "NOT BUILT, the canvas is unchanged." in output
+        assert "ROOK_ANSWERED=True" in output
+    finally:
+        if chat_mgr is not None:
+            await chat_mgr.shutdown()
+        await provider.stop()
+    # Running it must not have changed the sealed package.
+    prime_runtime.load_and_verify_runtime(provisioned_v2_runtime.prime_root, provisioned_v2_runtime.runtime_id)
+
+
+@pytest.mark.asyncio
+async def test_local_model_cut_off_while_thinking_can_be_continued(
+    provisioned_v2_runtime: ProvisionedV2Runtime,
+    tmp_path: Path,
+) -> None:
+    """Ollama refuses a replayed assistant message whose content is null.
+
+    Prime replays a turn that ended while the model was still only thinking. The
+    stand-in below refuses it exactly as Ollama does, so the follow-up message
+    settles only when RookChat makes Prime send an empty string instead.
+    """
+    data_dir = tmp_path / "data"
+    base_env = _isolated_base_env(tmp_path / "isolated", provisioned_v2_runtime.install_dir, data_dir)
+
+    def responder(index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        if any(
+            m["role"] == "assistant" and m.get("content") is None and not m.get("tool_calls")
+            for m in body["messages"]
+        ):
+            return {"type": "refuse", "message": "invalid message content type: <nil>"}
+        if index == 0:
+            return {"type": "reasoning_cut_off", "content": "UNFINISHED_THOUGHT"}
+        return {"type": "text", "content": "CONTINUED_AFTER_CUTOFF"}
+
+    provider = MockOpenAiProvider(responder)
+    await provider.start()
+    chat_mgr = None
+    try:
+        prime_config = _write_local_gw_config(data_dir, provider)
+        models = json.loads((prime_config / "models.json").read_text(encoding="utf-8"))
+        models["providers"]["local-gw"]["models"][0]["reasoning"] = True
+        (prime_config / "models.json").write_text(json.dumps(models), encoding="utf-8")
+        _, chat_mgr, _ = _build_stack(
+            provisioned_v2_runtime.prime_root,
+            data_dir,
+            base_env,
+            rhino_pid=os.getpid(),
+            service_instance_id="cut-off-thinking",
+        )
+        view = await chat_mgr.create(CreateConversationRequest(_binding(), None, None, None))
+        await _run_turn_with_timeout(chat_mgr, view.conversation_id, "Think for a long time.")
+        result, sink = await _run_turn_with_timeout(chat_mgr, view.conversation_id, "continue")
+
+        assert "CONTINUED_AFTER_CUTOFF" in sink.assistant_text()
+        assert result.outcome == "settled"
+        replayed = [m for m in provider.requests[-1]["body"]["messages"] if m["role"] == "assistant"]
+        assert replayed[0]["content"] == ""
+        assert replayed[0]["reasoning"] == "UNFINISHED_THOUGHT"
+        admit_configuration_storage(prime_config)
+    finally:
+        if chat_mgr is not None:
+            await chat_mgr.shutdown()
+        await provider.stop()
 
 
 @pytest.mark.asyncio

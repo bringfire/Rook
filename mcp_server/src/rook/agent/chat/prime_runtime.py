@@ -143,6 +143,8 @@ class PrimeRuntimeContract:
     kernel_lock_sha256: str | None = None
     kernel_python_version: str | None = None
     kernel_python_path: Path | None = None
+    grasshopper_skill_path: Path | None = None
+    grasshopper_skill_system_prompt: str | None = None
 
 
 def supports_configuration(contract: PrimeRuntimeContract) -> bool:
@@ -300,6 +302,10 @@ def load_and_verify_runtime(install_root: Path, runtime_id: str) -> PrimeRuntime
             kernel_lock_sha256=kernel_lock_sha256,
             kernel_python_version=kernel_env["kernelPythonVersion"],
             kernel_python_path=kernel_python,
+            grasshopper_skill_path=(
+                root / "skills/gh" if verified.grasshopper_skill_system_prompt is not None else None
+            ),
+            grasshopper_skill_system_prompt=verified.grasshopper_skill_system_prompt,
         )
     raise RuntimeUnavailable("runtime field schemaVersion is unsupported")
 
@@ -339,6 +345,11 @@ def build_prime_argv(
     if contract.schema_version == 2:
         if not daemon_socket or not isinstance(daemon_socket, str):
             raise PrimeLaunchError("daemon_socket_required")
+        skills = ["--skill", str(contract.goal_skill_path), "--skill", str(contract.rook_skill_path)]
+        system_prompt = contract.rook_skill_system_prompt
+        if contract.grasshopper_skill_path is not None:
+            skills += ["--skill", str(contract.grasshopper_skill_path)]
+            system_prompt += "\n" + contract.grasshopper_skill_system_prompt
         values = [
             str(contract.executable_path),
             "--mode",
@@ -350,12 +361,9 @@ def build_prime_argv(
             "--no-skills",
             "--no-prompt-templates",
             "--no-context-files",
-            "--skill",
-            str(contract.goal_skill_path),
-            "--skill",
-            str(contract.rook_skill_path),
+            *skills,
             "--append-system-prompt",
-            contract.rook_skill_system_prompt,
+            system_prompt,
             "--resume",
             str(session_path),
         ]

@@ -58,6 +58,8 @@ Treat truthful no-op results as no-ops, not mutations. Retain authentic receipt
 identity, wait for readiness when required, and use receipt-fenced observations
 for mutation evidence. Never replay an ambiguous mutation. Load
 `references/receipts-and-evidence.md` through IPython when a task mutates Rook.
+The report of `gh.build` or `gh.check` is such evidence without a receipt: the
+`gh` skill solves the definition and reads the result in one step.
 
 For Grasshopper-specific work, load `references/grasshopper.md` through IPython
 when relevant. Preserve useful existing work and verify the active document

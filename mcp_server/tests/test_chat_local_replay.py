@@ -1,0 +1,286 @@
+"""Local model servers must never be sent an assistant message with null content."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from rook.agent.chat.configuration_storage import admit_configuration_storage
+from rook.agent.chat import local_replay
+from rook.agent.chat.local_replay import config_lock_path, ensure_local_replay
+
+FLAG = "requiresAssistantAfterToolResult"
+
+
+def _config(tmp_path: Path, providers: dict) -> tuple[Path, Path]:
+    config = tmp_path / "prime-config"
+    admit_configuration_storage(config)
+    config.mkdir(exist_ok=True)
+    (config / "models.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+    return config, tmp_path / "locks"
+
+
+def _provider(url: str, **extra) -> dict:
+    return {"baseUrl": url, "api": "openai-completions", "models": [{"id": "m"}], **extra}
+
+
+def _saved(config: Path) -> dict:
+    return json.loads((config / "models.json").read_text(encoding="utf-8"))["providers"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:1234/v1",
+        "http://[::1]:8080/v1",
+        "http://192.168.1.20:11434/v1",
+        "http://studio.local:8000/v1",
+        "http://macbook:11434/v1",
+    ],
+)
+def test_local_servers_get_the_setting_and_keep_everything_else(tmp_path, url):
+    entry = _provider(url, headers={"X-Test": "kept"}, compat={"supportsReasoningEffort": True})
+    config, locks = _config(tmp_path, {"p": entry})
+
+    assert ensure_local_replay(config, locks) is True
+
+    saved = _saved(config)["p"]
+    assert saved.pop("compat") == {"supportsReasoningEffort": True, FLAG: True}
+    assert saved == {k: v for k, v in entry.items() if k != "compat"}
+    admit_configuration_storage(config)
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+    assert list(locks.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _provider("https://openrouter.ai/api/v1"),
+        _provider("https://api.example.com/v1"),
+        {**_provider("http://127.0.0.1:9/v1"), "api": "anthropic-messages"},
+        _provider("http://127.0.0.1:11434/v1", compat={FLAG: False}),
+        _provider("http://127.0.0.1:11434/v1", compat={FLAG: True}),
+        _provider("http://127.0.0.1:11434/v1", compat=False),
+        {"models": [{"id": "m"}]},
+        "not an object",
+    ],
+)
+def test_everything_else_is_left_byte_for_byte(tmp_path, entry):
+    config, locks = _config(tmp_path, {"p": entry})
+    before = (config / "models.json").read_bytes()
+
+    assert ensure_local_replay(config, locks) is False
+    assert (config / "models.json").read_bytes() == before
+
+
+# Saving this again would silently drop the first "a".
+TWICE = '{"providers": {"a": {"models": []}, "a": {"api": "openai-completions", "baseUrl": "http://localhost:1/v1"}}}'
+# Python would write this number as Infinity, which is not JSON.
+HUGE = '{"x": 1e400, "providers": {"a": {"api": "openai-completions", "baseUrl": "http://localhost:1/v1"}}}'
+
+
+@pytest.mark.parametrize("text", [None, "", "{broken", "[]", '{"providers": []}', TWICE, HUGE, HUGE.replace("1e400", "1e-400"), HUGE.replace("1e400", "1.5e" + "9" * 23)])
+def test_missing_or_unreadable_settings_are_left_to_prime(tmp_path, text):
+    config, locks = _config(tmp_path, {})
+    path = config / "models.json"
+    path.unlink()
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+
+    assert ensure_local_replay(config, locks) is False
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == text
+
+
+def test_a_save_in_progress_is_never_overwritten(tmp_path):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+
+    assert ensure_local_replay(config, locks, wait_seconds=0.1) is False
+    assert (config / "models.json").read_bytes() == before
+    assert held.is_dir()
+
+
+def test_a_lock_left_by_a_crash_does_not_block_forever(tmp_path):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+    old = time.time() - 60
+    os.utime(held, (old, old))
+
+    assert ensure_local_replay(config, locks, wait_seconds=0.1) is True
+    assert _saved(config)["p"]["compat"][FLAG] is True
+    assert not held.exists()
+
+
+def _during_the_write(monkeypatch, action):
+    """Run `action` after the new text is written but before it replaces models.json."""
+    fsync = os.fsync
+
+    def hook(descriptor):
+        fsync(descriptor)
+        action()
+
+    monkeypatch.setattr(local_replay.os, "fsync", hook)
+
+
+def test_a_save_made_meanwhile_is_kept(tmp_path, monkeypatch):
+    """An editor that ignores Prime's lock can save at any moment."""
+    local = _provider("http://127.0.0.1:11434/v1")
+    config, locks = _config(tmp_path, {"p": local})
+    saves = [json.dumps({"providers": {"p": local, "added": _provider("https://api.example.com/v1")}})]
+    _during_the_write(
+        monkeypatch, lambda: saves and (config / "models.json").write_text(saves.pop(), encoding="utf-8")
+    )
+
+    assert ensure_local_replay(config, locks) is True
+    assert _saved(config)["added"] == _provider("https://api.example.com/v1")
+    assert _saved(config)["p"]["compat"][FLAG] is True
+
+
+def test_a_file_that_keeps_changing_is_left_alone(tmp_path, monkeypatch):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    count = iter(range(100))
+
+    def save():
+        providers = {"p": _provider("http://127.0.0.1:11434/v1"), "n": next(count)}
+        (config / "models.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+
+    _during_the_write(monkeypatch, save)
+    assert ensure_local_replay(config, locks) is False
+    assert "compat" not in _saved(config)["p"]
+    assert next(count) < 5
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+    assert list(locks.iterdir()) == []
+
+
+def test_a_lock_someone_else_took_over_is_respected(tmp_path, monkeypatch):
+    """Prime takes over a lock it finds older than ten seconds, for example after the computer slept."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+    held, late, clock = config_lock_path(config / "models.json", locks), [0.0], time.monotonic
+
+    def taken_over():
+        late[0] = 11.0
+        held.rmdir()
+        held.mkdir()
+
+    monkeypatch.setattr(local_replay.time, "monotonic", lambda: clock() + late[0])
+    _during_the_write(monkeypatch, taken_over)
+    assert ensure_local_replay(config, locks) is False
+    assert (config / "models.json").read_bytes() == before
+    assert held.is_dir()
+
+
+def test_a_fresh_lock_is_not_removed_as_a_stale_one(tmp_path, monkeypatch):
+    """Two processes can see the same old lock. The slower one must not remove the lock the faster one just took."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+    old = time.time() - 60
+    os.utime(held, (old, old))
+    seen, stat = [], Path.stat
+
+    def faster_process_first(self, **kwargs):
+        result = stat(self, **kwargs)
+        if self == held and not seen:
+            seen.append(True)
+            held.rmdir()
+            held.mkdir()
+        return result
+
+    monkeypatch.setattr(Path, "stat", faster_process_first)
+    assert ensure_local_replay(config, locks, wait_seconds=0.1) is False
+    assert (config / "models.json").read_bytes() == before
+    assert [p for p in locks.iterdir()] == [held]
+
+
+def test_a_lock_is_released_only_by_its_owner(tmp_path, monkeypatch):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+    held = config_lock_path(config / "models.json", locks)
+    _during_the_write(monkeypatch, lambda: (held.rmdir(), (tmp_path / "x").mkdir(), held.mkdir()))
+    assert ensure_local_replay(config, locks) is False
+    assert (config / "models.json").read_bytes() == before
+    assert held.is_dir()
+
+
+@pytest.mark.parametrize("atomic", [True, False])
+def test_a_save_in_the_last_instant_is_put_back(tmp_path, monkeypatch, atomic):
+    """After the last comparison, right before the file is replaced."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, theirs, swap, saved = config / "models.json", _provider("http://127.0.0.1:1234/v1"), local_replay._swap, []
+
+    def save_first(*args):
+        if not saved:
+            saved.append(True)
+            text = json.dumps({"providers": {"p": theirs, "added": theirs}})
+            if atomic:
+                (tmp_path / "new").write_text(text, encoding="utf-8")
+                os.replace(tmp_path / "new", path)
+            else:
+                path.write_text(text, encoding="utf-8")
+        return swap(*args)
+
+    monkeypatch.setattr(local_replay, "_swap", save_first)
+    assert ensure_local_replay(config, locks) is True
+    providers = json.loads(path.read_text(encoding="utf-8"))["providers"]
+    assert set(providers) == {"p", "added"}
+    assert all(p["baseUrl"].endswith(":1234/v1") and p["compat"][FLAG] for p in providers.values())
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+
+
+def test_a_swap_that_fails_half_way_leaves_the_file_in_place(tmp_path, monkeypatch):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    before = (config / "models.json").read_bytes()
+
+    def half(path, _new, kept):
+        os.rename(path, kept)
+        raise OSError("moved away, and no further")
+
+    monkeypatch.setattr(local_replay, "_swap", half)
+    assert ensure_local_replay(config, locks) is False
+    assert (config / "models.json").read_bytes() == before
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+
+
+def test_two_saves_in_a_row_leave_the_newest(tmp_path, monkeypatch):
+    """The second one lands while the first is being put back."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, swap, calls = config / "models.json", local_replay._swap, []
+
+    def save_first(*args):
+        calls.append(True)
+        if len(calls) <= 2:
+            path.write_text(json.dumps({"providers": {f"save{len(calls)}": _provider("https://x.example")}}), encoding="utf-8")
+        return swap(*args)
+
+    monkeypatch.setattr(local_replay, "_swap", save_first)
+    ensure_local_replay(config, locks)
+    assert list(json.loads(path.read_text(encoding="utf-8"))["providers"]) == ["save2"]
+    assert [p.name for p in config.iterdir()] == ["models.json"]
+
+
+def test_a_save_that_cannot_be_put_back_is_never_deleted(tmp_path, monkeypatch, caplog):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, swap, calls = config / "models.json", local_replay._swap, []
+
+    def once(*args):
+        calls.append(True)
+        if len(calls) > 1:
+            raise PermissionError("in use")
+        path.write_text(json.dumps({"providers": {"secret-name": _provider("https://x.example")}}), encoding="utf-8")
+        return swap(*args)
+
+    monkeypatch.setattr(local_replay, "_swap", once)
+    assert ensure_local_replay(config, locks) is False
+    kept = [p for p in config.iterdir() if p.name != "models.json"]
+    assert len(kept) == 1 and "secret-name" in kept[0].read_text(encoding="utf-8")
+    assert kept[0].name in caplog.text and "secret-name" not in caplog.text

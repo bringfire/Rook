@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from rook.agent.chat import prime_runtime_artifact as artifact
-from .test_prime_runtime_artifact import PAYLOAD, materialize
+from .test_prime_runtime_artifact import PAYLOAD, PAYLOAD_V2, materialize, materialize_v2
+
+GH_SKILL = {"SKILL.md": b"# GH\n", "pyproject.toml": b"[project]\n", "src/gh/__init__.py": b"# gh\n", "src/gh/inrhino.py": b"# in Rhino\n"}
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -22,7 +24,7 @@ def load_verifier():
     return module
 
 
-def fixture(tmp_path, monkeypatch, *, windows_checkout=False):
+def fixture(tmp_path, monkeypatch, *, windows_checkout=False, gh_skill=None, schema=1):
     module = load_verifier()
     source = tmp_path / "source"
     installed = tmp_path / "Rook/app"
@@ -44,6 +46,11 @@ def fixture(tmp_path, monkeypatch, *, windows_checkout=False):
             path = skill / name.removeprefix("skills/rook-full/")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+    for name, data in GH_SKILL.items():
+        path = source / "installer/agent-assets/prime-skills/gh" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (source / ".gitignore").write_text("__pycache__/\n")
     (source / "mcp_server/pyproject.toml").write_text('[project]\nversion="1.2.3"\n')
     subprocess.run(["git", "init", "-q", str(source)], check=True)
     subprocess.run(["git", "-C", str(source), "config", "core.autocrlf", "true" if windows_checkout else "false"], check=True)
@@ -57,7 +64,17 @@ def fixture(tmp_path, monkeypatch, *, windows_checkout=False):
         subprocess.run(["git", "-C", str(source), "checkout-index", "--", "mcp_server/src/rook/__main__.py"], check=True)
     (installed / "mcp_server").mkdir(parents=True)
     shutil.copytree(package, site / "rook")
-    incoming, runtime_id = materialize(installed / "prime/.incoming/fixture")
+    files = {f"skills/gh/{name}": data for name, data in (gh_skill or {}).items()}
+    if schema == 1:
+        incoming, runtime_id = materialize(installed / "prime/.incoming/fixture", {**PAYLOAD, **files})
+    else:
+        rook_skill = {name: data for name, data in PAYLOAD.items() if name.startswith("skills/rook-full/")}
+        others = {name: data for name, data in PAYLOAD_V2.items() if not name.startswith("skills/rook-full/")}
+        incoming, runtime_id = materialize_v2(installed / "prime/.incoming/fixture", {**others, **rook_skill, **files})
+        kernel = installed / "prime/kernel-venvs" / ("B" * 64)
+        (kernel / "Scripts").mkdir(parents=True)
+        (kernel / "Scripts/python.exe").write_bytes(b"fixture")
+        artifact.write_kernel_env_manifest(kernel, kernel_env_id="B" * 64, kernel_lock_sha256="C" * 64)
     artifact.promote_incoming_runtime(incoming, installed / "prime")
     (installed / "python-runtime-manifest.json").write_text(json.dumps({"rook_git_sha": commit, "release_version": "1.2.3"}))
     chat = tmp_path / "plugin/net8.0/RookChatService.json"
@@ -139,6 +156,32 @@ def test_failed_comparison_never_publishes_report(tmp_path, monkeypatch, damage)
     else: Path(origins["serviceOrigin"]).write_bytes(b"stale installed code")
     assert module.main(argv) != 0
     assert not report.exists()
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+@pytest.mark.parametrize(
+    ("changes", "code"), [({}, 0), ({"src/gh/inrhino.py": b"# something else\n"}, 1), ({"src/gh/extra.py": b"# extra\n"}, 1),
+     ({"runtime-manifest.json": b"{}"}, 1)]
+)
+def test_the_installed_grasshopper_skill_must_match_the_source(tmp_path, monkeypatch, capsys, changes, code, schema):
+    module, argv, source, *_, report, _, _, runtime_id = fixture(
+        tmp_path, monkeypatch, gh_skill={**GH_SKILL, **changes}, schema=schema
+    )
+    cache = source / "installer/agent-assets/prime-skills/gh/src/gh/__pycache__"  # left by running the tests
+    cache.mkdir()
+    (cache / "inrhino.pyc").write_bytes(b"cache")
+    assert module.main(argv) == code
+    if code:
+        assert "Grasshopper skill differs" in capsys.readouterr().err
+        assert not report.exists()
+    else:
+        assert json.loads(report.read_bytes())["paths"]["grasshopperSkill"].endswith("gh")
+
+
+def test_a_current_release_without_the_grasshopper_skill_is_refused(tmp_path, monkeypatch, capsys):
+    module, argv, *_ = fixture(tmp_path, monkeypatch, schema=2)
+    assert module.main(argv) == 1
+    assert "Grasshopper skill differs" in capsys.readouterr().err
 
 
 def large_manifest(installed):
