@@ -9,8 +9,10 @@
 //   - CRhinoObject::GetTightBoundingBox() bounds only a Brep's wireframe until
 //     the object has render meshes, so it cuts into curved faces (a drilled
 //     sphere loses a third of its width) and changes once the view is shaded.
-//   - ON_Brep::GetTightBoundingBox() is exact along edges and never too large,
-//     but can miss several percent where a curved face bulges between them.
+//   - ON_Brep::GetTightBoundingBox() can miss several percent where a curved
+//     face bulges between its edges. It also reads any render meshes on the
+//     faces, and once a shaded object has been moved those can make the box too
+//     large, so here it is always given a Brep without meshes.
 //
 // The highest point of a trimmed face in a direction is either on its edges or
 // at a peak of the surface inside the trims. So the box here starts from
@@ -176,9 +178,28 @@ inline void GrowToFacePeaks(const ON_BrepFace& face, const ON_Xform* xform, ON_B
     }
 }
 
+inline bool HasFaceMeshes(const ON_Brep& brep)
+{
+    for (int i = 0; i < brep.m_F.Count(); ++i)
+    {
+        const ON_BrepFace& face = brep.m_F[i];
+        if (face.Mesh(ON::render_mesh) || face.Mesh(ON::analysis_mesh) || face.Mesh(ON::preview_mesh))
+            return true;
+    }
+    return false;
+}
+
 inline bool BrepBox(const ON_Brep& brep, const ON_Xform* xform, ON_BoundingBox& box)
 {
-    if (!brep.GetTightBoundingBox(box, false, xform) || !box.IsValid())
+    // The box must not depend on whether the object has been displayed.
+    ON_Brep unmeshed;
+    const bool meshed = HasFaceMeshes(brep);
+    if (meshed)
+    {
+        unmeshed = brep;
+        unmeshed.DestroyMesh(ON::any_mesh);
+    }
+    if (!(meshed ? unmeshed : brep).GetTightBoundingBox(box, false, xform) || !box.IsValid())
         return false;
     for (int i = 0; i < brep.m_F.Count(); ++i)
     {

@@ -81,3 +81,20 @@ async def test_box_fits_visible_geometry(
         assert box["min"] == pytest.approx(expected_min, abs=0.01), source
         assert box["max"] == pytest.approx(expected_max, abs=0.01), source
         assert method == "tight_geometry", source
+
+
+async def test_box_does_not_change_after_display_and_a_move(fresh_document) -> None:  # noqa: F811
+    made = await _ok("rhino_execute", {"code": _PRELUDE + _DRILLED_SPHERE + """
+object_id = doc.Objects.AddBrep(g)
+move = rg.Transform.Rotation(1.1, rg.Vector3d(0.3, 0.7, 1), rg.Point3d(12, 0, 0))
+_, back = move.TryGetInverse()
+doc.Objects.Transform(object_id, move, True)
+doc.Objects.FindId(object_id).CreateMeshes(
+    rg.MeshType.Render, rg.MeshingParameters.FastRenderMesh, False)
+doc.Objects.Transform(object_id, back, True)
+print(object_id)
+"""})
+    object_id = str(made["output"]).strip().splitlines()[-1]
+    measured = await _ok("rhino_measure_bbox", {"id": object_id})
+    assert measured["min"] == pytest.approx((-10, -10, -_Z), abs=1e-4)
+    assert measured["max"] == pytest.approx((10, 10, _Z), abs=1e-4)

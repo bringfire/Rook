@@ -50,6 +50,14 @@ def test_one_helper_reads_object_bounds() -> None:
         assert f'"{method}"' in body
 
 
+def test_the_box_does_not_depend_on_render_meshes() -> None:
+    # ON_Brep::GetTightBoundingBox also reads the faces' meshes. After a shaded
+    # object was moved, a drilled sphere came out 0.046 too tall.
+    brep_box = _extract_function(_read(BOUNDS), "inline bool BrepBox(")
+    assert brep_box.index("DestroyMesh(ON::any_mesh)") < brep_box.index("GetTightBoundingBox(")
+    assert "(meshed ? unmeshed : brep).GetTightBoundingBox(" in brep_box
+
+
 @pytest.mark.parametrize(
     "path, signature, reader",
     [
