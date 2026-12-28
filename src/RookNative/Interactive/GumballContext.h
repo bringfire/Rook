@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "Models/Snapshots.h"
+
 #include <string>
 #include <vector>
 #include <array>
@@ -68,8 +70,7 @@ struct SelectedObjectSummary
     std::string layer;
 
     // Bounding box
-    std::array<double, 3> bboxMin{};
-    std::array<double, 3> bboxMax{};
+    BBoxSnapshot bbox;
 
     // Geometry-specific (populated where applicable)
     bool isSolid = false;

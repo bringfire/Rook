@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <set>
 #include <string>
 #include <vector>
 #include <array>
@@ -23,8 +24,24 @@ namespace Rook {
 
 // ─── Bounded Tier-1 OBB & Topology Metrics ───────────────────────
 
+// How a box was measured. The world box carries a method of ObjectBounds, or
+// "sdk_block" for Rhino's own box of a block instance. The oriented box carries
+// a method of ObjectBounds, "sample_points" (spans of points sampled from the
+// geometry, which can be too small) or "world_box" (the world box again).
+struct BoxQuality {
+    std::string method;
+    bool sampled = false;  // See ObjectBounds
+    std::string issue;     // Why geometry may lie outside the box
+
+    bool operator!=(const BoxQuality& other) const
+    {
+        return method != other.method || sampled != other.sampled || issue != other.issue;
+    }
+};
+
 struct ObbMetrics {
     bool valid = false;
+    BoxQuality quality;
     std::array<double, 3> extents{ 0.0, 0.0, 0.0 };       // (dMin, dMid, dMax) in model units
     std::array<double, 3> primaryAxis{ 0.0, 0.0, 1.0 };   // canonicalized (z >= 0, +x, +y)
     std::array<double, 3> normalAxis{ 0.0, 0.0, 1.0 };    // canonicalized (z >= 0, +x, +y)
@@ -32,7 +49,9 @@ struct ObbMetrics {
     double normalPitchDeg = 0.0;  // [0, 90] angle between normalAxis and WorldZ
     double yawDeg = 0.0;          // [0, 180) plan azimuth of primaryAxis
     double volume = 0.0;          // dMin * dMid * dMax in model units^3
-    bool idefTruncated = false;   // true if instance-def traversal hit kMaxIdefObjects or kMaxIdefDepth
+    // true if not every member of a block was seen: the traversal hit
+    // kMaxIdefObjects or kMaxIdefDepth, or a member is missing
+    bool idefTruncated = false;
 };
 
 struct TopologyMetrics {
@@ -43,7 +62,9 @@ struct TopologyMetrics {
     bool isSubD = false;
     bool isLocked = false;
     bool sampled = false;
-    bool idefTruncated = false;   // true if instance-def traversal hit kMaxIdefObjects or kMaxIdefDepth
+    // true if not every member of a block was seen: the traversal hit
+    // kMaxIdefObjects or kMaxIdefDepth, or a member is missing
+    bool idefTruncated = false;
     int faceCount = 0;
     bool facePlanarityKnown = false;
     int planarFaceCount = 0;
@@ -62,6 +83,7 @@ struct SceneNode {
     // Bounding box (axis-aligned)
     std::array<double, 3> bboxMin{};
     std::array<double, 3> bboxMax{};
+    BoxQuality bboxQuality;
 
     // Universal metrics
     ShapeMetrics metrics;
@@ -123,6 +145,7 @@ struct SceneGraphSnapshot {
     std::unordered_map<std::string, int> classificationCounts;
     std::unordered_map<std::string, int> relationshipCounts;
     std::string profileName = "general";
+    std::set<std::string> unmeasuredIds;  // Objects without a box: no node, or the node of an earlier state
 };
 
 // ─── Diff ──────────────────────────────────────────────────────
@@ -151,6 +174,7 @@ struct ObjectEvent {
     std::array<double, 3> bboxMin{};
     std::array<double, 3> bboxMax{};
     bool bboxValid = false;
+    BoxQuality bboxQuality;
     double unitScale = 1.0;
     ObbMetrics obb;
     TopologyMetrics topology;
@@ -160,6 +184,7 @@ struct ObjectEvent {
 
 struct ReconcileData {
     std::vector<ObjectEvent> liveObjects;
+    std::set<std::string> unmeasuredIds;  // See SceneGraphSnapshot
     double unitScale = 1.0;
 };
 

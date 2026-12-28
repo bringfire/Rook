@@ -528,9 +528,9 @@ inline void CaptureObjectState(const CRhinoObject* obj, CRhinoDoc* pDoc, ObjectS
 
 // Fill a snapshot's box and how it was read. MUST only be called on the main thread.
 inline void CaptureObjectBounds(const CRhinoObject* obj, BBoxSnapshot& bbox,
-    BlockBounds blocks = BlockBounds::Tight)
+    BlockBounds blocks = BlockBounds::Tight, BoundsWork* work = nullptr)
 {
-    const ObjectBounds bounds = ReadObjectBounds(obj, blocks);
+    const ObjectBounds bounds = ReadObjectBounds(obj, blocks, work);
     bbox.method = bounds.method;
     bbox.sampled = bounds.sampled;
     bbox.issue = bounds.incomplete;

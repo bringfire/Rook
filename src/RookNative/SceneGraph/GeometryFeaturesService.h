@@ -35,6 +35,8 @@ struct GeometryFeatureItem {
     double trueArea = 0.0;
     double obbVolume = 0.0;
     double aabbVolume = 0.0;
+    std::string obbMethod;   // How each box was measured; see BoxQuality
+    std::string aabbMethod;
     bool hasFillRatio = false;
     double fillRatio = 0.0;
     bool hasAabbFillRatio = false;
@@ -244,8 +246,12 @@ private:
             if (nit != snapshot->nodes.end())
             {
                 aabbVol = nit->second.metrics.volume;
+                item.aabbMethod = nit->second.bboxQuality.method;
                 if (nit->second.obb.valid)
+                {
                     obbVol = nit->second.obb.volume;
+                    item.obbMethod = nit->second.obb.quality.method;
+                }
             }
         }
         if (obbVol <= 0.0 || aabbVol <= 0.0)
@@ -258,9 +264,13 @@ private:
                 const double dy = ev.bboxMax[1] - ev.bboxMin[1];
                 const double dz = ev.bboxMax[2] - ev.bboxMin[2];
                 aabbVol = dx * dy * dz;
+                item.aabbMethod = ev.bboxQuality.method;
             }
             if (ev.obb.valid && obbVol <= 0.0)
+            {
                 obbVol = ev.obb.volume;
+                item.obbMethod = ev.obb.quality.method;
+            }
         }
         item.obbVolume = obbVol;
         item.aabbVolume = aabbVol;

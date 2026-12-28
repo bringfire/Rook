@@ -663,7 +663,7 @@ Stored in document string table under 'RookBlock::{blockName}' section.""",
         ),
     Tool(
         name="rhino_block_find_instances",
-        description="Find block instances matching criteria. All filters optional: block name, layer, name pattern (with * wildcards), bounding box region.",
+        description="Find block instances matching criteria. All filters optional: block name, layer, name pattern (with * wildcards), bounding box region. The region matches an instance when the box of its visible geometry meets it. bboxInexactObjects lists instances near the region that have no exact box, with the reason: one whose box is loose may be listed as a match without touching the region, and one without a box or with part of it unread may be missing from the matches.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -800,14 +800,14 @@ Examples:
     ),
     Tool(
         name="rhino_block_link",
-        description="Create a linked block from an external file.",
+        description="Create a block from an external .3dm file. Rhino loads the file, as at a refresh: every kind of object, hidden ones included, with its layers and nested blocks, converted to the document's units. A file with only lights is refused. When it fails, nothing is added.",
         inputSchema={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Path to external file (.3dm)"},
                 "name": {"type": "string", "description": "Block definition name"},
                 "updateType": {"type": "string", "description": "Link type: 'static', 'linked', or 'linkedAndEmbedded' (default 'linked')"},
-                "insertionPoint": _point3_schema("Insertion point [x, y, z] (default [0,0,0])")
+                "insertionPoint": _point3_schema("Where the minimum corner of the file's geometry goes, [x, y, z]. No instance is placed without it. The origin of the definition is the file's model base point (normally its origin), and that is the point rhino_block_insert places")
             },
             "required": ["path", "name"]
         }
@@ -931,6 +931,8 @@ Example execute: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryR
 all instances so the model does not move in world space. Defaults to dry-run.
 Instances, locked and hidden ones included, keep their ids, selection, groups,
 texture mapping and history. Objects inside the definition get new ids.
+selectionNotRestoredCount and selectionNotRestoredIds (first 20) appear only when
+the selection of an instance is not as it was; the rebase itself is still good.
 If a step fails, the change is undone; the error states in `restored` whether the
 document is as it was. Refused, unchanged, while undo is off or a command runs.
 
@@ -979,6 +981,8 @@ that reference it as a nested block. Also compensates any direct document
 instances of the leaf. Defaults to dry-run.
 Those instances, locked and hidden ones included, keep their ids, selection, groups,
 texture mapping and history. Objects inside the rewritten definitions get new ids.
+selectionNotRestoredCount and selectionNotRestoredIds (first 20) appear only when
+the selection of an instance is not as it was; the rebase itself is still good.
 If a step fails, the change is undone; the error states in `restored` whether the
 document is as it was. Refused, unchanged, while undo is off or a command runs.
 A leaf or parent that holds SubDs, text or other types it cannot rewrite is refused,

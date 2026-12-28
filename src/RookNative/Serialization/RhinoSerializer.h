@@ -39,6 +39,7 @@ nlohmann::json SerializeDocument(const DocumentSnapshot& doc);
 // Primitives (reusable)
 nlohmann::json SerializeColor(const ColorSnapshot& color);
 nlohmann::json SerializeBBox(const BBoxSnapshot& bbox);
+void WriteBBoxQuality(nlohmann::json& j, const BBoxSnapshot& bbox);  // How it was read
 nlohmann::json SerializePoint3(const Point3& pt);
 
 // Geometry detail variant visitor — converts GeometryDetail to JSON.

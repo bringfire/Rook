@@ -42,7 +42,9 @@ inline bool HaveObbOrTopoChanges(const ObjectEvent& ev, const SceneNode& existin
         ev.topology.isClosed != existing.topology.isClosed ||
         ev.topology.idefTruncated != existing.topology.idefTruncated ||
         ev.obb.idefTruncated != existing.obb.idefTruncated ||
-        ev.obb.valid != existing.obb.valid)
+        ev.obb.valid != existing.obb.valid ||
+        ev.bboxQuality != existing.bboxQuality ||
+        ev.obb.quality != existing.obb.quality)
     {
         return true;
     }
@@ -277,6 +279,10 @@ ReconcileData CSceneGraph::CaptureReconcileData(CRhinoDoc& doc)
         {
             data.liveObjects.push_back(std::move(ev));
         }
+        else
+        {
+            data.unmeasuredIds.insert(ev.id);
+        }
     }
     return data;
 }
@@ -412,6 +418,7 @@ void CSceneGraph::ClearInternal()
     m_edgesByNode.clear();
     m_rtree = std::make_unique<ON_RTree>();
     m_rtreeIdOrder.clear();
+    m_unmeasuredIds.clear();
     // Flush any pending events so stale events don't survive a clear
     {
         std::lock_guard<std::mutex> lock(m_eventMutex);
@@ -488,7 +495,11 @@ std::string CSceneGraph::GetNodeSummary(const std::string& objectId,
 
     oss << upperLabel << " '" << node.name << "' (" << node.shapeClass
         << ", " << std::fixed << std::setprecision(1)
-        << node.metrics.maxDim << " x " << node.metrics.midDim << " x " << node.metrics.minDim << ")";
+        << node.metrics.maxDim << " x " << node.metrics.midDim << " x " << node.metrics.minDim;
+    const std::string& method = node.bboxQuality.method;
+    if (method == "loose_fallback" || method == "loose_block" || method == "incomplete")
+        oss << " from an approximate box (" << method << ")";
+    oss << ")";
 
     auto edgeIt = snap->edgesByNode.find(objectId);
     if (edgeIt != snap->edgesByNode.end() && !edgeIt->second.empty())
@@ -672,6 +683,11 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
         if (inserted)
             order.push_back(ev.id);
 
+        if (ev.type != ObjectEvent::Type::Deleted && !ev.bboxValid)
+            m_unmeasuredIds.insert(ev.id);
+        else
+            m_unmeasuredIds.erase(ev.id);
+
         if (ev.type == ObjectEvent::Type::Deleted)
         {
             it->second.op = CoalescedOp::Delete;
@@ -794,6 +810,7 @@ void CSceneGraph::ProcessEvents(std::vector<ObjectEvent>& batch)
 int CSceneGraph::ProcessReconcile(const ReconcileData& data)
 {
     m_cachedUnitScale = data.unitScale;
+    m_unmeasuredIds = data.unmeasuredIds;
     int changes = 0;
     std::set<std::string> liveIds;
     // Store IDs instead of raw pointers — unordered_map rehash invalidates pointers
@@ -872,6 +889,7 @@ int CSceneGraph::ProcessReconcile(const ReconcileData& data)
             // per-node removal even with the batch path.
             const int cleared = static_cast<int>(m_nodes.size());
             ClearInternal();
+            m_unmeasuredIds = data.unmeasuredIds;
             changes += cleared;
             // newNodeIds / modifiedInfos collected in Pass 1 now point
             // into m_nodes entries that were just cleared. The create
@@ -953,6 +971,7 @@ SceneNode CSceneGraph::BuildNodeFromEvent(const ObjectEvent& ev)
     node.geometryType = ev.geometryType;
     node.bboxMin = ev.bboxMin;
     node.bboxMax = ev.bboxMax;
+    node.bboxQuality = ev.bboxQuality;
     node.metrics = ComputeMetrics(ev.bboxMin, ev.bboxMax);
     node.obb = ev.obb;
     node.topology = ev.topology;
@@ -1603,6 +1622,7 @@ void CSceneGraph::PublishSnapshot()
         snap->sequence = m_sequence;
     }
     snap->profileName = m_activeProfile.name;
+    snap->unmeasuredIds = m_unmeasuredIds;
 
     // Copy edge index
     for (const auto& [id, edges] : m_edgesByNode)

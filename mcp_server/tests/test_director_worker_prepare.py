@@ -380,6 +380,21 @@ async def test_coverage_incomplete_on_skip(tmp_path):
     assert "setA_member_0001" in str(err)
 
 
+async def test_coverage_incomplete_on_a_member_the_manifest_does_not_have(tmp_path):
+    root = make_package(tmp_path)
+    payload = make_prepare_payload(root)
+    payload["actorSets"][0]["members"].append({
+        "index": 2, "definitionObjectId": "", "created": [],
+        "skipped": [{"occurrencePath": "2", "definitionObjectId": "",
+                     "reason": "null_definition_object"}]})
+    err = await expect_error(
+        dwp.prepare_take({"package_root": str(root)},
+                         call_native=make_fake_native(root, prepare_payload=payload)),
+        "prepare_coverage_incomplete")
+    assert "definition index 2" in str(err)
+    assert "null_definition_object" in str(err)
+
+
 async def test_coverage_incomplete_on_missing_member(tmp_path):
     root = make_package(tmp_path)
     fake = make_fake_native(

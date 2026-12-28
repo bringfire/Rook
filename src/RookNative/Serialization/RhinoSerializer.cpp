@@ -53,15 +53,20 @@ nlohmann::json SerializeBBox(const BBoxSnapshot& b)
 }
 
 // The box with how it was read; see WriteBoundsQuality for live objects.
-void WriteBBox(nlohmann::json& j, const BBoxSnapshot& b)
+void WriteBBoxQuality(nlohmann::json& j, const BBoxSnapshot& b)
 {
-    j["bbox"] = SerializeBBox(b);
     if (!b.method.empty())
         j["bboxMethod"] = b.method;
     if (b.sampled)
         j["bboxSampled"] = true;
     if (!b.issue.empty())
         j["bboxIssue"] = b.issue;
+}
+
+void WriteBBox(nlohmann::json& j, const BBoxSnapshot& b)
+{
+    j["bbox"] = SerializeBBox(b);
+    WriteBBoxQuality(j, b);
 }
 
 nlohmann::json SerializePoint3(const Point3& pt)

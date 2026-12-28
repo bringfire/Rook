@@ -425,9 +425,10 @@ inline BlockBox ReadBlockBox(const CRhinoInstanceDefinition* def, const ON_Xform
 } // namespace BoundsDetail
 
 // The one place a reported object box is read. Pass `work` to share limits and
-// measured blocks between the reads of one request.
+// measured blocks between the reads of one request. Pass `frame`, a change of
+// basis from world coordinates, for the box along other axes than the world's.
 inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks = BlockBounds::Tight,
-                                     BoundsWork* work = nullptr)
+                                     BoundsWork* work = nullptr, const ON_Xform* frame = nullptr)
 {
     ObjectBounds bounds;
     const CRhinoInstanceObject* inst = CRhinoInstanceObject::Cast(obj);
@@ -437,7 +438,8 @@ inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks
         BoundsWork& shared = work ? *work : own;
         shared.members = 0;
         const BoundsDetail::BlockBox block = BoundsDetail::ReadBlockBox(
-            inst->InstanceDefinition(), inst->InstanceXform(), shared);
+            inst->InstanceDefinition(),
+            frame ? *frame * inst->InstanceXform() : inst->InstanceXform(), shared);
         bounds.box = block.box;
         bounds.sampled = block.sampled;
         bounds.incomplete = block.incomplete;
@@ -450,14 +452,14 @@ inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks
     }
     if (const ON_Brep* brep = inst ? nullptr : ON_Brep::Cast(obj->Geometry()))
     {
-        if (BoundsDetail::BrepBox(*brep, nullptr, bounds.box, bounds.sampled))
+        if (BoundsDetail::BrepBox(*brep, frame, bounds.box, bounds.sampled))
         {
             bounds.tight = true;
             bounds.method = "tight_geometry";
             return bounds;
         }
     }
-    else if (!inst && obj->GetTightBoundingBox(bounds.box) && bounds.box.IsValid())
+    else if (!inst && obj->GetTightBoundingBox(bounds.box, false, frame) && bounds.box.IsValid())
     {
         bounds.tight = true;
         bounds.method = "tight_object";
@@ -465,6 +467,8 @@ inline ObjectBounds ReadObjectBounds(const CRhinoObject* obj, BlockBounds blocks
     }
 
     bounds.box = obj->BoundingBox();
+    if (frame && bounds.box.IsValid())
+        bounds.box.Transform(*frame);
     if (bounds.box.IsValid())
         bounds.method = inst ? "loose_block" : "loose_fallback";
     return bounds;

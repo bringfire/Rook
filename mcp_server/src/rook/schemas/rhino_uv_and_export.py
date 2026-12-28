@@ -8,7 +8,7 @@ from mcp.types import Tool
 RHINO_UV_AND_EXPORT_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_apply_uv_box_mapping",
-        description="Apply renderer-independent box UV mapping directly to Breps, Extrusions and Meshes without prompts. Auto orientation uses dominant straight/crease edges in XY; use frame for tilted objects or explicit grain direction. Defaults to a one-meter repeat. Preserves other mapping channels and selection. Inspect returned per-object errors and mapped_count.",
+        description="Apply renderer-independent box UV mapping directly to Breps, Extrusions and Meshes without prompts. Auto orientation uses dominant straight/crease edges in XY; use frame for tilted objects or explicit grain direction. Defaults to a one-meter repeat. Preserves other mapping channels and selection. Inspect returned per-object errors and mapped_count. Sizes and centers are those of the visible geometry; bboxMethod says how each object was measured, as in rhino_measure_bbox.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -50,7 +50,7 @@ RHINO_UV_AND_EXPORT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="rhino_apply_uv_planar_mapping",
-        description="Apply planar UV mapping with plane selection. Auto mode orients to geometry's dominant edge direction. Scale defaults to 1 UV unit = 1 meter (unit-aware).",
+        description="Apply planar UV mapping with plane selection. Auto mode orients to geometry's dominant edge direction. Scale defaults to 1 UV unit = 1 meter (unit-aware). Sizes and centers are those of the visible geometry; bboxMethod says how each object was measured, as in rhino_measure_bbox.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -78,7 +78,7 @@ RHINO_UV_AND_EXPORT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="rhino_apply_uv_cylinder_mapping",
-        description="Apply cylindrical UV mapping. Auto-detects cylinder axis from geometry's longest dimension. Scale defaults to 1 UV unit = 1 meter (unit-aware). Best for columns, pipes, rails, round extrusions.",
+        description="Apply cylindrical UV mapping. Auto-detects cylinder axis from geometry's longest dimension. Scale defaults to 1 UV unit = 1 meter (unit-aware). Best for columns, pipes, rails, round extrusions. Sizes and centers are those of the visible geometry; bboxMethod says how each object was measured, as in rhino_measure_bbox.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -110,7 +110,7 @@ RHINO_UV_AND_EXPORT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="rhino_apply_uv_sphere_mapping",
-        description="Apply spherical UV mapping. Centers sphere on each object's bounding box. Scale defaults to 1 UV unit = 1 meter (unit-aware). Best for domes, balls, organic shapes.",
+        description="Apply spherical UV mapping. Centers sphere on each object's bounding box. Scale defaults to 1 UV unit = 1 meter (unit-aware). Best for domes, balls, organic shapes. Sizes and centers are those of the visible geometry; bboxMethod says how each object was measured, as in rhino_measure_bbox.",
         inputSchema={
             "type": "object",
             "properties": {

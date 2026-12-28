@@ -14,6 +14,7 @@
 #include "Interactive/GumballContext.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
+#include "Serialization/RhinoSerializer.h"
 
 namespace Rook {
 namespace Handlers {
@@ -48,8 +49,9 @@ static nlohmann::json ContextToJson(const GumballContext& ctx)
         o["type"]  = obj.type;
         o["name"]  = obj.name;
         o["layer"] = obj.layer;
-        o["bboxMin"] = obj.bboxMin;
-        o["bboxMax"] = obj.bboxMax;
+        o["bboxMin"] = obj.bbox.valid ? nlohmann::json(obj.bbox.min) : nlohmann::json(nullptr);
+        o["bboxMax"] = obj.bbox.valid ? nlohmann::json(obj.bbox.max) : nlohmann::json(nullptr);
+        Serializer::WriteBBoxQuality(o, obj.bbox);
 
         // Geometry-specific fields (only include non-default values)
         if (obj.type == "Brep" || obj.type == "Extrusion")

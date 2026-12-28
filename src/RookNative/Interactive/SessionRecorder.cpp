@@ -749,9 +749,12 @@ LineageObjectSummary CLineageObserver::CaptureSummary(CRhinoDoc& doc, const CRhi
             s.layerPath = WideToUtf8(wPath);
     }
 
+    // Runs for every object a command adds, deletes or replaces, so it takes the
+    // object's own box and says that it may be too large.
     const ON_BoundingBox bb = obj.BoundingBox();
     if (bb.IsValid())
     {
+        s.bboxMethod = CRhinoInstanceObject::Cast(&obj) ? "loose_block" : "loose_fallback";
         s.bbox = {
             bb.m_min.x, bb.m_min.y, bb.m_min.z,
             bb.m_max.x, bb.m_max.y, bb.m_max.z

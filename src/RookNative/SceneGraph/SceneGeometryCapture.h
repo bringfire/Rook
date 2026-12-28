@@ -370,7 +370,10 @@ inline void GatherInstanceDefinitionPointsRecursive(
     std::vector<ON_3dPoint>& outPts)
 {
     if (!instDef)
+    {
+        outTruncated = true;
         return;
+    }
     if (depth > kMaxIdefDepth || objVisited >= kMaxIdefObjects)
     {
         if (instDef->ObjectCount() > 0)
@@ -385,7 +388,11 @@ inline void GatherInstanceDefinitionPointsRecursive(
     for (; i < nObjs && objVisited < kMaxIdefObjects && outPts.size() < static_cast<size_t>(kMaxPcaVertices); ++i)
     {
         const CRhinoObject* defObj = instDef->Object(i);
-        if (!defObj) continue;
+        if (!defObj || !defObj->Geometry())
+        {
+            outTruncated = true;
+            continue;
+        }
         ++objVisited;
         if (const CRhinoInstanceObject* childInst = CRhinoInstanceObject::Cast(defObj))
         {
@@ -398,7 +405,7 @@ inline void GatherInstanceDefinitionPointsRecursive(
             CollectGeometrySamplePoints(defObj->Geometry(), &localToRootDef, outPts, static_cast<size_t>(kMaxPcaVertices));
         }
     }
-    // Flag strictly object/depth traversal truncation — NOT kMaxPcaVertices point-sampling saturation.
+    // Flag members that were not seen — NOT kMaxPcaVertices point-sampling saturation.
     if (i < nObjs && objVisited >= kMaxIdefObjects)
         outTruncated = true;
 }
@@ -506,10 +513,14 @@ inline void GatherInstanceTopologyRecursive(
     bool& anySolid,
     bool& anyOpenSurface,
     bool& isLocked,
-    bool& outTruncated)
+    bool& outTruncated,
+    bool& outMissing)
 {
     if (!instDef)
+    {
+        outMissing = true;
         return;
+    }
     if (depth > kMaxIdefDepth || objVisited >= kMaxIdefObjects)
     {
         if (instDef->ObjectCount() > 0)
@@ -522,16 +533,19 @@ inline void GatherInstanceTopologyRecursive(
     for (; i < nObjs && objVisited < kMaxIdefObjects; ++i)
     {
         const CRhinoObject* defObj = instDef->Object(i);
-        if (!defObj) continue;
+        if (!defObj || !defObj->Geometry())
+        {
+            outMissing = true;
+            continue;
+        }
         ++objVisited;
         if (const CRhinoInstanceObject* childInst = CRhinoInstanceObject::Cast(defObj))
         {
             GatherInstanceTopologyRecursive(
-                childInst->InstanceDefinition(), depth + 1, objVisited, anySolid, anyOpenSurface, isLocked, outTruncated);
+                childInst->InstanceDefinition(), depth + 1, objVisited, anySolid, anyOpenSurface, isLocked, outTruncated, outMissing);
             continue;
         }
         const ON_Geometry* g = defObj->Geometry();
-        if (!g) continue;
         if (const ON_Brep* b = ON_Brep::Cast(g))
         {
             if (b->IsSolid()) anySolid = true;
@@ -561,7 +575,8 @@ inline void GatherInstanceTopologyRecursive(
         outTruncated = true;
 }
 
-inline void ExtractTopologyMetrics(
+// Returns false if a member of a block is missing or has no geometry.
+inline bool ExtractTopologyMetrics(
     CRhinoDoc& doc,
     const CRhinoObject& obj,
     TopologyMetrics& outTopo)
@@ -581,17 +596,18 @@ inline void ExtractTopologyMetrics(
         bool anyOpenSurface = false;
         bool dummyLocked = false;
         bool idefTruncated = false;
+        bool idefMissing = false;
         int visited = 0;
-        GatherInstanceTopologyRecursive(instObj->InstanceDefinition(), 0, visited, anySolid, anyOpenSurface, dummyLocked, idefTruncated);
+        GatherInstanceTopologyRecursive(instObj->InstanceDefinition(), 0, visited, anySolid, anyOpenSurface, dummyLocked, idefTruncated, idefMissing);
         outTopo.isSolid = anySolid && !anyOpenSurface;
         outTopo.isClosed = outTopo.isSolid;
         outTopo.facePlanarityKnown = false;
-        outTopo.idefTruncated = idefTruncated;
-        return;
+        outTopo.idefTruncated = idefTruncated || idefMissing;
+        return !idefMissing;
     }
 
     const ON_Geometry* geom = obj.Geometry();
-    if (!geom) return;
+    if (!geom) return true;
 
     if (const ON_Extrusion* ext = ON_Extrusion::Cast(geom))
     {
@@ -609,7 +625,7 @@ inline void ExtractTopologyMetrics(
             outTopo.planarFaceRatio = static_cast<double>(pfc) / static_cast<double>(fc);
             outTopo.curvedFaceRatio = static_cast<double>(outTopo.curvedFaceCount) / static_cast<double>(fc);
         }
-        return;
+        return true;
     }
 
     if (const ON_Brep* brep = ON_Brep::Cast(geom))
@@ -635,7 +651,7 @@ inline void ExtractTopologyMetrics(
             outTopo.planarFaceRatio = static_cast<double>(planar) / static_cast<double>(walk);
             outTopo.curvedFaceRatio = static_cast<double>(walk - planar) / static_cast<double>(walk);
         }
-        return;
+        return true;
     }
 
     if (const ON_SubD* subd = ON_SubD::Cast(geom))
@@ -646,7 +662,7 @@ inline void ExtractTopologyMetrics(
         outTopo.isClosed = outTopo.isSolid || (subd->IsManifold(bOri, bBoundary) && !bBoundary);
         outTopo.faceCount = static_cast<int>(subd->FaceCount());
         outTopo.facePlanarityKnown = false;
-        return;
+        return true;
     }
 
     if (const ON_Mesh* mesh = ON_Mesh::Cast(geom))
@@ -655,7 +671,7 @@ inline void ExtractTopologyMetrics(
         outTopo.isClosed = mesh->IsClosed();
         outTopo.faceCount = mesh->m_F.Count();
         outTopo.facePlanarityKnown = false;
-        return;
+        return true;
     }
 
     if (const ON_Surface* srf = ON_Surface::Cast(geom))
@@ -668,7 +684,7 @@ inline void ExtractTopologyMetrics(
         outTopo.curvedFaceCount = 1 - outTopo.planarFaceCount;
         outTopo.planarFaceRatio = static_cast<double>(outTopo.planarFaceCount);
         outTopo.curvedFaceRatio = static_cast<double>(outTopo.curvedFaceCount);
-        return;
+        return true;
     }
 
     if (const ON_Curve* crv = ON_Curve::Cast(geom))
@@ -677,8 +693,9 @@ inline void ExtractTopologyMetrics(
         outTopo.isClosed = crv->IsClosed();
         outTopo.faceCount = 0;
         outTopo.facePlanarityKnown = false;
-        return;
+        return true;
     }
+    return true;
 }
 
 inline void FinalizeObbFromFrameAndSpans(
@@ -719,9 +736,11 @@ inline void FinalizeObbFromFrameAndSpans(
     outObb.volume = outObb.extents[0] * outObb.extents[1] * outObb.extents[2];
 }
 
-inline void FallbackObbFromWorldBBox(const ON_BoundingBox& bb, ObbMetrics& outObb)
+inline void FallbackObbFromWorldBBox(const ObjectBounds& world, ObbMetrics& outObb)
 {
+    const ON_BoundingBox& bb = world.box;
     if (!bb.IsValid()) return;
+    outObb.quality = { "world_box", world.sampled, "" };
     std::array<ON_3dVector, 3> worldAxes = {
         ON_3dVector::XAxis, ON_3dVector::YAxis, ON_3dVector::ZAxis
     };
@@ -842,7 +861,7 @@ inline void RefinePlaneAxesMinArea2D(
 inline void ExtractObbMetrics(
     const CRhinoDoc& doc,
     const CRhinoObject& obj,
-    const ON_BoundingBox& worldTightBb,
+    const ObjectBounds& world,
     const bool allowTightGeomBox,
     ObbMetrics& outObb)
 {
@@ -867,7 +886,7 @@ inline void ExtractObbMetrics(
         CollectGeometrySamplePoints(ext, nullptr, pts, static_cast<size_t>(kMaxPcaVertices));
         if (pathLen <= 1e-6 || pts.size() < 3)
         {
-            FallbackObbFromWorldBBox(worldTightBb, outObb);
+            FallbackObbFromWorldBBox(world, outObb);
             outObb.idefTruncated = idefTruncated;
             return;
         }
@@ -879,7 +898,7 @@ inline void ExtractObbMetrics(
 
     if (pts.size() < 3)
     {
-        FallbackObbFromWorldBBox(worldTightBb, outObb);
+        FallbackObbFromWorldBBox(world, outObb);
         outObb.idefTruncated = idefTruncated;
         return;
     }
@@ -911,7 +930,7 @@ inline void ExtractObbMetrics(
     if (initSpans[1] > 1e-6 && initSpans[0] <= 0.4 * initSpans[1])
         RefinePlaneAxesMinArea2D(pts, centroid, axes[1], axes[2], axes[0]);
 
-    // Try representation-independent exact tight box in PCA local frame when safe
+    // Measure the geometry itself along the PCA axes when safe
     std::array<double, 3> spans{ 0.0, 0.0, 0.0 };
     bool gotExactSpans = false;
     if (allowTightGeomBox && obj.Geometry() && !CRhinoInstanceObject::Cast(&obj))
@@ -924,9 +943,11 @@ inline void ExtractObbMetrics(
         pcaPlane.UpdateEquation();
         ON_Xform worldToLocal;
         worldToLocal.ChangeBasis(ON_Plane::World_xy, pcaPlane);
-        ON_BoundingBox localBox;
-        if (obj.Geometry()->GetTightBoundingBox(localBox, false, &worldToLocal) && localBox.IsValid())
+        const ObjectBounds local = ReadObjectBounds(&obj, BlockBounds::Tight, nullptr, &worldToLocal);
+        if (local.tight)
         {
+            const ON_BoundingBox& localBox = local.box;
+            outObb.quality = { local.method, local.sampled, "" };
             spans[0] = localBox.m_max.x - localBox.m_min.x;
             spans[1] = localBox.m_max.y - localBox.m_min.y;
             spans[2] = localBox.m_max.z - localBox.m_min.z;
@@ -950,12 +971,13 @@ inline void ExtractObbMetrics(
         }
         for (int k = 0; k < 3; ++k)
             spans[k] = (std::max)(0.0, maxP[k] - minP[k]);
+        outObb.quality = { "sample_points", false, "" };
     }
 
     const double maxSpan = (std::max)(spans[0], (std::max)(spans[1], spans[2]));
     if (maxSpan <= 1e-9)
     {
-        FallbackObbFromWorldBBox(worldTightBb, outObb);
+        FallbackObbFromWorldBBox(world, outObb);
         outObb.idefTruncated = idefTruncated;
         return;
     }
@@ -991,51 +1013,57 @@ inline void InvalidateIdefPcaCache(unsigned int docRuntimeSerial, int idefIndex 
 inline void CaptureObjectSceneFeatures(CRhinoDoc& doc, const CRhinoObject& obj, ObjectEvent& ev)
 {
     const bool allowTight = SceneCaptureDetail::CanUseTightBboxFast(obj);
-    ON_BoundingBox bb;
-    bool bbValid = false;
-    if (allowTight && CRhinoInstanceObject::Cast(&obj))
+    const bool isInstance = CRhinoInstanceObject::Cast(&obj) != nullptr;
+    ObjectBounds bounds;
+    if (allowTight && isInstance)
     {
         // Block instances keep the SDK's box. It is not the wireframe box that
         // unshaded Breps get, and it was within 0.3% of the shared reader's,
         // which visits every member and took 2 to 10 times as long. This runs
         // for every instance in the document on Rhino's UI thread.
-        bbValid = obj.GetTightBoundingBox(bb) && bb.IsValid();
+        if (obj.GetTightBoundingBox(bounds.box) && bounds.box.IsValid())
+            bounds.method = "sdk_block";
     }
     else if (allowTight)
     {
         // New objects are captured before they are shaded, when the SDK's box
         // bounds only a Brep's wireframe.
-        const ObjectBounds bounds = ReadObjectBounds(&obj);
-        bb = bounds.box;
-        bbValid = bounds.tight;
+        bounds = ReadObjectBounds(&obj);
     }
-    if (!bbValid)
+    if (!bounds.box.IsValid())
     {
-        bb = obj.BoundingBox();
-        bbValid = bb.IsValid();
+        bounds = ObjectBounds();
+        bounds.box = obj.BoundingBox();
+        if (bounds.box.IsValid())
+            bounds.method = isInstance ? "loose_block" : "loose_fallback";
     }
 
-    if (bbValid)
+    ev.bboxValid = bounds.box.IsValid();
+    if (ev.bboxValid)
     {
+        const ON_BoundingBox& bb = bounds.box;
         ev.bboxMin = { bb.m_min.x, bb.m_min.y, bb.m_min.z };
         ev.bboxMax = { bb.m_max.x, bb.m_max.y, bb.m_max.z };
-        ev.bboxValid = true;
     }
-    else
-    {
-        ev.bboxValid = false;
-    }
+    ev.bboxQuality = { bounds.method, bounds.sampled, bounds.incomplete };
 
     ev.unitScale = ON::UnitScale(
         doc.Properties().ModelUnitsAndTolerances().m_unit_system,
         ON::LengthUnitSystem::Meters);
 
-    if (bbValid)
-        SceneCaptureDetail::ExtractObbMetrics(doc, obj, bb, allowTight, ev.obb);
+    if (ev.bboxValid)
+        SceneCaptureDetail::ExtractObbMetrics(doc, obj, bounds, allowTight, ev.obb);
     else
         ev.obb = ObbMetrics{};
 
-    SceneCaptureDetail::ExtractTopologyMetrics(doc, obj, ev.topology);
+    if (!SceneCaptureDetail::ExtractTopologyMetrics(doc, obj, ev.topology))
+    {
+        // Both boxes were made from the members that are there.
+        const std::string issue = "a member of the block is missing or has no geometry";
+        ev.bboxQuality = { "incomplete", bounds.sampled, issue };
+        ev.obb.quality = { "incomplete", false, issue };
+        ev.obb.idefTruncated = true;
+    }
 }
 
 } // namespace Rook

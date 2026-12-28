@@ -165,6 +165,7 @@ private:
     std::unordered_map<std::string, std::vector<SceneEdge>> m_edgesByNode;
     std::unique_ptr<ON_RTree> m_rtree;
     std::vector<std::string> m_rtreeIdOrder;
+    std::set<std::string> m_unmeasuredIds;  // See SceneGraphSnapshot
     DomainProfile m_activeProfile;
     double m_cachedUnitScale = 1.0;
     int m_sequence = 0;  // Protected by m_diffMutex (not atomic — all access is under mutex)

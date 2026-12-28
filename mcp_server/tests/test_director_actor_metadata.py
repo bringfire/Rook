@@ -560,6 +560,30 @@ def test_build_actor_set_rejects_source_occurrence_convenience_mismatch(tmp_path
     assert _error_code(exc) == "snapshot_source_mismatch"
 
 
+def test_build_actor_set_rejects_a_definition_with_a_missing_member(tmp_path):
+    model = tmp_path / "scene.3dm"
+    _write_snapshot(tmp_path)
+    native = FakeActorSetBuilderNative(model)
+
+    async def call_native(endpoint, method="GET", data=None, **kwargs):
+        reply = await native(endpoint, method, data, **kwargs)
+        if endpoint == "/block/objects-detailed":
+            reply["data"]["bboxInexactObjects"] = [
+                {"id": "x", "bboxMethod": "loose_fallback"},
+                {"id": None, "index": 7, "bboxMethod": "missing"},
+            ]
+        return reply
+
+    with pytest.raises(metadata.DirectorActorMetadataError) as exc:
+        asyncio.run(
+            metadata.build_actor_set_from_source_occurrence_v2(
+                {"source_occurrence_snapshot_ref": SNAPSHOT_REF},
+                call_native=call_native,
+            )
+        )
+    assert _error_code(exc) == "block_enumeration_incomplete"
+
+
 def test_build_actor_set_rejects_zero_objects(tmp_path):
     model = tmp_path / "scene.3dm"
     _write_snapshot(tmp_path)

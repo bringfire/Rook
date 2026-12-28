@@ -238,6 +238,24 @@ async def test_loose_bbox_member_fails_tight_bbox_unavailable(tmp_path):
     assert "roof_001_member_0001" in str(exc.value)
 
 
+async def test_definition_with_a_missing_member_is_not_packaged(tmp_path):
+    """Native leaves an unreadable member out of `objects` and counts it."""
+    inner = make_fake_native()
+
+    async def fake(endpoint, method="GET", data=None, **kwargs):
+        reply = await inner(endpoint, method, data, **kwargs)
+        if endpoint == "/block/objects-detailed":
+            reply["data"]["bboxInexactCount"] = 1
+            reply["data"]["bboxInexactObjects"] = [
+                {"id": None, "index": 2, "bboxMethod": "missing"}]
+        return reply
+
+    with pytest.raises(dtp.DirectorTakePackageError) as exc:
+        await dtp.package_take(_args(tmp_path), call_native=fake)
+    assert exc.value.code == "actor_set_resolution_failed"
+    assert "1 definition member" in str(exc.value)
+
+
 async def test_id_not_an_instance_of_block_fails_source_instance_mismatch(tmp_path):
     """The claimed source id must be a CURRENT instance of the named block."""
     fake = make_fake_native(instance_id="00000000-0000-0000-0000-000000000099")
