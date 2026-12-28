@@ -1,7 +1,8 @@
 // InexactBounds.h
 //
 // Lists the objects whose box from ReadObjectBounds does not fit their visible
-// geometry, so that a route which combines or acts on boxes can say so.
+// geometry, and the definition members that could not be read at all, so that a
+// route which combines or acts on boxes can say so.
 
 #pragma once
 
@@ -26,6 +27,16 @@ public:
             m_objects.push_back({ {"id", UuidToString(obj.Attributes().m_uuid)}, {"bboxMethod", bounds.method} });
     }
 
+    // A definition slot that holds no object, or an object without geometry.
+    void NoteMissing(int index, const CRhinoObject* obj)
+    {
+        ++m_count;
+        if (m_objects.size() < kMaxListed)
+            m_objects.push_back({
+                {"id", obj ? nlohmann::json(UuidToString(obj->Attributes().m_uuid)) : nlohmann::json(nullptr)},
+                {"index", index}, {"bboxMethod", "missing"} });
+    }
+
     bool Any() const { return m_count > 0; }
 
     // Adds nothing when every box was exact.
@@ -42,8 +53,13 @@ public:
     {
         std::string text = std::to_string(m_count) + " object(s) have no exact bounding box: ";
         for (size_t i = 0; i < m_objects.size(); ++i)
-            text += (i ? ", " : "") + m_objects[i]["id"].get<std::string>() +
+        {
+            const nlohmann::json& id = m_objects[i]["id"];
+            text += (i ? ", " : "") +
+                (id.is_null() ? "index " + std::to_string(m_objects[i]["index"].get<int>())
+                              : id.get<std::string>()) +
                 " (" + m_objects[i]["bboxMethod"].get<std::string>() + ")";
+        }
         if (m_count > static_cast<int>(m_objects.size()))
             text += ", ...";
         return text;

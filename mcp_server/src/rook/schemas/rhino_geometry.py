@@ -639,7 +639,8 @@ Examples:
             "exact. Between objects (fromId, toId) it is an approximation from their bounding "
             "boxes, marked method: bounding_box_approximation: closestPointOnFrom and "
             "closestPointOnTo are points on the boxes, not on the objects, and the true gap can "
-            "differ. Use rhino_closest_point for the distance from a point to the geometry itself."
+            "differ. An object without a bounding box, such as an empty block, is refused. "
+            "Use rhino_closest_point for the distance from a point to the geometry itself."
         ),
         inputSchema={
             "type": "object",
@@ -691,7 +692,9 @@ Examples:
             "Get the world-axis bounding box of an object's visible geometry: min, max, and "
             "width (X), depth (Y), height (Z) in model units. The box follows trimmed edges, not "
             "the larger surfaces behind them. For a block instance it covers every object in the "
-            "block, nested blocks included. bboxMethod says how it was read: tight_geometry or "
+            "block, nested blocks included, and like Rhino's own box it counts objects on a "
+            "turned-off layer inside the block, which are not drawn. An object with nothing to "
+            "bound, such as an empty block, is an error. bboxMethod says how it was read: tight_geometry or "
             "tight_object fits the geometry; loose_fallback means no tight box was available and "
             "the true size may be smaller. Highest points of curved faces are found by sampling, "
             "so a very small bulge on a dense freeform surface can be missed."

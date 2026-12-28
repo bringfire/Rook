@@ -915,7 +915,11 @@ static ON_BoundingBox GetBlockDefinitionBoundingBox(
     {
         const CRhinoObject* obj = pDef->Object(i);
         if (!obj || !obj->Geometry())
+        {
+            if (inexact)
+                inexact->NoteMissing(i, obj);
             continue;
+        }
 
         // BoundingBox() returns the control-polygon hull for NURBS Breps, which can
         // change when geometry is deep-copied through AddBrepObject. The shared
@@ -1038,6 +1042,7 @@ static std::string GeometryTypeName(const ON_Geometry* geom)
     if (ON_Point::Cast(geom))     return "Point";
     if (ON_Surface::Cast(geom))   return "Surface";
     if (ON_SubD::Cast(geom))      return "SubD";
+    if (ON_InstanceRef::Cast(geom)) return "nested block";
     return "Unknown";
 }
 
@@ -3476,7 +3481,11 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
         for (int i = 0; i < def->ObjectCount(); ++i)
         {
             const CRhinoObject* obj = def->Object(i);
-            if (!obj || !obj->Geometry()) continue;
+            if (!obj || !obj->Geometry())
+            {
+                inexact.NoteMissing(i, obj);
+                continue;
+            }
 
             const ON_3dmObjectAttributes& attrs = obj->Attributes();
             nlohmann::json info;
@@ -4651,14 +4660,14 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
 
         InexactBounds inexact;
         const ON_BoundingBox bboxBefore = GetBlockDefinitionBoundingBox(pDef, &inexact);
-        if (!bboxBefore.IsValid())
-            throw std::invalid_argument(
-                "Block definition '" + name + "' has no valid geometry bounding box to rebase");
         if (inexact.Any())
             throw std::invalid_argument(
                 "Block definition '" + name + "' cannot be rebased, because " + inexact.Describe() +
                 ". The anchor would be a guess. Nothing was changed. rhino_block_objects_detailed "
                 "shows these objects; fix or remove them, then retry");
+        if (!bboxBefore.IsValid())
+            throw std::invalid_argument(
+                "Block definition '" + name + "' has no valid geometry bounding box to rebase");
 
         const ON_3dPoint anchorPoint = GetRebaseAnchorPoint(bboxBefore, anchor);
         ON_3dVector definitionDelta = targetPoint - anchorPoint;
@@ -4694,6 +4703,13 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
             return wr;
         }
 
+        // Refuse geometry types we can't safely materialize into the document
+        // (nested blocks, SubD, text, etc.) in a dry run too: it must not
+        // promise what execute then refuses.
+        const std::string materializeCheck = CheckDefinitionMaterializability(pDef);
+        if (!materializeCheck.empty())
+            throw std::invalid_argument(materializeCheck);
+
         const ON_BoundingBox bboxAfter = TranslateBoundingBox(bboxBefore, definitionDelta);
         const ON_3dVector instanceCompensation = -definitionDelta;
 
@@ -4718,12 +4734,6 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         if (dryRun)
             return wr;
 
-        // Pre-flight: reject definitions containing geometry types we can't
-        // safely materialize into the document (ON_InstanceRef, SubD, text, etc.)
-        const std::string materializeCheck = CheckDefinitionMaterializability(pDef);
-        if (!materializeCheck.empty())
-            throw std::invalid_argument(materializeCheck);
-
         // Everything from here is wrapped in a single undo record so that
         // all of the helper's mutations — geometry rewrite, basePoint
         // metadata sync, and direct-instance compensation — are covered
@@ -4739,8 +4749,10 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         const CRhinoInstanceDefinition* pUpdatedDef =
             pDoc->m_instance_definition_table[idefIndex];
         wr.data["recreatedInstanceCount"] = shift.directInstancesCompensated;
+        InexactBounds inexactAfter;
         wr.data["bboxAfter"] = BoundingBoxToJsonRounded(
-            GetBlockDefinitionBoundingBox(pUpdatedDef));
+            GetBlockDefinitionBoundingBox(pUpdatedDef, &inexactAfter));
+        inexactAfter.WriteTo(wr.data);
 
         if (verbose)
         {
@@ -5012,14 +5024,14 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
 
         InexactBounds inexact;
         const ON_BoundingBox leafBbox = GetBlockDefinitionBoundingBox(pLeafDef, &inexact);
-        if (!leafBbox.IsValid())
-            throw std::invalid_argument(
-                "Block definition '" + name + "' has no valid geometry bounding box");
         if (inexact.Any())
             throw std::invalid_argument(
                 "Block definition '" + name + "' cannot be rebased, because " + inexact.Describe() +
                 ". The anchor would be a guess. Nothing was changed. rhino_block_objects_detailed "
                 "shows these objects; fix or remove them, then retry");
+        if (!leafBbox.IsValid())
+            throw std::invalid_argument(
+                "Block definition '" + name + "' has no valid geometry bounding box");
 
         const ON_3dPoint anchorPoint = GetRebaseAnchorPoint(leafBbox, anchor);
         ON_3dVector definitionDelta = targetPoint - anchorPoint;
@@ -5217,12 +5229,14 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
 
         // Re-read leaf bbox after mutation
         const CRhinoInstanceDefinition* pLeafAfter = pDoc->m_instance_definition_table[leafDefIndex];
+        InexactBounds inexactAfter;
         if (pLeafAfter)
-            plan.leafBboxAfter = GetBlockDefinitionBoundingBox(pLeafAfter);
+            plan.leafBboxAfter = GetBlockDefinitionBoundingBox(pLeafAfter, &inexactAfter);
 
         WriteResult wr;
         wr.success = true;
         wr.data = PlanToJson(plan, verbose);
+        inexactAfter.WriteTo(wr.data);
         wr.data["dryRun"] = false;
         wr.data["executed"] = true;
         wr.data["summary"]["totalNestedRefsCompensated"] = totalNestedRefsCompensated;
@@ -5634,14 +5648,17 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             for (int i = 0; i < objectCount; ++i)
             {
                 const CRhinoObject* obj = pDef->Object(i);
-                if (!obj) continue;
 
                 // Type histogram
-                std::string typeName = GetObjectTypeName(obj);
-                typeHistogram[typeName]++;
+                if (obj)
+                    typeHistogram[GetObjectTypeName(obj)]++;
 
+                if (!obj || !obj->Geometry())
+                {
+                    inexact.NoteMissing(i, obj);
+                    continue;
+                }
                 const ON_Geometry* geom = obj->Geometry();
-                if (!geom) continue;
 
                 // Bbox union — the visible geometry, so that definitions compare equal
                 // whatever their representation. Nested block refs are included.

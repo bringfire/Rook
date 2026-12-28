@@ -100,3 +100,42 @@ print(object_id)
     measured = await _ok("rhino_measure_bbox", {"id": object_id})
     assert measured["min"] == pytest.approx((-10, -10, -_Z), abs=1e-4)
     assert measured["max"] == pytest.approx((10, 10, _Z), abs=1e-4)
+
+
+async def test_block_box_counts_members_on_a_turned_off_layer(fresh_document) -> None:  # noqa: F811
+    """Rhino does not draw these members but bounds them. The descriptions say so."""
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+import System.Drawing
+layer = doc.Layers.Add("BoundsOff", System.Drawing.Color.Black)
+far = Rhino.DocObjects.ObjectAttributes()
+far.LayerIndex = layer
+index = doc.InstanceDefinitions.Add("PartlyOff", "", rg.Point3d.Origin,
+    [solid_box(0, 1, 0, 1, 0, 1), solid_box(100, 101, 0, 1, 0, 1)],
+    [Rhino.DocObjects.ObjectAttributes(), far])
+object_id = doc.Objects.AddInstanceObject(index, rg.Transform.Identity)
+doc.Layers[layer].IsVisible = False
+print(object_id)
+"""})
+    object_id = str(made["output"]).strip().splitlines()[-1]
+    measured = await _ok("rhino_measure_bbox", {"id": object_id})
+    assert measured["max"] == pytest.approx((101, 1, 1), abs=1e-6)
+
+
+async def test_an_empty_block_has_no_box_and_no_distance(fresh_document) -> None:  # noqa: F811
+    from rook.server import _mcp_tool_executor
+
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+index = doc.InstanceDefinitions.Add("Empty", "", rg.Point3d.Origin, [rg.TextEntity()])
+print(doc.Objects.AddInstanceObject(index, rg.Transform.Translation(100, 0, 0)))
+print(doc.Objects.AddBrep(solid_box(0, 1, 0, 1, 0, 1)))
+"""})
+    empty_id, box_id = str(made["output"]).strip().splitlines()[-2:]
+
+    detail = await _ok("rhino_geometry", {"id": empty_id})
+    assert detail["bbox"] is None
+    assert detail["bboxMethod"] == "unavailable"
+
+    for pair in ((empty_id, box_id), (box_id, empty_id)):
+        res = await _mcp_tool_executor("rhino_measure_distance", {"fromId": pair[0], "toId": pair[1]})
+        assert _is_error(res), res
+        assert empty_id in str(res)

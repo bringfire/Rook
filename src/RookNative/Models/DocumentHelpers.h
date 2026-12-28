@@ -532,7 +532,8 @@ inline void CaptureObjectBounds(const CRhinoObject* obj, BBoxSnapshot& bbox, std
 {
     const ObjectBounds bounds = ReadObjectBounds(obj, blocks);
     method = bounds.method;
-    if (bounds.box.IsValid())
+    bbox.valid = bounds.box.IsValid();
+    if (bbox.valid)
     {
         const ON_3dPoint& lo = bounds.box.m_min;
         const ON_3dPoint& hi = bounds.box.m_max;

@@ -99,6 +99,12 @@ void HandleMeasureDistance(const httplib::Request& req, httplib::Response& res)
         // Bounding-box approximation (matching C# behavior)
         ON_BoundingBox bb1 = ReadObjectBounds(obj1).box;
         ON_BoundingBox bb2 = ReadObjectBounds(obj2).box;
+        if (!bb1.IsValid())
+            throw std::runtime_error("Object " + UuidToString(fromUuid) +
+                " (fromId) has no bounding box, so there is no distance to measure");
+        if (!bb2.IsValid())
+            throw std::runtime_error("Object " + UuidToString(toUuid) +
+                " (toId) has no bounding box, so there is no distance to measure");
         ON_3dPoint cp1 = bb1.ClosestPoint(bb2.Center());
         ON_3dPoint cp2 = bb2.ClosestPoint(bb1.Center());
         double distance = cp1.DistanceTo(cp2);

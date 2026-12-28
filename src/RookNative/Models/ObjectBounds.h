@@ -3,6 +3,9 @@
 // The world-axis box of an object's visible geometry, for every route that
 // reports one. Header-only. MUST only be used on the main thread.
 //
+// "Visible" means the trimmed geometry. As in Rhino's own box, a block's members
+// on a turned-off layer are included, although Rhino does not draw them.
+//
 // No single SDK call gives this box:
 //   - CRhinoObject::BoundingBox() covers the untrimmed surfaces behind a Brep,
 //     so it can be far larger than what is visible.

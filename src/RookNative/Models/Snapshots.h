@@ -27,6 +27,7 @@ struct ColorSnapshot {
 };
 
 struct BBoxSnapshot {
+    bool valid = false;  // Some objects have no box, an empty block instance for one
     std::array<double, 3> min{};
     std::array<double, 3> max{};
 };

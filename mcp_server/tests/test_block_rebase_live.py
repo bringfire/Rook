@@ -395,6 +395,22 @@ async def test_rebase_dryrun_does_not_mutate(fresh_document):
     )
 
 
+# --- Test 4b: single rebase — dryRun refuses what execute refuses ---------
+
+
+async def test_rebase_dryrun_refuses_a_definition_with_a_nested_block(fresh_document):
+    """The plain rebase cannot rewrite nested blocks. A dry run that says
+    success would promise something execute then refuses."""
+    fx = await _fixture_recursive_rebase()
+    for dry_run in (True, False):
+        res = await _mcp_tool_executor(
+            "rhino_block_rebase",
+            {"name": fx["parent_name"], "targetPoint": [5.0, 5.0, 5.0], "dryRun": dry_run},
+        )
+        assert _is_error(res), f"dryRun={dry_run}: {res!r}"
+        assert "nested block" in _error_text(res), res
+
+
 # --- Test 5: single rebase — no-op delta rejected ------------------------
 
 

@@ -43,6 +43,9 @@ nlohmann::json SerializeColor(const ColorSnapshot& c)
 
 nlohmann::json SerializeBBox(const BBoxSnapshot& b)
 {
+    // Zeros would read as a real box at the origin.
+    if (!b.valid)
+        return nullptr;
     return {
         {"min", { b.min[0], b.min[1], b.min[2] }},
         {"max", { b.max[0], b.max[1], b.max[2] }}

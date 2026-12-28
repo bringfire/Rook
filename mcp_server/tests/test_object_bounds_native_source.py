@@ -261,6 +261,65 @@ def test_rebase_refuses_an_anchor_from_an_inexact_box(signature, first_change) -
     assert "inexact.Describe()" in body
 
 
+@pytest.mark.parametrize(
+    "signature, collector",
+    [
+        ("static ON_BoundingBox GetBlockDefinitionBoundingBox(", "inexact->NoteMissing(i, obj);"),
+        ("void HandleBlockObjectsDetailed(", "inexact.NoteMissing(i, obj);"),
+        ("void HandleBlockCompare(", "inexact.NoteMissing(i, obj);"),
+    ],
+)
+def test_block_boxes_name_the_members_that_could_not_be_read(signature, collector) -> None:
+    body = _flat(_extract_function(_read(BLOCKS), signature))
+    # Skipping such a member without a word makes the box look complete.
+    skipped = body.index("if (!obj || !obj->Geometry())")
+    assert skipped < body.index(collector) < body.index("continue;", skipped)
+    assert body.index(collector) < body.index("ReadObjectBounds(obj)")
+
+    missing = _flat(_extract_function(_read(INEXACT), "void NoteMissing("))
+    assert "++m_count;" in missing
+    assert '{"bboxMethod", "missing"}' in missing
+    assert '{"index", index}' in missing
+
+
+def test_an_object_without_a_box_does_not_get_one_at_the_origin() -> None:
+    capture = _flat(_extract_function(_read(DOCUMENT_HELPERS), "inline void CaptureObjectBounds("))
+    assert "bbox.valid = bounds.box.IsValid(); if (bbox.valid) {" in capture
+    box = _flat(_extract_function(_read(SERIALIZER), "nlohmann::json SerializeBBox("))
+    assert box.index("if (!b.valid) return nullptr;") < box.index('"min"')
+
+
+def test_distance_refuses_an_object_without_a_box() -> None:
+    body = _flat(_extract_function(_read(MEASURE), "void HandleMeasureDistance("))
+    for box, uuid in (("bb1", "fromUuid"), ("bb2", "toUuid")):
+        refused = body.index(f"if (!{box}.IsValid()) throw std::runtime_error(")
+        assert f"UuidToString({uuid})" in body[refused : body.index(";", refused)]
+        assert refused < body.index(".ClosestPoint(")
+
+
+@pytest.mark.parametrize(
+    "signature", ["void HandleBlockRebase(", "void HandleBlockRebaseRecursive("]
+)
+def test_rebase_names_the_objects_before_it_says_there_is_no_box(signature) -> None:
+    body = _flat(_extract_function(_read(BLOCKS), signature))
+    # With every box unavailable both checks fail; only the first names anything.
+    assert body.index("if (inexact.Any())") < body.index("has no valid geometry bounding box")
+    # The box read back afterwards carries the same report.
+    after = body.index("&inexactAfter)")
+    assert body.index("MutateDefinitionLocalFrame(") < after
+    assert after < body.index("inexactAfter.WriteTo(wr.data);")
+
+
+def test_rebase_dry_run_refuses_what_execute_would_refuse() -> None:
+    body = _flat(_extract_function(_read(BLOCKS), "void HandleBlockRebase("))
+    assert body.index("CheckDefinitionMaterializability(pDef)") < body.index("if (dryRun) return wr;")
+    source = _read(BLOCKS)
+    # The first match is only the forward declaration.
+    definition = source.rindex("static std::string GeometryTypeName(")
+    names = _extract_function(source[definition:], "static std::string GeometryTypeName(")
+    assert 'if (ON_InstanceRef::Cast(geom)) return "nested block";' in _flat(names)
+
+
 def test_polar_array_refuses_a_source_without_a_box_only_when_it_needs_one() -> None:
     source = _read(ARRAY)
     point = _flat(_extract_function(source, "ON_3dPoint GetPolarReferencePoint("))
@@ -340,6 +399,26 @@ async def test_tool_descriptions_state_what_the_box_is(monkeypatch) -> None:
     assert "bbox_unavailable" in polar and "bboxInexactObjects" in polar
     for name in ("rhino_block_rebase", "rhino_block_rebase_recursive"):
         assert "no exact bounding box" in tools[name].description, name
+    # The plain rebase refuses every nested block, empty or not.
+    plain = tools["rhino_block_rebase"].description
+    assert "ignored" not in plain
+    assert "nested blocks" in plain and "dry run included" in plain
+
+    # Rhino counts a block's members on turned-off layers, though it does not
+    # draw them, so "visible geometry" alone would be wrong.
+    for name in (
+        "rhino_measure_bbox",
+        "rhino_select",
+        "rhino_block_objects_detailed",
+        "rhino_block_compare",
+    ):
+        assert "turned-off layer" in tools[name].description, name
+
+    for name in ("rhino_block_objects_detailed", "rhino_block_compare"):
+        assert "missing" in tools[name].description, name
+    for name in ("rhino_geometry", "rhino_objects"):
+        assert "bbox is null" in tools[name].description.replace("`", ""), name
+    assert "refused" in tools["rhino_measure_distance"].description
 
     distance = tools["rhino_measure_distance"].description
     assert "bounding box" in distance.lower()
