@@ -106,10 +106,10 @@ class CommandPreconditions:
 def combined_bbox(objects: list[dict], created: int) -> Optional[dict]:
     """The box around the created objects, or None if none of them has one.
 
-    unmeasuredCount and inexactMethods appear only when some objects are not in
-    the box, or when it may be larger than the visible geometry.
+    objects are the created ones Rhino lists; created can be more, because hidden
+    ones are not listed. unmeasuredCount and inexactMethods appear only when some
+    objects are not in the box, or when it may be larger than the visible geometry.
     """
-    objects = objects[:created]
     boxed = [obj for obj in objects if obj.get("bbox")]
     if not boxed:
         return None
@@ -1122,20 +1122,23 @@ class CommandObserver:
             history_before, history_after, command_string
         )
 
-        # 6. Calculate results
-        objects_created = max(0, object_count_after - object_count_before)
+        # 6. Calculate results. The ids say which objects are new; the counts of
+        # /document also see new hidden objects and lights, but not which.
+        response = result_message if isinstance(result_message, dict) else {}
+        new_ids = set(response.get("objectIds") or [])
+        objects_created = max(len(new_ids), object_count_after - object_count_before)
 
         # If objects were created, get their details
         result = CommandResult(
             objects_created=objects_created,
         )
 
-        if objects_created > 0:
-            recent_objects = await self.get_recent_objects(objects_created)
-            if recent_objects:
-                result.object_ids = [obj.get("id", "") for obj in recent_objects[:objects_created]]
-                result.object_types = [obj.get("type", "") for obj in recent_objects[:objects_created]]
-                result.bbox = combined_bbox(recent_objects, objects_created)
+        if new_ids:
+            recent_objects = await self.get_recent_objects(len(new_ids))
+            new_objects = [obj for obj in recent_objects if obj.get("id") in new_ids]
+            result.object_ids = [obj["id"] for obj in new_objects]
+            result.object_types = [obj.get("type", "") for obj in new_objects]
+            result.bbox = combined_bbox(new_objects, objects_created)
 
         if not success:
             result.error_message = result_message
