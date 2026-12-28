@@ -135,8 +135,8 @@ class CanonicalSnapshotRecord:
     curved_face_ratio: float | None = None
     obb_idef_truncated: bool = False
     topo_idef_truncated: bool = False
-    # Native `bboxMethod` of `shape`. Empty for baselines saved before native
-    # reported one, when every box was the untrimmed, larger one.
+    # Native `bboxMethod` of `shape`. Empty if unknown: in snapshots saved before
+    # it was recorded, and in Speckle bundles.
     bbox_method: str = ""
 
     @property

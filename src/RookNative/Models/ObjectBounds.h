@@ -264,6 +264,12 @@ struct BlockBox
     bool sampled = false;    // See ObjectBounds
     bool loose = false;      // A member only had a box that may be too large
     std::string incomplete;  // See ObjectBounds
+
+    // Set if a limit of BoundsWork stopped the measurement, and how much of the
+    // limits was used up when it began.
+    bool cutShort = false;
+    size_t depth = 0;
+    int spent = 0;
 };
 
 } // namespace BoundsDetail
@@ -310,6 +316,7 @@ inline BlockBox ReadBlockBox(const CRhinoInstanceDefinition* def, const ON_Xform
     if (work.open.size() >= BoundsWork::kMaxDepth)
     {
         result.incomplete = BlockLabel(*def) + "is more than " + std::to_string(BoundsWork::kMaxDepth) + " levels deep";
+        result.cutShort = true;
         return result;
     }
 
@@ -335,12 +342,20 @@ inline BlockBox ReadBlockBox(const CRhinoInstanceDefinition* def, const ON_Xform
         }
         return measured;
     };
+    // A result that was cut short is only good for a use that a limit would cut
+    // at least as much. Measuring it again in every other case stays within the
+    // limits, which hold for each object.
+    const size_t depth = work.open.size();
+    const int spent = work.members;
     if (reusable)
     {
         const auto found = work.known.find(key);
-        if (found != work.known.end())
+        if (found != work.known.end() && (!found->second.cutShort ||
+            (depth >= found->second.depth && spent >= found->second.spent)))
             return placed(found->second);
     }
+    result.depth = depth;
+    result.spent = spent;
 
     work.open.push_back(def);
     auto fail = [&result](const std::string& why)
@@ -357,6 +372,7 @@ inline BlockBox ReadBlockBox(const CRhinoInstanceDefinition* def, const ON_Xform
         if (work.members >= BoundsWork::kMaxMembers)
         {
             fail("it is too large: measuring stopped after " + std::to_string(work.members) + " objects");
+            result.cutShort = true;
             break;
         }
         ++work.members;
@@ -373,6 +389,7 @@ inline BlockBox ReadBlockBox(const CRhinoInstanceDefinition* def, const ON_Xform
                 turned * nested->InstanceXform(), work);
             result.sampled = result.sampled || inner.sampled;
             result.loose = result.loose || inner.loose;
+            result.cutShort = result.cutShort || inner.cutShort;
             if (!inner.incomplete.empty())
                 fail(inner.incomplete);
             if (inner.box.IsValid())
@@ -401,7 +418,7 @@ inline BlockBox ReadBlockBox(const CRhinoInstanceDefinition* def, const ON_Xform
     work.open.pop_back();
 
     if (reusable)
-        work.known.emplace(key, result);
+        work.known.insert_or_assign(key, result);
     return placed(result);
 }
 

@@ -494,8 +494,10 @@ def test_fl016_receipt_includes_matched_details_and_moved_exact_uuid(tmp_path: P
     assert abs(auto["moved_exact_uuid"][0]["max_bbox_delta_mm"] - 120.0) < 0.5
 
 
-def _moved_report(tmp_path: Path, before_box, before_method: str, after_box, after_method: str) -> dict:
-    """Reconcile one object, known by its GUID, against a saved baseline."""
+def _moved_report(
+    tmp_path: Path, before_box, before_method: str, after_box, after_method: str, *, source: str = "local_snapshot"
+) -> dict:
+    """Reconcile one object, known by its GUID, against a baseline."""
     snap_path = tmp_path / ".rook" / "last_reconcile_snapshot.json"
     guid = str(uuid.uuid4())
     save_local_snapshot(
@@ -510,7 +512,11 @@ def _moved_report(tmp_path: Path, before_box, before_method: str, after_box, aft
         [replace(_box_rec(guid, *after_box, cid=guid), bbox_method=after_method)],
         doc_path=tmp_path / "m.3dm",
     )
-    with patch("rook.reconcile.workflow.capture_live_rhino_snapshot", return_value=live):
+    baseline = load_local_snapshot(snap_path)[0]
+    with (
+        patch("rook.reconcile.workflow.capture_live_rhino_snapshot", return_value=live),
+        patch("rook.reconcile.workflow.load_before_snapshot", return_value=(baseline, source)),
+    ):
         res = asyncio.run(
             run_reconcile_changes(
                 _fake_call_rhino_factory(live),
@@ -552,11 +558,43 @@ def test_a_real_move_still_shows_after_the_box_reader_changed(tmp_path: Path) ->
 
 @pytest.mark.parametrize(
     "before, after",
-    [("tight_geometry", "tight_geometry"), ("", "loose_block"), ("", "")],
+    [("tight_geometry", "tight_geometry"), ("loose_fallback", "loose_block")],
 )
 def test_boxes_read_the_same_way_are_compared_as_before(tmp_path: Path, before: str, after: str) -> None:
     got = _moved_report(tmp_path, _UNTRIMMED, before, _VISIBLE, after)
     assert (got["moved"], got["unverified"]) == (1, 0)
+
+
+_UNIT = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+
+
+@pytest.mark.parametrize(
+    "before, after, method",
+    [
+        # Exported from a mesh, whose corners lie inside the surface.
+        (((0.002, 0.002, 0.002), (0.998, 0.998, 0.998)), _UNIT, "tight_geometry"),
+        (_UNIT, ((-0.1, -0.1, -0.1), (1.1, 1.1, 1.1)), "loose_block"),
+        (_UNTRIMMED, _VISIBLE, ""),
+    ],
+)
+def test_a_baseline_without_a_method_can_be_smaller_or_larger(tmp_path: Path, before, after, method: str) -> None:
+    got = _moved_report(tmp_path, before, "", after, method)
+    assert (got["moved"], got["unverified"]) == (0, 1)
+
+
+def test_a_small_move_still_shows_against_a_baseline_without_a_method(tmp_path: Path) -> None:
+    moved = ((0.005, 0.0, 0.0), (1.005, 1.0, 1.0))
+    got = _moved_report(tmp_path, _UNIT, "", moved, "tight_geometry")
+    assert (got["moved"], got["unverified"]) == (1, 0)
+
+
+def test_the_advice_fits_the_baseline_that_was_used(tmp_path: Path) -> None:
+    saved = _moved_report(tmp_path, _UNTRIMMED, "", _VISIBLE, "tight_geometry")["warnings"]
+    assert "Committing this reconcile saves a new baseline" in saved
+    # A supplied bundle wins over the saved baseline, so committing changes nothing.
+    bundle = _moved_report(tmp_path, _UNTRIMMED, "", _VISIBLE, "tight_geometry", source="speckle_parquet")["warnings"]
+    assert "Committing this reconcile saves" not in bundle
+    assert "speckle_bundle_dir" in bundle
 
 
 def test_an_unchanged_box_is_silent_whatever_the_method(tmp_path: Path) -> None:

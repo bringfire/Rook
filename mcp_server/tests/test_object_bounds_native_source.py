@@ -391,7 +391,15 @@ def test_measuring_a_block_has_limits_and_reuses_repeated_definitions() -> None:
     # The box of a definition depends on the rotation and scale of its use, not
     # on where it sits, so each such pair is measured once per request.
     assert grow.index("work.known.find(key)") < grow.index("work.open.push_back(def);")
-    assert "work.known.emplace(key," in grow
+    # A result that a limit cut short is only used again where the limit would
+    # cut at least as much. Starting higher up, or with more of the budget
+    # left, the same block is measured afresh.
+    assert "work.known.insert_or_assign(key," in grow
+    reuse = grow[grow.index("work.known.find(key)") : grow.index("work.open.push_back(def);")]
+    assert "!found->second.cutShort || (depth >= found->second.depth && spent >= found->second.spent)" in reuse
+    # Set at both limits and passed up, but not for a cycle or a missing member.
+    assert grow.count("cutShort = true;") == 2
+    assert "result.cutShort = result.cutShort || inner.cutShort;" in grow
     # The limit is per object. Shared by a request, it would cut off the last
     # blocks of a large but ordinary file.
     top = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
