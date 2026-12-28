@@ -225,7 +225,7 @@ gh_edit(
 # Record T1 as $GRAMMAR_OUTPUT.
 # Wire: $GATE.FinalGrammar → $GRAMMAR_OUTPUT
 
-# B2: Wire to Wasp (assumes wasp-grammar-aggregate sub-skill has created the component)
+# B2: Wire to Wasp (assumes the Graph-Grammar Aggregation component is already on the canvas)
 gh_connect(sourceGuid=$GRAMMAR_OUTPUT, targetGuid=$GRAMMAR_AGG, targetParam="GR")
 ```
 
@@ -310,18 +310,17 @@ bridge > unit_a
 unit_b > roof_garden
 ```
 
-## Integration with Other Sub-Skills
+## Integration with Wasp Components
 
-This cascade integrates with the Wasp sub-skill chain at the grammar input:
+This cascade joins an existing Wasp definition at the grammar input:
 
 ```
-wasp-parts → wasp-rules → [Chirp Grammar Cascade] → wasp-grammar-aggregate
-                                                          ↑
-                                              FinalGrammar feeds GR param
+Wasp parts and rules ────────────→ Graph-Grammar Aggregation
+[Chirp Grammar Cascade] → Panel ─→ GR input (FinalGrammar)
 ```
 
-The Chirp cascade **replaces the static grammar text panel** in wasp-grammar-aggregate's
-tool call pattern (Step 1). Everything else in the Wasp chain remains identical.
+The Chirp cascade **replaces a static grammar text panel** on the `GR` input. The parts,
+rules, and the rest of the Wasp definition stay the same.
 
 ## Gotchas
 
