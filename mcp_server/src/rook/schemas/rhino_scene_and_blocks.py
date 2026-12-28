@@ -800,14 +800,14 @@ Examples:
     ),
     Tool(
         name="rhino_block_link",
-        description="Create a linked block from an external file.",
+        description="Create a block from an external .3dm file. Rhino loads the file, as at a refresh: every kind of object, hidden ones included, with its layers and nested blocks, converted to the document's units. When it fails, nothing is added.",
         inputSchema={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Path to external file (.3dm)"},
                 "name": {"type": "string", "description": "Block definition name"},
                 "updateType": {"type": "string", "description": "Link type: 'static', 'linked', or 'linkedAndEmbedded' (default 'linked')"},
-                "insertionPoint": _point3_schema("Where the minimum corner of the file's geometry goes, [x, y, z]. No instance is placed without it. A linked definition keeps the file's own coordinates, so rhino_block_insert places the file's origin; a static one starts at that corner")
+                "insertionPoint": _point3_schema("Where the minimum corner of the file's geometry goes, [x, y, z]. No instance is placed without it. The origin of the definition is the file's model base point (normally its origin), and that is the point rhino_block_insert places")
             },
             "required": ["path", "name"]
         }

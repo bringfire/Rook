@@ -4187,15 +4187,58 @@ void HandleBlockSetObjectUserStrings(const httplib::Request& req, httplib::Respo
 
 // ─── Linked Blocks ──────────────────────────────────────────────────
 
+// Does the file hold anything besides the geometry of its own block definitions?
+static bool HasOwnGeometry(const ONX_Model& model)
+{
+    ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::ModelGeometry);
+    for (const ON_ModelComponent* component = it.FirstComponent(); component; component = it.NextComponent())
+    {
+        const ON_ModelGeometryComponent* geometry = ON_ModelGeometryComponent::Cast(component);
+        const ON_3dmObjectAttributes* attributes = geometry ? geometry->Attributes(nullptr) : nullptr;
+        if (geometry && !(attributes && attributes->Mode() == ON::idef_object))
+            return true;
+    }
+    return false;
+}
+
+struct DocumentCounts
+{
+    int objects = 0;
+    int definitions = 0;
+    int layers = 0;
+    int reference = 0;  // Definitions and layers that belong to a linked file
+
+    bool SameContent(const DocumentCounts& other) const
+    {
+        return objects == other.objects && definitions == other.definitions && layers == other.layers;
+    }
+};
+
+static DocumentCounts CountDocument(CRhinoDoc* pDoc)
+{
+    DocumentCounts counts;
+    CRhinoObjectIterator it(*pDoc, CRhinoObjectIterator::undeleted_objects,
+                            CRhinoObjectIterator::active_objects);
+    for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
+        ++counts.objects;
+    const CRhinoInstanceDefinitionTable& definitions = pDoc->m_instance_definition_table;
+    for (int i = 0; i < definitions.InstanceDefinitionCount(); ++i)
+        if (definitions[i] && !definitions[i]->IsDeleted())
+            ++(definitions[i]->IsReferenceComponent() ? counts.reference : counts.definitions);
+    const CRhinoLayerTable& layers = pDoc->m_layer_table;
+    for (int i = 0; i < layers.LayerCount(); ++i)
+        if (!layers[i].IsDeleted())
+            ++(layers[i].IsReference() ? counts.reference : counts.layers);
+    return counts;
+}
+
 // POST /block/link
 // Creates a linked block definition from an external .3dm file.
 //
-// Ported from the managed BlocksHandler.LinkBlock implementation: reads
-// the file with ONX_Model, extracts geometry + attributes, creates the
-// definition programmatically via AddInstanceDefinition, then marks it
-// as linked via SetLinkedFileReference. This replaces the old RunScript
-// "_-Insert _File=..." approach which could strand Rhino in an interactive
-// prompt with no structured error surface back to the caller.
+// Creates an empty definition that names the file, then lets Rhino load it
+// with the same call as /block/refresh. No RunScript "_-Insert _File=...",
+// which could strand Rhino in an interactive prompt with no structured error
+// surface back to the caller.
 void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
 {
     auto [docSn, body] = ParseBodyAndDocSn(req);
@@ -4237,8 +4280,6 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
         [docSn, path, name, widePath, updateType, updateTypeStr, hasInsertionPoint, insertionPoint]() -> WriteResult
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
-        UndoScope undo(pDoc, L"Link block");
-
         std::string blockName = name;
         if (blockName.empty())
         {
@@ -4256,88 +4297,15 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
         if (FindDefByName(pDoc, blockName) >= 0)
             throw std::invalid_argument("Block definition '" + blockName + "' already exists");
 
-        // Read the external .3dm via ONX_Model (no RunScript, no interactive risk).
+        // Checked before anything changes: Rhino's own loader shows a message
+        // box for a damaged file, even when told to be quiet.
         ONX_Model model;
         if (!model.Read(widePath))
             throw std::runtime_error("Failed to read file: " + path);
+        if (!HasOwnGeometry(model))
+            throw std::invalid_argument("No geometry found in file: " + path);
+        model.Reset();
 
-        // Extract the geometry into doc-resident temp objects, and measure
-        // what was kept.
-        CombinedBounds kept;
-        ON_SimpleArray<const CRhinoObject*> docResidentObjects;
-        std::vector<ON_UUID> tempObjectIds;
-        int skippedCount = 0;
-
-        ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::ModelGeometry);
-        for (const ON_ModelComponent* component = it.FirstComponent();
-             component;
-             component = it.NextComponent())
-        {
-            const ON_ModelGeometryComponent* mgc = ON_ModelGeometryComponent::Cast(component);
-            if (!mgc) continue;
-
-            const ON_Geometry* geom = mgc->Geometry(nullptr);
-            if (!geom) continue;
-
-            ON_Geometry* dupGeom = geom->Duplicate();
-            if (!dupGeom) continue;
-
-            const ON_3dmObjectAttributes* srcAttrs = mgc->Attributes(nullptr);
-            ON_3dmObjectAttributes attrs;
-            if (srcAttrs) attrs = *srcAttrs;
-            attrs.m_uuid = ON_nil_uuid;
-
-            const CRhinoObject* docObj = AddGeometryToDoc(pDoc, dupGeom, &attrs);
-            delete dupGeom;
-
-            if (docObj)
-            {
-                docResidentObjects.Append(docObj);
-                tempObjectIds.push_back(docObj->Attributes().m_uuid);
-                kept.Add(*docObj);
-            }
-            else
-            {
-                // AddGeometryToDoc doesn't handle all geometry types (SubD,
-                // text, hatches, instance refs, point clouds). Skipped objects
-                // are counted and reported so callers know content was dropped.
-                // Full type coverage is a follow-up — the programmatic path
-                // trades type breadth for eliminating the interactive RunScript
-                // failure mode.
-                ++skippedCount;
-            }
-        }
-
-        if (docResidentObjects.Count() == 0)
-        {
-            throw std::invalid_argument(
-                "No supported geometry found in file: " + path +
-                (skippedCount > 0
-                    ? " (" + std::to_string(skippedCount) + " unsupported object(s) skipped: "
-                      "SubD, text, hatches, instance refs, and point clouds are not yet supported "
-                      "by the programmatic link path)"
-                    : ""));
-        }
-
-        // The insertion point is where the minimum corner of the geometry goes.
-        // Rhino reloads a linked file in the file's own coordinates, so a linked
-        // definition has to be stored in them too, or it moves at the next
-        // refresh. A static one is never reloaded and starts at that corner.
-        const ON_3dPoint basePoint = kept.Box().IsValid() ? kept.Box().Min() : ON_3dPoint::Origin;
-        const bool startsAtBasePoint = updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Static;
-        if (startsAtBasePoint)
-        {
-            const ON_Xform toLocal = ON_Xform::TranslationTransformation(ON_3dPoint::Origin - basePoint);
-            for (int i = 0; i < docResidentObjects.Count(); ++i)
-            {
-                docResidentObjects[i] = pDoc->TransformObject(CRhinoObjRef(docResidentObjects[i]), toLocal,
-                    /*bDeleteOriginal*/ true, /*bIgnoreModes*/ true, /*bAddTransformHistory*/ false);
-                if (!docResidentObjects[i])
-                    throw std::runtime_error("Failed to move the geometry of the block to its base point");
-            }
-        }
-
-        // Create the instance definition with the extracted geometry.
         ON_InstanceDefinition idef_settings;
         idef_settings.SetName(Utf8ToWide(blockName));
         ON_wString desc;
@@ -4347,32 +4315,63 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
             updateType,
             static_cast<const wchar_t*>(widePath));
 
-        int newIndex = pDoc->m_instance_definition_table.AddInstanceDefinition(
-            idef_settings, docResidentObjects, false, false);
-
-        // Soft-delete temp objects (geometry data persists in the definition).
-        for (const auto& tmpId : tempObjectIds)
-            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tmpId));
-
-        if (newIndex < 0)
-            throw std::runtime_error("Failed to create linked block definition");
-
-        const CRhinoInstanceDefinition* pIdef = pDoc->m_instance_definition_table[newIndex];
-
-        // Optionally insert an instance (matches managed LinkBlock behavior).
+        // Loading a file can let window messages in, see ExecuteRebase.
+        DispatchDrainSuspension noOtherRequests;
+        const DocumentCounts before = CountDocument(pDoc);
+        CRhinoInstanceDefinitionTable& table = pDoc->m_instance_definition_table;
+        int newIndex = -1;
         std::string instanceIdStr;
-        if (hasInsertionPoint)
+        CombinedBounds loaded;
+
+        UndoTransaction transaction(pDoc, L"Link block");
+        try
         {
-            const ON_Xform xform = ON_Xform::TranslationTransformation(startsAtBasePoint
-                ? insertionPoint - ON_3dPoint::Origin : insertionPoint - basePoint);
-            ON_3dmObjectAttributes instAttrs;
-            instAttrs.m_uuid = ON_nil_uuid;
-            const CRhinoInstanceObject* inst =
-                pDoc->m_instance_definition_table.CreateInstanceObject(
-                    newIndex, xform, &instAttrs, nullptr, false, false, true);
-            if (inst)
+            // Rhino loads the file itself, as it does at every refresh and
+            // reopen. It applies the file's model base point, units, layers and
+            // nested blocks, so the block stays where it is put here.
+            newIndex = table.AddInstanceDefinition(idef_settings, false, true);
+            if (newIndex < 0)
+                throw std::runtime_error("Rhino did not accept the block definition");
+            if (!table.UpdateLinkedInstanceDefinition(
+                    newIndex, static_cast<const wchar_t*>(widePath), true, true) ||
+                !table[newIndex] || table[newIndex]->ObjectCount() == 0)
+                throw std::runtime_error("Rhino could not load the file");
+
+            if (hasInsertionPoint)
+            {
+                // The insertion point is where the minimum corner goes.
+                loaded = ReadDefinitionBounds(table[newIndex]);
+                if (!loaded.Box().IsValid())
+                    throw std::runtime_error("the geometry of the file has no measurable box, so it "
+                        "cannot be placed by its minimum corner. Link it without insertionPoint, "
+                        "then use rhino_block_insert");
+                const ON_Xform xform = ON_Xform::TranslationTransformation(insertionPoint - loaded.Box().Min());
+                ON_3dmObjectAttributes instAttrs;
+                instAttrs.m_uuid = ON_nil_uuid;
+                const CRhinoInstanceObject* inst =
+                    table.CreateInstanceObject(newIndex, xform, &instAttrs, nullptr, false, false, true);
+                if (!inst)
+                    throw std::runtime_error("Rhino did not create the block instance");
                 instanceIdStr = UuidToString(inst->Attributes().m_uuid);
+            }
+            transaction.Commit();
         }
+        catch (const std::exception& ex)
+        {
+            const bool undone = transaction.RollBack();
+            const DocumentCounts after = CountDocument(pDoc);
+            const bool restored = undone && after.SameContent(before);
+            pDoc->Redraw();
+            throw std::runtime_error("Failed to link " + path + ": " + ex.what() + (!restored
+                ? ". The document could NOT be fully restored. Check its objects and block definitions "
+                  "before going on"
+                : after.reference > before.reference
+                ? ". Nothing was added to the document, but Rhino still lists the layers and nested "
+                  "blocks it read from the file as reference data. They are not saved with the document"
+                : ". The document is as it was, but what was undone before it can no longer be redone"));
+        }
+
+        const CRhinoInstanceDefinition* pIdef = table[newIndex];
 
         // #28 audit — UserData behavior on link:
         // We do NOT call StoreDefinitionBasePoint on the newly-linked
@@ -4394,12 +4393,10 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
         wr.data["index"] = newIndex;
         wr.data["objectCount"] = pIdef ? pIdef->ObjectCount() : 0;
         wr.data["updateType"] = updateTypeStr;
-        if (skippedCount > 0)
-            wr.data["skippedObjects"] = skippedCount;
         if (!instanceIdStr.empty())
         {
             wr.data["instanceId"] = instanceIdStr;
-            kept.WriteTo(wr.data);
+            loaded.WriteTo(wr.data);
         }
 
         pDoc->Redraw();
