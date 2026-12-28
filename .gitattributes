@@ -85,3 +85,7 @@ scripts/verify-rookchat-acp-cutover.py text eol=lf
 third_party/occt/*.txt -text -whitespace
 src/RookNative/vendor/httplib/LICENSE -text -whitespace
 src/RookNative/vendor/nlohmann/LICENSE.MIT -text -whitespace
+# Rook hashes these scripts byte-for-byte against their manifests before using them, so
+# every checkout must produce LF or the installed copies are refused.
+scripts/rook-library/** text eol=lf
+mcp_server/src/rook/canvas_director_templates/scripts/** text eol=lf

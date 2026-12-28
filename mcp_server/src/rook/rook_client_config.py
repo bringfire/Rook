@@ -28,6 +28,29 @@ MANAGED_ENV = (
     "PYTHONPATH", "PYTHONHOME", "ROOK_INSTALL_ROOT", "ROOK_DATA_DIR", "ROOK_MODE",
     "DSPY_CACHEDIR", "ROOK_DSPY_RESTRICT_PICKLE",
 )
+
+# Files Rook once shipped inside a skill it still ships. An upgrade copies over the
+# old skill folder, so these must be named to be removed. Add a file here when it is
+# deleted from installer/agent-assets/codex-skills/<skill>.
+RETIRED_SKILL_FILES = {
+    "design-grasshopper": (
+        "references/wasp-domain-context.md",
+        "references/wasp-rhino-scaffold.md",
+    ),
+    "plan-grasshopper": (
+        "references/wasp/wasp-aggregate.md",
+        "references/wasp/wasp-catalog.md",
+        "references/wasp/wasp-constraints.md",
+        "references/wasp/wasp-disco-export.md",
+        "references/wasp/wasp-field.md",
+        "references/wasp/wasp-grammar-aggregate.md",
+        "references/wasp/wasp-hierarchy.md",
+        "references/wasp/wasp-learn.md",
+        "references/wasp/wasp-parts.md",
+        "references/wasp/wasp-rules.md",
+        "references/wasp/wasp-save-load.md",
+    ),
+}
 _CODEX_DEFAULTS = {"startup_timeout_sec": 30, "tool_timeout_sec": 120}
 
 
@@ -300,6 +323,31 @@ def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
     return True
 
 
+def _remove_retired_skill_files(source: Path, destination: Path) -> None:
+    """Remove files Rook no longer ships in this skill, and folders that leaves empty.
+
+    Anything else in the folder belongs to the user and stays. A file that cannot be
+    removed also stays, and then keeps the skill from being claimed as Rook-owned.
+    """
+    for relative in RETIRED_SKILL_FILES.get(source.name, ()):
+        target = destination / relative
+        parents = [parent for parent in target.parents if destination in parent.parents]
+        if (source / relative).exists() or any(
+            _is_reparse_or_symlink(path) for path in (target, *parents)
+        ):
+            continue
+        try:
+            if not target.is_file():
+                continue
+            target.unlink()
+            for parent in parents:
+                if (source / parent.relative_to(destination)).exists() or any(parent.iterdir()):
+                    break
+                parent.rmdir()
+        except OSError:
+            continue
+
+
 def copy_skill_tree_with_names(
     source_root: Path,
     target_root: Path,
@@ -322,13 +370,10 @@ def copy_skill_tree_with_names(
         if _is_reparse_or_symlink(destination):
             continue
         if child.is_dir():
-            had_unowned_extras = (
-                destination.exists()
-                and _dir_has_extra_entries(child, destination)
-            )
             if not _copy_dir_no_reparse(child, destination):
                 continue
-            if not had_unowned_extras:
+            _remove_retired_skill_files(child, destination)
+            if not _dir_has_extra_entries(child, destination):
                 copied.append(child.name)
         else:
             shutil.copy2(child, destination)

@@ -1441,6 +1441,103 @@ def test_retired_skill_migration_replaces_selected_rook_skill_root_exactly(
     assert (sibling / "SKILL.md").read_text(encoding="utf-8") == "user-owned"
 
 
+def _packaged_skill(install_dir: Path, name: str) -> Path:
+    packaged = install_dir / ".agents" / "skills" / name
+    packaged.mkdir(parents=True)
+    (packaged / "SKILL.md").write_text("current", encoding="utf-8")
+    return packaged
+
+
+def test_skill_upgrade_removes_every_retired_file_and_owns_the_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    post_install = load_post_install()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    install_dir = tmp_path / "install"
+    runtime_root = tmp_path / "runtime"
+    skills = tmp_path / ".codex" / "skills"
+    retired = post_install.client_config.RETIRED_SKILL_FILES
+    assert sorted(retired) == ["design-grasshopper", "plan-grasshopper"]
+    for name, relatives in retired.items():
+        _packaged_skill(install_dir, name)
+        for relative in relatives:
+            stale = skills / name / relative
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_text("obsolete", encoding="utf-8")
+
+    assert post_install.install_user_assets(
+        install_dir, install_claude=False, install_codex=True, runtime_root=runtime_root
+    )
+
+    for name in retired:
+        assert [item.name for item in (skills / name).iterdir()] == ["SKILL.md"]
+        assert post_install.client_config.can_remove_skill(
+            install_dir / ".agents" / "skills" / name, skills / name
+        )
+
+
+def test_skill_upgrade_keeps_files_rook_never_shipped(
+    tmp_path: Path, monkeypatch
+) -> None:
+    post_install = load_post_install()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    install_dir = tmp_path / "install"
+    packaged = _packaged_skill(install_dir, "plan-grasshopper")
+    installed = tmp_path / ".codex" / "skills" / "plan-grasshopper"
+    wasp = installed / "references" / "wasp"
+    wasp.mkdir(parents=True)
+    (wasp / "wasp-learn.md").write_text("obsolete", encoding="utf-8")
+    (wasp / "my-notes.md").write_text("user", encoding="utf-8")
+
+    ok, owned = post_install.client_config.copy_skill_tree_with_names(
+        packaged.parent, installed.parent
+    )
+
+    assert ok
+    assert owned == []
+    assert not (wasp / "wasp-learn.md").exists()
+    assert (wasp / "my-notes.md").read_text(encoding="utf-8") == "user"
+
+
+def test_skill_upgrade_does_not_follow_a_link_to_remove_retired_files(
+    tmp_path: Path,
+) -> None:
+    client_config = load_post_install().client_config
+    packaged = _packaged_skill(tmp_path / "install", "design-grasshopper")
+    installed = tmp_path / "skills" / "design-grasshopper"
+    installed.mkdir(parents=True)
+    external = tmp_path / "external"
+    external.mkdir()
+    sentinel = external / "wasp-domain-context.md"
+    sentinel.write_text("keep", encoding="utf-8")
+    link = installed / "references"
+    if sys.platform == "win32":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(external)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        link.symlink_to(external, target_is_directory=True)
+
+    ok, owned = client_config.copy_skill_tree_with_names(
+        packaged.parent, installed.parent
+    )
+
+    assert ok
+    assert owned == []
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+def test_retired_skill_files_are_not_packaged_any_more() -> None:
+    packaged = Path(__file__).resolve().parents[2] / "installer" / "agent-assets" / "codex-skills"
+    for name, relatives in load_post_install().client_config.RETIRED_SKILL_FILES.items():
+        assert (packaged / name / "SKILL.md").is_file()
+        for relative in relatives:
+            assert not (packaged / name / relative).exists(), f"{name}/{relative}"
+
+
 def test_retired_codex_skill_cleanup_removes_only_exact_targets(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -176,7 +176,8 @@ def test_grasshopper2_skill_mirrors_and_gh1_handoffs_preserve_stage_guard() -> N
         "gh2_record_learning",
         "Live canvas first",
         "never hand-edit `.ghz` on disk",
-        "headless inert document",
+        "`isActiveCanvas: true`",
+        "defaults to `show_on_canvas=true`",
     ):
         assert required in skill_text
 
