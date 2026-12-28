@@ -86,3 +86,4 @@ async def test_the_description_says_where_the_block_lands(monkeypatch) -> None:
     assert "No instance is placed without it" in point
     assert "model base point" in point
     assert "converted to the document's units" in tool.description
+    assert "only lights is refused" in tool.description

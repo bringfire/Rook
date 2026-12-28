@@ -800,7 +800,7 @@ Examples:
     ),
     Tool(
         name="rhino_block_link",
-        description="Create a block from an external .3dm file. Rhino loads the file, as at a refresh: every kind of object, hidden ones included, with its layers and nested blocks, converted to the document's units. When it fails, nothing is added.",
+        description="Create a block from an external .3dm file. Rhino loads the file, as at a refresh: every kind of object, hidden ones included, with its layers and nested blocks, converted to the document's units. A file with only lights is refused. When it fails, nothing is added.",
         inputSchema={
             "type": "object",
             "properties": {
