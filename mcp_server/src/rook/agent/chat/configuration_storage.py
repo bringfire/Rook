@@ -239,6 +239,10 @@ def _known_children(path):
     return names
 
 
+def _repair_row(name):
+    return {"name": name, "present": None, "attempted": False, "write_completed": False, "verified": False}
+
+
 def repair_configuration_storage(path: Path) -> dict:
     """Explicit maintenance only, with all store users closed by the operator.
 
@@ -246,8 +250,7 @@ def repair_configuration_storage(path: Path) -> dict:
     models.json that RookChat set aside (they can hold the same keys). No ancestor
     admission, recursive permission writes, content access, creation or rollback.
     """
-    rows = [{"name": name, "present": None, "attempted": False,
-             "write_completed": False, "verified": False} for name in ("prime-config", *_FILES)]
+    rows = [_repair_row(name) for name in ("prime-config", *_FILES)]
     result = {"outcome": "refused", "code": "repair_refused", "objects": rows,
               "admission": "not_run", "cleanup": "closed"}
     handles = ExitStack()
@@ -256,7 +259,6 @@ def repair_configuration_storage(path: Path) -> dict:
             raise ConfigurationStorageRefused()
         windows = _Windows()
         windows.require_unelevated()
-        rows.extend({**rows[0], "name": name} for name in sorted(filter(is_set_aside, os.listdir(path))))
         selected = []
         for index, row in enumerate(rows):
             directory = index == 0
@@ -267,6 +269,8 @@ def repair_configuration_storage(path: Path) -> dict:
                 identity = windows.inspect(handle, directory=directory, permissions=False)
                 row["identity"] = list(identity)
                 selected.append((row, handle, directory, identity))
+            if directory:  # Listed only now: the root is pinned, and known not to be a link.
+                rows.extend(_repair_row(name) for name in sorted(filter(is_set_aside, os.listdir(path))))
         expected = {row["name"] for row in rows[1:] if row["present"]}
         windows.check(_known_children(path) == expected)
         # Finish every identity/owner/type precheck before the first DACL write.

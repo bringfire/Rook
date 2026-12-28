@@ -65,9 +65,10 @@ async def test_privacy_refusal_releases_prechild_claim(tmp_path, monkeypatch, re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reopen", [False, True])
 @pytest.mark.parametrize("schema_version", [1, 2])
-async def test_newer_settings_set_aside_are_named_in_the_chat_instead_of_using_the_older_ones(
-    tmp_path, monkeypatch, schema_version
+async def test_other_settings_set_aside_are_named_in_the_chat_and_nothing_starts(
+    tmp_path, monkeypatch, schema_version, reopen
 ):
     from aiohttp.test_utils import TestClient, TestServer
     from rook.agent.chat import server
@@ -96,6 +97,15 @@ async def test_newer_settings_set_aside_are_named_in_the_chat_instead_of_using_t
         compatibility_patch_commit="c2055d6aff5891b918a24accf584a76852676445",
     )
     paths = _paths(tmp_path)
+    route = ""
+    if reopen:
+        earlier = AcpConversationManager(
+            AssociationStore(paths), FakeRuntimeCatalog(contract), FakeProcessFactory(), PresentationCache(paths.presentation_root)
+        )
+        view = await earlier.create(CreateConversationRequest(_binding(), str(tmp_path), None, None))
+        await (await earlier.start_prompt(view.conversation_id, PromptInput("first", ()), NullSink())).result_task
+        await earlier.close(view.conversation_id)
+        route = f"/{view.conversation_id}/reopen"
     manager = AcpConversationManager(
         AssociationStore(paths),
         FakeRuntimeCatalog(contract),
@@ -108,8 +118,8 @@ async def test_newer_settings_set_aside_are_named_in_the_chat_instead_of_using_t
     await client.start_server()
     try:
         response = await client.post(
-            "/agent/chat/conversations",
-            json={
+            "/agent/chat/conversations" + route,
+            json={} if reopen else {
                 "profile": binding.profile,
                 "hostGenerationId": binding.host_generation_id,
                 "documentSerialNumber": binding.rhino_document_serial,
@@ -125,6 +135,16 @@ async def test_newer_settings_set_aside_are_named_in_the_chat_instead_of_using_t
     assert (response.status, error["code"]) == (409, "settings_set_aside")
     assert kept.name in error["message"] and str(config) in error["message"]
     assert not list(paths.claims_root.glob("*"))
+
+
+def test_settings_that_could_not_be_checked_are_explained_in_the_chat(tmp_path):
+    from rook.agent.chat import server
+    from rook.agent.chat.local_replay import SettingsNotChecked
+
+    response = server._exception_response(SettingsNotChecked(tmp_path, "The folder could not be read."))
+    error = json.loads(response.text)["error"]
+    assert (response.status, error["code"]) == (409, "settings_not_checked")
+    assert str(tmp_path) in error["message"]
 
 
 def _paths(tmp_path: Path) -> AcpDataPaths:

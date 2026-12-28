@@ -379,9 +379,164 @@ def test_a_replacement_in_progress_elsewhere_is_not_reported(tmp_path):
         finish.join()
 
 
-def test_a_busy_lock_does_not_hide_the_report(tmp_path, monkeypatch):
+def test_a_busy_lock_asks_the_user_to_try_again(tmp_path, monkeypatch):
+    """Someone else may still be replacing the file, so nothing is known about the kept version yet."""
     config, locks, kept = _set_aside(tmp_path, monkeypatch)
     config_lock_path(config / "models.json", locks).mkdir(parents=True, exist_ok=True)
-    with pytest.raises(local_replay.SettingsSetAside):
+    with pytest.raises(local_replay.SettingsNotChecked, match="[Tt]ry again") as refused:
         local_replay.refuse_set_aside_settings(config, locks, wait_seconds=0.1)
+    assert "secret-value" not in str(refused.value) and kept.exists()
+
+
+def test_nothing_is_deleted_without_the_lock(tmp_path):
+    config, locks = _config(tmp_path, {})
+    kept = config / f".models-{'a' * 32}.0.old"
+    kept.write_bytes((config / "models.json").read_bytes())
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+    local_replay.refuse_set_aside_settings(config, locks, wait_seconds=0.1)  # the same settings either way
+    assert kept.exists() and held.is_dir()
+    held.rmdir()
+    local_replay.refuse_set_aside_settings(config, locks)
+    assert not kept.exists()
+
+
+def test_the_kept_version_can_be_the_older_one(tmp_path, monkeypatch):
+    """A save by another program was put back, and then our own older copy could not be deleted."""
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    path, swap, unlink, calls = config / "models.json", local_replay._swap, Path.unlink, []
+
+    def save_first(*args):
+        calls.append(True)
+        if len(calls) == 1:
+            path.write_text(json.dumps({"providers": {"p": _provider("http://127.0.0.1:1234/v1")}}), encoding="utf-8")
+        return swap(*args)
+
+    def in_use(self, **kwargs):
+        if self.name.endswith(".1.old"):
+            raise PermissionError("in use")
+        return unlink(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local_replay, "_swap", save_first)
+        patch.setattr(Path, "unlink", in_use)
+        ensure_local_replay(config, locks)
+    (kept,) = config.glob("*.old")
+    assert _saved(config)["p"]["baseUrl"].endswith(":1234/v1") and "11434" in kept.read_text(encoding="utf-8")
+
+    with pytest.raises(local_replay.SettingsSetAside) as refused:
+        local_replay.refuse_set_aside_settings(config, locks)
+    message = str(refused.value)
+    assert "cannot tell which is newer" in message and "newer version" not in message
+    assert "ompare" in message and "copy" in message and kept.name in message
+
+
+@pytest.mark.parametrize("count", [2, 5, 8])
+def test_no_kept_version_is_left_out_silently(tmp_path, count):
+    config = tmp_path / ("x" * 150)
+    names = [f".models-{number:032x}.0.old" for number in range(count)]
+    message = str(local_replay.SettingsSetAside(config, names))
+    named = [name for name in names if name in message]
+    assert len(named) == min(count, 5)
+    assert ("3 more" in message) == (count == 8)
+    assert "last saved first" not in message
+    assert len(message.encode("utf-8")) <= 1024
+
+
+def test_a_version_set_aside_while_waiting_for_the_lock_is_reported(tmp_path):
+    config, locks = _config(tmp_path, {"p": _provider("http://127.0.0.1:11434/v1")})
+    harmless, conflict = (config / f".models-{letter * 32}.0.old" for letter in "ab")
+    harmless.write_bytes((config / "models.json").read_bytes())
+    held = config_lock_path(config / "models.json", locks)
+    held.mkdir(parents=True)
+    finish = threading.Timer(0.2, lambda: (conflict.write_text('{"providers": {}}', encoding="utf-8"), held.rmdir()))
+    finish.start()
+    try:
+        with pytest.raises(local_replay.SettingsSetAside) as refused:
+            local_replay.refuse_set_aside_settings(config, locks, wait_seconds=5)
+    finally:
+        finish.join()
+    assert conflict.name in str(refused.value) and harmless.name not in str(refused.value)
+
+
+def test_a_version_that_disappears_during_the_check_is_no_problem(tmp_path, monkeypatch):
+    config, locks = _config(tmp_path, {})
+    kept = config / f".models-{'a' * 32}.0.old"
+    kept.write_text('{"providers": {"p": {}}}', encoding="utf-8")
+    stat = Path.stat
+
+    def then_gone(self, **kwargs):
+        result = stat(self, **kwargs)
+        if self == kept:
+            os.unlink(kept)
+        return result
+
+    monkeypatch.setattr(Path, "stat", then_gone)
+    local_replay.refuse_set_aside_settings(config, locks)
+
+
+REORDERED = {"p": {"compat": {FLAG: True}, "api": "openai-completions", "models": [], "baseUrl": "http://localhost:1/v1"}}
+
+
+def test_the_order_of_the_entries_does_not_matter(tmp_path):
+    config, locks = _config(tmp_path, REORDERED)
+    kept = config / f".models-{'a' * 32}.0.old"
+    kept.write_text(
+        '{"providers": {"p": {"baseUrl": "http://localhost:1/v1", "api": "openai-completions", "models": []}}}',
+        encoding="utf-8",
+    )
+    local_replay.refuse_set_aside_settings(config, locks)
+    assert not kept.exists()
+
+
+def test_a_flag_that_only_the_kept_version_has_is_the_users_own(tmp_path):
+    config, locks = _config(tmp_path, {"p": _provider("http://localhost:1/v1")})
+    kept = config / f".models-{'a' * 32}.0.old"
+    own = _provider("http://localhost:1/v1", compat={FLAG: True})
+    kept.write_text(json.dumps({"providers": {"p": own}}), encoding="utf-8")
+    with pytest.raises(local_replay.SettingsSetAside):
+        local_replay.refuse_set_aside_settings(config, locks)
     assert kept.exists()
+
+
+@pytest.mark.parametrize("raw", [TWICE.encode(), b"\xef\xbb\xbf{}", "{}".encode("utf-16"), b"{broken"])
+def test_an_identical_copy_ends_the_report_even_if_it_cannot_be_read(tmp_path, raw):
+    config, locks = _config(tmp_path, {})
+    kept = config / f".models-{'a' * 32}.0.old"
+    for path in (config / "models.json", kept):
+        path.write_bytes(raw)
+    local_replay.refuse_set_aside_settings(config, locks)
+    assert not kept.exists() and (config / "models.json").read_bytes() == raw
+
+
+@pytest.mark.parametrize("problem", ["listing", "lock"])
+def test_a_check_that_fails_does_not_count_as_nothing_kept(tmp_path, monkeypatch, problem):
+    config, locks = _config(tmp_path, {})
+    kept = config / f".models-{'a' * 32}.0.old"
+    kept.write_text('{"providers": {"p": {}}}', encoding="utf-8")
+
+    def denied(*_args):
+        raise PermissionError("secret-value")
+
+    if problem == "listing":
+        monkeypatch.setattr(os, "scandir", denied)
+        monkeypatch.setattr(os, "listdir", denied)
+    else:
+        locks.write_text("not a folder", encoding="utf-8")
+    with pytest.raises(local_replay.SettingsNotChecked) as refused:
+        local_replay.refuse_set_aside_settings(config, locks)
+    assert str(config) in str(refused.value) and "secret-value" not in str(refused.value)
+
+
+def test_a_link_with_the_name_of_a_kept_version_is_neither_followed_nor_deleted(tmp_path):
+    config, locks = _config(tmp_path, {})
+    target, link = tmp_path / "elsewhere", config / f".models-{'a' * 32}.0.old"
+    target.write_bytes((config / "models.json").read_bytes())
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("links cannot be made here")
+    with pytest.raises(local_replay.SettingsNotChecked) as refused:
+        local_replay.refuse_set_aside_settings(config, locks)
+    assert link.name in str(refused.value)
+    assert link.is_symlink() and target.exists()

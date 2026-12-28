@@ -13,9 +13,11 @@ user message that directly follows it. That is harmless to a local model.
 
 A save by someone who does not use Prime's lock is kept: the file is read again just
 before it is replaced, and the version that was really replaced is looked at once more.
-If that was a newer one, it is put back and the setting is applied to it instead. If it
-cannot be put back it is kept beside models.json, and the log names it. No conversation
-starts until the user has chosen between the two: refuse_set_aside_settings tells them.
+If that was a newer one, it is put back and the setting is applied to it instead. A
+version that cannot be put back, or a replaced one that cannot be deleted, stays beside
+models.json. A kept version can therefore be newer or older than models.json, and nothing
+here can tell which. While one holds other settings, no conversation starts until the
+user has chosen: refuse_set_aside_settings tells them.
 
 Only local ``openai-completions`` servers are touched, an explicit value is always
 kept, and nothing read from the file is logged: it may hold request headers.
@@ -30,6 +32,7 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 import uuid
 from decimal import Decimal
@@ -42,7 +45,8 @@ _FLAG = "requiresAssistantAfterToolResult"
 _STALE_LOCK_SECONDS = 10.0  # Prime's own threshold for models.json
 _OWN_LOCK_SECONDS = 8.0  # stop relying on our lock well before Prime may take it over
 _ATTEMPTS = 3
-_SET_ASIDE = re.compile(r"\.models-[0-9a-f]{32}\.[0-9]\.old")
+_SET_ASIDE = re.compile(rf"\.models-[0-9a-f]{{32}}\.[0-{_ATTEMPTS - 1}]\.old")
+_NAMES_SHOWN = 5  # the chat shows 1024 bytes of a message
 
 
 class SettingsSetAside(RuntimeError):
@@ -51,14 +55,27 @@ class SettingsSetAside(RuntimeError):
     code = "settings_set_aside"
 
     def __init__(self, config_dir: Path, names: list[str]) -> None:
-        kept = names[0] if len(names) == 1 else ", ".join(names[:3]) + " (last saved first)"
+        kept = ", ".join(names[:_NAMES_SHOWN])
+        if len(names) > _NAMES_SHOWN:
+            kept += f" and {len(names) - _NAMES_SHOWN} more .models-*.old files"
         super().__init__(
-            "Conversation not started, because it could use outdated model settings. models.json was saved by "
-            "another program while RookChat was updating it, and that newer version could not be put back. "
-            f"It is kept in {config_dir} as {kept}. "
-            "To use it, rename it to models.json and replace the file there. "
-            "To keep the current models.json instead, delete the .old file. "
+            "Conversation not started: there are different versions of the model settings, and RookChat "
+            f"cannot tell which is newer. In {config_dir}, compare models.json with {kept}. "
+            "First copy all of them to a private folder outside this one; they can hold keys. "
+            "To use models.json as it is, delete the .old files. "
+            "To use an .old file, copy it over models.json, then delete the .old files. "
             "Then open the conversation again."
+        )
+
+
+class SettingsNotChecked(RuntimeError):
+    """Whether other settings were kept is unknown. The message is shown in the chat."""
+
+    code = "settings_not_checked"
+
+    def __init__(self, config_dir: Path, reason: str) -> None:
+        super().__init__(
+            f"Conversation not started, because RookChat could not check the model settings in {config_dir}. {reason}"
         )
 
 
@@ -196,9 +213,12 @@ def _no_duplicates(pairs: list) -> dict:
     return dict(pairs)
 
 
-def _with_flag(raw: bytes) -> tuple[object, bool]:
-    """The settings with the flag on local servers, and whether that changed them."""
-    document = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_float=_exact)
+def _parsed(raw: bytes) -> object:
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_float=_exact)
+
+
+def _add_flag(document: object) -> bool:
+    """Set the flag on local servers. Return whether that changed anything."""
     providers = document.get("providers") if isinstance(document, dict) else None
     changed = False
     for entry in providers.values() if isinstance(providers, dict) else ():
@@ -209,41 +229,69 @@ def _with_flag(raw: bytes) -> tuple[object, bool]:
             continue
         entry["compat"] = {**compat, _FLAG: True}
         changed = True
-    return document, changed
+    return changed
 
 
-def _same_settings(first: Path, second: Path) -> bool:
-    """Whether two versions differ in nothing but the flag. Unreadable ones count as different."""
+def _nothing_lost(kept: Path, current: Path) -> bool:
+    """Whether current holds all that kept does: the same settings, or those with our flag added."""
     try:
+        old, new = kept.read_bytes(), current.read_bytes()
+        if old == new:
+            return True
         # Compared as text: in Python 1 == True.
-        return json.dumps(_with_flag(first.read_bytes())[0]) == json.dumps(_with_flag(second.read_bytes())[0])
+        document, wanted = _parsed(old), json.dumps(_parsed(new), sort_keys=True)
+        if json.dumps(document, sort_keys=True) == wanted:
+            return True
+        return _add_flag(document) and json.dumps(document, sort_keys=True) == wanted
     except (OSError, ValueError, RecursionError):
         return False
 
 
 def _set_aside(config_dir: Path) -> list[Path]:
-    return [path for path in config_dir.glob(".models-*.old") if is_set_aside(path.name)]
+    try:  # not glob: it can take a folder that may not be listed for an empty one
+        return [config_dir / name for name in sorted(os.listdir(config_dir)) if is_set_aside(name)]
+    except FileNotFoundError:
+        return []
 
 
 def refuse_set_aside_settings(config_dir: Path, lock_dir: Path, *, wait_seconds: float = 1.0) -> None:
-    """Raise SettingsSetAside while a kept version holds settings that models.json does not."""
-    before = _set_aside(config_dir)
-    if not before:
-        return
-    # Another conversation may be replacing the file right now, and its .old then exists for an
-    # instant only. Whatever is still there with the lock, or after waiting for it, was left behind.
-    with _config_lock(config_dir / "models.json", lock_dir, wait_seconds):
-        kept = []
-        for path in _set_aside(config_dir):
-            if path not in before:
-                continue
-            if _same_settings(path, config_dir / "models.json"):
-                with contextlib.suppress(OSError):  # nothing would be lost, and nothing is wrong if it stays
-                    path.unlink()
-            elif path.exists():
-                kept.append((path.stat().st_mtime_ns, path.name))
-    if kept:
-        raise SettingsSetAside(config_dir, [name for _, name in sorted(kept, reverse=True)])
+    """Raise SettingsSetAside while a kept version holds settings that models.json does not.
+
+    Raise SettingsNotChecked if that cannot be found out now.
+    """
+    current = config_dir / "models.json"
+    conflicts = []
+    try:
+        if not _set_aside(config_dir):
+            return
+        # Another conversation may be replacing the file right now, and its .old then exists for
+        # an instant only. With the lock, whatever is there was left behind.
+        with _config_lock(current, lock_dir, wait_seconds) as held:
+            for path in _set_aside(config_dir):
+                try:
+                    regular = stat.S_ISREG(path.lstat().st_mode)
+                except FileNotFoundError:
+                    continue
+                if not regular:  # never made by RookChat, so neither followed nor deleted
+                    raise SettingsNotChecked(
+                        config_dir,
+                        f"{path.name} is not a regular file. Move it out of that folder, then open the conversation again.",
+                    )
+                if _nothing_lost(path, current):
+                    if held():
+                        with contextlib.suppress(OSError):  # nothing is wrong if it stays
+                            path.unlink()
+                elif os.path.lexists(path):
+                    conflicts.append(path.name)
+            certain = held()
+    except OSError as exc:
+        raise SettingsNotChecked(
+            config_dir, f"A file or folder could not be accessed ({type(exc).__name__}). Try again in a moment."
+        ) from None
+    if conflicts and not certain:
+        raise SettingsNotChecked(config_dir, "They may be in use right now. Try again in a moment.")
+    if conflicts:
+        raise SettingsSetAside(config_dir, conflicts)
 
 
 def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool | None:
@@ -259,8 +307,8 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 logger.warning("models.json is busy; local replay setting was not checked")
                 return False
             original = path.read_bytes()
-            document, changed = _with_flag(original)
-            if not changed:
+            document = _parsed(original)
+            if not _add_flag(document):
                 return False
             # Created inside the protected directory, so it inherits the same access rules.
             with temporary.open("x", encoding="utf-8", newline="\n") as stream:
@@ -293,4 +341,4 @@ def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool |
                 if version.exists() and not path.exists():  # the swap stopped half way
                     os.rename(version, path)
                 elif version.exists():
-                    logger.warning("models.json was saved meanwhile; that version is kept as %s", version.name)
+                    logger.warning("another version of models.json is kept as %s", version.name)

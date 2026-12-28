@@ -294,13 +294,27 @@ def test_repair_includes_settings_that_rookchat_set_aside(exposed_store, monkeyp
 
 
 @pytest.mark.parametrize('name', ['.models-x.old', '.models-' + 'a' * 32 + '.0.old.txt', 'x.models-' + 'a' * 32 + '.0.old',
-                                  '.auth-' + 'a' * 32 + '.0.old'])
+                                  '.auth-' + 'a' * 32 + '.0.old', '.models-' + 'a' * 32 + '.3.old',
+                                  '.models-' + 'a' * 32 + '.9.old'])
 def test_repair_still_refuses_names_rookchat_never_makes(exposed_store, name):
     s, root = exposed_store
     (root / name).write_bytes(b'unchanged')
     before = {p: descriptor(p) for p in [root, *root.iterdir()]}
     assert repair(s, root)['outcome'] == 'refused'
     assert {p: descriptor(p) for p in before} == before
+
+
+def test_repair_does_not_list_the_folder_behind_a_link(private_parent, tmp_path):
+    import _winapi
+    s, parent, _ = private_parent
+    target = tmp_path / 'target'
+    target.mkdir()
+    (target / ('.models-' + 'a' * 32 + '.0.old')).write_bytes(b'unchanged')
+    root = parent / 'prime-config'
+    _winapi.CreateJunction(str(target), str(root))
+    result = repair(s, root)
+    assert result['outcome'] == 'refused'
+    assert [r['name'] for r in result['objects']] == ['prime-config', 'auth.json', 'settings.json', 'models.json']
 
 
 @pytest.mark.parametrize('problem', ['unknown_file', 'directory', 'hardlink', 'owner', 'identity', 'elevated'])
