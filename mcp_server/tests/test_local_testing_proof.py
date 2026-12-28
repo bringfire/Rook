@@ -978,6 +978,22 @@ async def test_slow_inference_acceptance_uses_scoped_environment_and_owned_clean
     ("response", "expected"),
     [
         ({"success": False, "data": "GH callback request timed out."}, True),
+        (
+            {
+                "success": False,
+                "data": "GH callback request timed out. It never started, so nothing was changed, and it will not run later.",
+            },
+            True,
+        ),
+        (
+            {
+                "success": False,
+                "data": "GH callback request timed out. It had already started and may still finish. "
+                "Read the current state before retrying (gh_snapshot for Grasshopper).",
+            },
+            True,
+        ),
+        ({"success": False, "data": "GH callback request timed out. Something else."}, False),
         ({"success": False, "data": "different failure"}, False),
         ({"success": False, "data": "GH callback request timed out.", "extra": True}, False),
         ({"success": True, "data": "GH callback request timed out."}, False),

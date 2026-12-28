@@ -9,6 +9,7 @@ import json
 import math
 import re
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -107,12 +108,16 @@ async def _call(name, args=None, document_id=None):
     return r["data"] if isinstance(r, dict) and r.get("success") and isinstance(r.get("data"), dict) else r
 
 
+_START_WITHIN = 45      # seconds. Prime waits 60 for an answer; a script that starts after that could undo what the user did meanwhile
+
+
 async def _rhino(job):
-    code = _SCRIPT.replace("@@JOB@@", json.dumps({"nodes": {}, "show": [], "deep": [], "own": [], **job}).replace("'", "\\u0027"))
+    code = _SCRIPT.replace("@@JOB@@", json.dumps({"nodes": {}, "show": [], "deep": [], "own": [], "until": time.time() + _START_WITHIN, **job}).replace("'", "\\u0027"))
     r = await _call("rhino_execute", {"code": code})
     m = re.search(r"GHJSON(\{.*\})", (r.get("output") or "") if isinstance(r, dict) else "")
-    try: return json.loads(m.group(1))
+    try: r = json.loads(m.group(1))
     except (AttributeError, ValueError): return {"crash": json.dumps(r)[:600]}      # no answer, or only a piece of one
+    return {"crash": _BUSY} if r.get("stop") == "late" else r
 
 
 # ---------------------------------------------------------------- component names and ports
@@ -461,6 +466,7 @@ async def build(program, beside=False):
         return Report("NOT BUILT, the canvas is unchanged. Fix all of these:\n" + "\n".join(g.problems) + tail)
     step = uuid.uuid4().hex
     look = await _rhino({"begin": step, "builds": {k: _owned(b) for k, b in _builds.items()}, "beside": beside})
+    if look.get("crash") == _BUSY: return Report("NOT BUILT, the canvas is unchanged. " + _BUSY)
     if look.get("crash") or look.get("stop"): return Report("NOT BUILT. Is a Grasshopper document open? Rook's gh_document_new opens one. Rook answered: " + (look.get("crash") or look["stop"]))
     if "step" in _builds.get(look["doc"], {}): return Report("This program was not built, because the answer about the build before it was lost. " + await _ended(look["doc"], "gh.build() again"))
     if look["paused"]: return Report("NOT BUILT, the canvas is unchanged. " + _PAUSED)
@@ -484,7 +490,8 @@ async def build(program, beside=False):
     kept = _kept(last, look["own"])
     snap = await _call("gh_snapshot", {"include_data": False})
     if "epoch" not in snap: return Report(f"NOT BUILT.{kept} Rook could not read the canvas: " + json.dumps(snap)[:400])
-    if snap.get("ghDocumentId") not in (None, look["document_id"]): return Report(f"NOT BUILT.{kept} {_OTHER}")
+    runtime = (snap.get("document") or {}).get("runtime_id")        # tells two open copies of one file apart. An older Rook does not give it
+    if snap.get("ghDocumentId") not in (None, look["document_id"]) or runtime not in (None, look["doc"].split("/")[1]): return Report(f"NOT BUILT.{kept} {_OTHER}")
     r = await _call("gh_edit", {"epoch": snap["epoch"], "create": create, "connect": connect}, look["document_id"])
     s = r.get("edit_summary") or (r.get("data") or {}).get("edit_summary") or {}
     ids, wired = s.get("instance_guids") or {}, s.get("connected")
@@ -647,6 +654,7 @@ _PAUSED = "Grasshopper's solver is switched off, so nothing can be calculated or
 _OTHER = "Another Grasshopper document became active in the meantime. Ask the user which one to use."
 
 
+_BUSY = "Rhino was busy for too long, so this step did nothing. Try again."
 _LOST = "Rook's answer was lost, so it is not known how that build ended. Call gh.check(): it asks Rhino again."
 
 
@@ -670,7 +678,7 @@ def _off(doc, ids, r, late=False):
     stay = r.get("stay", ids)
     if stay: _builds.setdefault(doc, {"ids": {}, "graph": None, "stray": []})["stray"] += stay
     if stay: _builds[doc]["state"] = {**_builds[doc].get("state", {}), **r.get("state", {})}
-    if "stay" not in r: t = ", but their document is closed now" if r.get("closed") else ", and it is NOT KNOWN whether they were taken off again"
+    if "stay" not in r: t = ", but their document is closed now" if r.get("closed") else ". Rhino was busy for too long to take them off again, so they are still on the canvas" if r.get("crash") == _BUSY else ", and it is NOT KNOWN whether they were taken off again"
     elif stay and late: t = f"; {len(stay)} of them were {'possibly ' if r.get('doubt') else ''}left on the canvas, because the user may have changed them by now"
     elif stay: t = f"; {len(stay)} of them could not be taken off again and are {'possibly ' if r.get('doubt') else ''}still on the canvas"
     else: t = ", and they were taken off again" if r["found"] else ", and are no longer on the canvas"
@@ -787,6 +795,7 @@ async def _check(where, names, set):
     say = {"paused": _PAUSED, "other document": _OTHER, "gone": "No longer on the canvas: " + ", ".join(name[i] for i in r.get("gone", [])),
            "reached": "This would also run components the user added, with a value they did not choose:\n" + _wires(r.get("reached", []), b)}
     if r.get("stop"): return Report(("NOT TRIED, nothing was changed. " if tries else "NOT CHECKED. ") + say.get(r["stop"], "No Grasshopper document is open any more."))
+    if r.get("crash") == _BUSY: return Report(("NOT TRIED, nothing was changed. " if tries else "NOT CHECKED. ") + _BUSY)
     t = "THE CHECK FAILED: " + r["crash"] if r.get("crash") else _text_of(r, g, ids, names)
     if not tries: return Report(t)
     if "doc" not in r: return Report(f"It is NOT KNOWN whether {', '.join(tries)} was tried or put back: the answer was lost. Tell the user to look at it.\n{t}")

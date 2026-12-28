@@ -3018,56 +3018,13 @@ namespace Rook.InternalBridge
         {
             try
             {
-                var requestJson = ReadUtf8(requestJsonUtf8, requestJsonLength);
-                string responseJson = string.Empty;
-                int statusCode = 500;
-
-                var waitHandle = new ManualResetEventSlim(false);
-                RhinoApp.InvokeOnUiThread(new Action(() =>
-                {
-                    try
-                    {
-                        var targetDoc = ParseDocumentSerialNumber(requestJson);
-                        var result = DocumentContext.WithDocument(
-                            targetDoc,
-                            () => ExecuteGrasshopperDispatch(
-                                requestJson,
-                                GrasshopperDispatchContext.ProductionSource,
-                                () => operation(requestJson)));
-                        responseJson = JsonSerializer.Serialize(new
-                        {
-                            success = result.Success,
-                            data = result.Data
-                        }, JsonOptions);
-                        statusCode = MapBridgeStatus(result);
-                    }
-                    catch (Exception ex)
-                    {
-                        responseJson = JsonSerializer.Serialize(new
-                        {
-                            success = false,
-                            data = ex.Message
-                        }, JsonOptions);
-                        statusCode = 400;
-                    }
-                    finally
-                    {
-                        waitHandle.Set();
-                    }
-                }));
-
-                if (!waitHandle.Wait(TimeSpan.FromSeconds(timeoutSeconds)))
-                {
-                    object data = timeoutErrorCode == null
-                        ? "GH callback request timed out."
-                        : new { code = timeoutErrorCode, message = "CanvasDirector extraction timed out while waiting for Grasshopper solve/extract." };
-                    responseJson = JsonSerializer.Serialize(new
-                    {
-                        success = false,
-                        data
-                    }, JsonOptions);
-                    statusCode = timeoutHttpStatus ?? 400;
-                }
+                var (responseJson, statusCode) = RunOnUiThread(
+                    ReadUtf8(requestJsonUtf8, requestJsonLength),
+                    operation,
+                    TimeSpan.FromSeconds(timeoutSeconds),
+                    timeoutErrorCode,
+                    timeoutHttpStatus,
+                    work => RhinoApp.InvokeOnUiThread(work));
 
                 return WriteUtf8Response(
                     responseJsonUtf8,
@@ -3091,6 +3048,77 @@ namespace Rook.InternalBridge
                     }, JsonOptions),
                     500);
             }
+        }
+
+        /// <summary>
+        /// Runs the operation on Rhino's UI thread and waits for its response. At the timeout, work that has
+        /// not started is dropped: the caller was told it failed, so it must not change anything later.
+        /// <paramref name="post"/> puts work in the UI thread's queue; tests supply their own queue.
+        /// </summary>
+        internal static (string Json, int StatusCode) RunOnUiThread(
+            string requestJson,
+            Func<string, ApiResponse> operation,
+            TimeSpan timeout,
+            string? timeoutErrorCode,
+            int? timeoutHttpStatus,
+            Action<Action> post)
+        {
+            string responseJson = string.Empty;
+            int statusCode = 500;
+
+            // Whoever sets this first decides: the UI thread by starting the work, or the timeout by dropping it.
+            int claimed = 0;
+            bool Claim() => Interlocked.CompareExchange(ref claimed, 1, 0) == 0;
+
+            var waitHandle = new ManualResetEventSlim(false);
+            post(() =>
+            {
+                if (!Claim())
+                    return;
+
+                try
+                {
+                    var targetDoc = ParseDocumentSerialNumber(requestJson);
+                    var result = DocumentContext.WithDocument(
+                        targetDoc,
+                        () => ExecuteGrasshopperDispatch(
+                            requestJson,
+                            GrasshopperDispatchContext.ProductionSource,
+                            () => operation(requestJson)));
+                    responseJson = JsonSerializer.Serialize(new
+                    {
+                        success = result.Success,
+                        data = result.Data
+                    }, JsonOptions);
+                    statusCode = MapBridgeStatus(result);
+                }
+                catch (Exception ex)
+                {
+                    responseJson = JsonSerializer.Serialize(new
+                    {
+                        success = false,
+                        data = ex.Message
+                    }, JsonOptions);
+                    statusCode = 400;
+                }
+                finally
+                {
+                    waitHandle.Set();
+                }
+            });
+
+            if (waitHandle.Wait(timeout))
+                return (responseJson, statusCode);
+
+            // rook.local_testing_proof matches these texts exactly.
+            var outcome = Claim()
+                ? "It never started, so nothing was changed, and it will not run later."
+                : "It had already started and may still finish. Read the current state before retrying (gh_snapshot for Grasshopper).";
+            object data = timeoutErrorCode == null
+                ? $"GH callback request timed out. {outcome}"
+                : new { code = timeoutErrorCode, message = $"CanvasDirector extraction timed out while waiting for Grasshopper solve/extract. {outcome}" };
+            // Work that is still running may write responseJson and statusCode, so they are not used here.
+            return (JsonSerializer.Serialize(new { success = false, data }, JsonOptions), timeoutHttpStatus ?? 400);
         }
 
         internal static ApiResponse ExecuteGrasshopperDispatchForTests(

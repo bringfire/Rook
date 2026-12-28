@@ -41,6 +41,91 @@ namespace Rook.Tests.InternalBridge
         }
 
         [Fact]
+        public void RunOnUiThread_WorkThatNeverStartedIsDroppedAtTheTimeout()
+        {
+            Action? queued = null;
+            var ran = false;
+
+            var (json, status) = NativeGhBridgeRegistrar.RunOnUiThread(
+                "{}",
+                _ => { ran = true; return new ApiResponse { Success = true }; },
+                TimeSpan.FromMilliseconds(20),
+                null,
+                null,
+                work => queued = work);
+            queued!();
+
+            Assert.False(ran);
+            Assert.Equal(400, status);
+            using var doc = JsonDocument.Parse(json);
+            Assert.False(doc.RootElement.GetProperty("success").GetBoolean());
+            Assert.Equal(
+                "GH callback request timed out. It never started, so nothing was changed, and it will not run later.",
+                doc.RootElement.GetProperty("data").GetString());
+        }
+
+        [Fact]
+        public void RunOnUiThread_WorkThatStartedFinishesAndTheTimeoutSaysSo()
+        {
+            using var started = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            var finished = false;
+            BlockingTestWorker<bool>? uiThread = null;
+            try
+            {
+                var (json, status) = NativeGhBridgeRegistrar.RunOnUiThread(
+                    "{}",
+                    _ =>
+                    {
+                        started.Set();
+                        release.Wait(TimeSpan.FromSeconds(10));
+                        finished = true;
+                        return new ApiResponse { Success = true };
+                    },
+                    TimeSpan.FromMilliseconds(20),
+                    "solve_timeout",
+                    504,
+                    work =>
+                    {
+                        uiThread = new BlockingTestWorker<bool>(_ => { work(); return true; });
+                        Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
+                    });
+                release.Set();
+                Assert.True(uiThread!.Task.Wait(TimeSpan.FromSeconds(10)));
+
+                Assert.True(finished);
+                Assert.Equal(504, status);
+                using var doc = JsonDocument.Parse(json);
+                var data = doc.RootElement.GetProperty("data");
+                Assert.Equal("solve_timeout", data.GetProperty("code").GetString());
+                var text = data.GetProperty("message").GetString();
+                Assert.Contains("already started", text);
+                Assert.DoesNotContain("never started", text);
+            }
+            finally
+            {
+                release.Set();
+                uiThread?.Dispose();
+            }
+        }
+
+        [Fact]
+        public void RunOnUiThread_WorkThatFinishesInTimeGivesItsOwnAnswer()
+        {
+            var (json, status) = NativeGhBridgeRegistrar.RunOnUiThread(
+                "{}",
+                _ => new ApiResponse { Success = true, Data = "done" },
+                TimeSpan.FromSeconds(10),
+                null,
+                null,
+                work => work());
+
+            Assert.Equal(200, status);
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal("done", doc.RootElement.GetProperty("data").GetString());
+        }
+
+        [Fact]
         public void QueryDocumentForBridge_NotReady_ReturnsStructuredFailure()
         {
             var result = NativeGhBridgeRegistrar.QueryDocumentForBridge("{}");
@@ -172,13 +257,14 @@ namespace Rook.Tests.InternalBridge
         [Fact]
         public void CommonCallback_EntersGrasshopperDispatchInsideTheUiBoundary()
         {
-            var method = ExtractMethod(
-                ReadRegistrarSource(),
-                "private static int ExecuteApiResponseCallback");
+            var source = ReadRegistrarSource();
+            var callback = ExtractMethod(source, "private static int ExecuteApiResponseCallback");
+            var method = ExtractMethod(source, "internal static (string Json, int StatusCode) RunOnUiThread");
 
+            AssertOrder(callback, "RunOnUiThread(", "work => RhinoApp.InvokeOnUiThread(work)");
             AssertOrder(
                 method,
-                "RhinoApp.InvokeOnUiThread",
+                "post(() =>",
                 "DocumentContext.WithDocument(",
                 "ExecuteGrasshopperDispatch(",
                 "operation(requestJson)");

@@ -388,6 +388,62 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public void ApplyEdit_RefusesAnotherOpenCopyOfTheSnapshottedFile()
+        {
+            // Two copies of one file: same DocumentID, same component ids, different documents.
+            var documentId = Guid.NewGuid();
+            var sliderId = Guid.NewGuid();
+            var original = new FakeDocument(new GH_NumberSlider(sliderId)) { DocumentID = documentId };
+            var copySlider = new GH_NumberSlider(sliderId);
+            var copy = new FakeDocument(copySlider) { DocumentID = documentId };
+            var handler = CreateHandler(original);
+            var epoch = Element(handler.TakeSnapshot(null).Data).GetProperty("epoch").GetInt32();
+
+            var canvas = new FakeCanvas(copy);
+            ActiveCanvasProperty.SetValue(null, canvas);
+            var response = GrasshopperDispatchContext.Execute(
+                new FixedDispatchSource(canvas, copy),
+                GhManagedDispatchScope.Mutation,
+                documentId.ToString("D"),
+                () => handler.ApplyEdit(JsonSerializer.Serialize(new
+                {
+                    epoch,
+                    set_values = new[] { new { id = "C1", value = 9m } },
+                })));
+
+            Assert.Equal(0m, copySlider.TypedSlider!.Value);
+            Assert.False(response.Success);
+            Assert.Equal("gh_target_changed", Element(response.Data).GetProperty("error").GetString());
+            Assert.Equal(0, copy.ScheduleCount);
+        }
+
+        [Fact]
+        public void ApplyEdit_AcceptsTheCopyAfterItsOwnSnapshotWhichNamesIt()
+        {
+            var documentId = Guid.NewGuid();
+            var sliderId = Guid.NewGuid();
+            var original = new FakeDocument(new GH_NumberSlider(sliderId)) { DocumentID = documentId, RuntimeID = 7 };
+            var copySlider = new GH_NumberSlider(sliderId);
+            var copy = new FakeDocument(copySlider) { DocumentID = documentId, RuntimeID = 8 };
+            var handler = CreateHandler(original);
+            string? RuntimeId(JsonElement snapshot) =>
+                snapshot.GetProperty("document").GetProperty("runtime_id").GetString();
+            Assert.Equal("7", RuntimeId(Element(handler.TakeSnapshot(null).Data)));
+
+            ActiveCanvasProperty.SetValue(null, new FakeCanvas(copy));
+            var snapshot = Element(handler.TakeSnapshot(null).Data);
+            Assert.Equal("8", RuntimeId(snapshot));
+            var response = handler.ApplyEdit(JsonSerializer.Serialize(new
+            {
+                epoch = snapshot.GetProperty("epoch").GetInt32(),
+                set_values = new[] { new { id = "C1", value = 9m } },
+            }));
+
+            Assert.True(response.Success);
+            Assert.Equal(9m, copySlider.TypedSlider!.Value);
+        }
+
+        [Fact]
         public void ApplyEdit_ReservationCapacityRefusalMutatesNothing()
         {
             var registry = new GhSolveReceiptRegistry();
@@ -1293,7 +1349,8 @@ namespace Rook.Tests.Handlers
             public FakeDocument(params object[] objects) => _objects = objects.ToList();
 
             public static bool EnableSolutions { get; set; } = true;
-            public Guid DocumentID { get; } = Guid.NewGuid();
+            public Guid DocumentID { get; set; } = Guid.NewGuid();
+            public ulong RuntimeID { get; set; }
             public bool Enabled { get; set; } = true;
             public bool ThrowOnObjectsRead { get; set; }
             public int? ThrowOnObjectsReadAt { get; set; }
