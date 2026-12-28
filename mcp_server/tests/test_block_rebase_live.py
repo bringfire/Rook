@@ -16,6 +16,7 @@ in a throwaway session.
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
@@ -335,8 +336,7 @@ async def test_rebase_preserves_world_geometry_of_direct_instances(fresh_documen
 
 async def test_rebase_preserves_instance_count(fresh_document):
     """Fixture has exactly one direct doc instance. After rebase, still
-    exactly one. (Rebase deletes + recreates each instance, so count
-    preservation is a non-trivial invariant, not a trivial identity.)"""
+    exactly one."""
     fx = await _fixture_single_rebase()
     count_before = len(await _block_instances(fx["block_name"]))
     assert count_before == 1, f"fixture invariant broken: {count_before}"
@@ -644,3 +644,174 @@ async def test_recursive_rebase_leaves_parent_basepoint_unchanged(fresh_document
     await assert_new_slot(
         fx["parent_name"], expected_base_point=tuple(fx["parent_base_point"])
     )
+
+
+# --- Nothing in the model moves, whatever the rebased leaf holds ----------
+
+_WORLD_PRELUDE = """
+import json
+import System.Drawing
+import Rhino
+import Rhino.Geometry as rg
+doc = Rhino.RhinoDoc.ActiveDoc
+O, X, W = rg.Point3d.Origin, rg.Transform, rg.Plane.WorldXY
+defs = doc.InstanceDefinitions
+def cube(x, y, z, size=1):
+    return rg.Box(W, rg.Interval(x, x + size), rg.Interval(y, y + size), rg.Interval(z, z + size)).ToBrep()
+def ref(index, xform=X.Identity):
+    return rg.InstanceReferenceGeometry(defs[index].Id, xform)
+def everything():
+    settings = Rhino.DocObjects.ObjectEnumeratorSettings()
+    settings.NormalObjects = settings.LockedObjects = settings.HiddenObjects = True
+    return list(doc.Objects.GetObjectList(settings))
+def pieces(obj, xform=X.Identity):
+    if isinstance(obj, Rhino.DocObjects.InstanceObject):
+        return [p for m in obj.InstanceDefinition.GetObjects() for p in pieces(m, xform * obj.InstanceXform)]
+    shape = obj.Geometry.Duplicate()
+    shape.Transform(xform)
+    box = shape.GetBoundingBox(True)
+    return [[round(v, 4) + 0.0 for v in (*box.Min, *box.Max)]]
+def report():
+    print(json.dumps({"pieces": sorted(p for o in everything() for p in pieces(o)),
+                      "modes": sorted(str(o.Attributes.Mode) for o in everything())}))
+"""
+
+
+async def _run(code: str) -> str:
+    res = await _mcp_tool_executor("rhino_execute", {"code": _WORLD_PRELUDE + code})
+    assert not _is_error(res), res
+    return str(res["output"])
+
+
+async def _world() -> dict:
+    return json.loads((await _run("report()")).strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize(
+    "child_xform",
+    [
+        pytest.param("X.Scale(O, 2)", id="scaled"),
+        pytest.param("X.Scale(W, 3, 2, 1)", id="scaled-unevenly"),
+        pytest.param("X.Rotation(1.5707963267948966, O)", id="rotated"),
+        pytest.param("X.Mirror(O, rg.Vector3d.XAxis)", id="mirrored"),
+        pytest.param("X.Translation(3, 0, 0)", id="only-moved"),
+    ],
+)
+async def test_recursive_rebase_keeps_nested_blocks_of_the_leaf_in_place(
+    fresh_document, child_xform
+):
+    await _run(f"""
+child = defs.Add("child", "", O, [cube(0, 0, 0)])
+leaf = defs.Add("leaf", "", O, [cube(10, 4, 0), ref(child, X.Translation(20, 7, 0) * {child_xform})])
+parent = defs.Add("parent", "", O, [ref(leaf, X.Rotation(1.0, O)), ref(leaf, X.Scale(O, 3))])
+grand = defs.Add("grand", "", O, [ref(parent, X.Scale(O, 2))])
+doc.Objects.AddInstanceObject(grand, X.Rotation(0.5, O))
+doc.Objects.AddInstanceObject(leaf, X.Translation(0, 50, 0))
+""")
+    before = await _world()
+    await _recursive_execute("leaf")
+    after = await _world()
+    assert len(after["pieces"]) == len(before["pieces"])
+    for old, new in zip(before["pieces"], after["pieces"]):
+        assert new == pytest.approx(old, abs=1e-3)
+
+
+@pytest.mark.parametrize("recursive", [False, True], ids=["plain", "recursive"])
+@pytest.mark.parametrize("state", ["locked", "hidden", "locked-layer"])
+async def test_rebase_keeps_instances_that_cannot_be_edited_by_hand(
+    fresh_document, state, recursive
+):
+    """Such an instance used to stop the rebase halfway, with the model moved."""
+    await _run(f"""
+leaf = defs.Add("leaf", "", O, [cube(10, 4, 0)])
+if {recursive}:
+    doc.Objects.AddInstanceObject(defs.Add("parent", "", O, [ref(leaf)]), X.Identity)
+attributes = Rhino.DocObjects.ObjectAttributes()
+attributes.LayerIndex = layer = doc.Layers.Add("RebaseLocked", System.Drawing.Color.Black)
+made = doc.Objects.AddInstanceObject(leaf, X.Translation(0, 50, 0), attributes)
+if "{state}" == "locked": doc.Objects.Lock(made, True)
+if "{state}" == "hidden": doc.Objects.Hide(made, True)
+if "{state}" == "locked-layer": doc.Layers[layer].IsLocked = True
+""")
+    before = await _world()
+    if recursive:
+        await _recursive_execute("leaf")
+    else:
+        res = await _mcp_tool_executor("rhino_block_rebase", {"name": "leaf", "dryRun": False})
+        assert not _is_error(res), res
+    assert await _world() == before
+
+
+async def test_rebase_leaves_nothing_behind_on_a_locked_layer(fresh_document):
+    """The rewrite once worked through temporary model objects on the members' layers."""
+    await _run("""
+attributes = Rhino.DocObjects.ObjectAttributes()
+attributes.LayerIndex = layer = doc.Layers.Add("RebaseLocked", System.Drawing.Color.Black)
+leaf = defs.Add("leaf", "", O, [cube(10, 4, 0)], [attributes])
+doc.Objects.AddInstanceObject(defs.Add("parent", "", O, [ref(leaf)], [attributes]), X.Identity)
+doc.Layers[layer].IsLocked = True
+""")
+    before = await _world()
+    await _recursive_execute("leaf")
+    assert await _world() == before
+
+
+_IDENTITY = """
+import json
+def state():
+    return json.dumps(sorted(
+        [str(o.Id), str(o.Attributes.Mode), o.IsSelected(False), o.GroupCount,
+         o.Attributes.Name, o.Attributes.GetUserString("key")]
+        for o in everything() if isinstance(o, Rhino.DocObjects.InstanceObject)))
+def members():
+    return json.dumps([[type(m.Geometry).__name__, m.Attributes.Name, m.Attributes.GetUserString("key"),
+                        m.Geometry.GetUserString("shape")]
+                       for name in ("leaf", "parent") if defs.Find(name)
+                       for m in defs.Find(name).GetObjects()])
+print(json.dumps([state(), members()]))
+"""
+
+
+@pytest.mark.parametrize("recursive", [False, True], ids=["plain", "recursive"])
+async def test_rebase_keeps_instances_and_members_as_they_are(fresh_document, recursive):
+    await _run(f"""
+def attributes(name):
+    made = Rhino.DocObjects.ObjectAttributes()
+    made.Name = name
+    made.SetUserString("key", name + " value")
+    return made
+solid = cube(10, 4, 0)
+solid.SetUserString("shape", "kept")
+profile = rg.Rectangle3d(W, rg.Interval(12, 13), rg.Interval(4, 5)).ToNurbsCurve()
+leaf = defs.Add("leaf", "", O, [solid, rg.Extrusion.Create(profile, 1, True)],
+                [attributes("solid"), attributes("extrusion")])
+if {recursive}:
+    doc.Objects.AddInstanceObject(defs.Add("parent", "", O, [ref(leaf)], [attributes("nested")]), X.Identity)
+made = [doc.Objects.AddInstanceObject(leaf, X.Translation(0, 50 * n, 0), attributes("i%d" % n)) for n in range(1, 5)]
+doc.Groups.Add(made[:2])
+doc.Objects.Select(made[0])
+doc.Objects.Lock(made[2], True)
+doc.Objects.Hide(made[3], True)
+""")
+    before, world = await _run(_IDENTITY), await _world()
+    if recursive:
+        await _recursive_execute("leaf")
+    else:
+        res = await _mcp_tool_executor("rhino_block_rebase", {"name": "leaf", "dryRun": False})
+        assert not _is_error(res), res
+    assert await _run(_IDENTITY) == before
+    assert await _world() == world
+
+
+async def test_rebase_refuses_when_it_could_not_undo_a_failure(fresh_document):
+    await _run("""
+doc.Objects.AddInstanceObject(defs.Add("leaf", "", O, [cube(10, 4, 0)]), X.Identity)
+doc.UndoRecordingEnabled = False
+""")
+    try:
+        before = await _world()
+        res = await _mcp_tool_executor("rhino_block_rebase", {"name": "leaf", "dryRun": False})
+        assert _is_error(res) and "cannot record this for undo" in _error_text(res), res
+        assert await _world() == before
+    finally:
+        await _run("doc.UndoRecordingEnabled = True")
