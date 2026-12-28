@@ -807,7 +807,7 @@ Examples:
                 "path": {"type": "string", "description": "Path to external file (.3dm)"},
                 "name": {"type": "string", "description": "Block definition name"},
                 "updateType": {"type": "string", "description": "Link type: 'static', 'linked', or 'linkedAndEmbedded' (default 'linked')"},
-                "insertionPoint": _point3_schema("Insertion point [x, y, z] (default [0,0,0])")
+                "insertionPoint": _point3_schema("Where the minimum corner of the file's geometry goes, [x, y, z]. No instance is placed without it. A linked definition keeps the file's own coordinates, so rhino_block_insert places the file's origin; a static one starts at that corner")
             },
             "required": ["path", "name"]
         }

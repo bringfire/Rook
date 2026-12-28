@@ -4235,27 +4235,9 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
         if (!model.Read(widePath))
             throw std::runtime_error("Failed to read file: " + path);
 
-        // First pass: compute bounding box for base point before adding objects.
-        ON_BoundingBox allBbox;
-        {
-            ONX_ModelComponentIterator scan(model, ON_ModelComponent::Type::ModelGeometry);
-            for (const ON_ModelComponent* c = scan.FirstComponent(); c; c = scan.NextComponent())
-            {
-                const ON_ModelGeometryComponent* mgc = ON_ModelGeometryComponent::Cast(c);
-                if (!mgc) continue;
-                const ON_Geometry* g = mgc->Geometry(nullptr);
-                if (!g) continue;
-                ON_BoundingBox gb = g->BoundingBox();
-                if (gb.IsValid()) allBbox.Union(gb);
-            }
-        }
-        ON_3dPoint basePoint = allBbox.IsValid() ? allBbox.Min() : ON_3dPoint::Origin;
-
-        // Second pass: extract geometry into doc-resident temp objects,
-        // translating by -basePoint so the definition stores local coords
-        // relative to the insertion point (matches managed InstanceDefinitions.Add
-        // behavior which internally offsets by -basePoint).
-        ON_Xform xToLocal = ON_Xform::TranslationTransformation(-ON_3dVector(basePoint));
+        // Extract the geometry into doc-resident temp objects, and measure
+        // what was kept.
+        CombinedBounds kept;
         ON_SimpleArray<const CRhinoObject*> docResidentObjects;
         std::vector<ON_UUID> tempObjectIds;
         int skippedCount = 0;
@@ -4274,9 +4256,6 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
             ON_Geometry* dupGeom = geom->Duplicate();
             if (!dupGeom) continue;
 
-            // Transform into definition-local coordinates.
-            dupGeom->Transform(xToLocal);
-
             const ON_3dmObjectAttributes* srcAttrs = mgc->Attributes(nullptr);
             ON_3dmObjectAttributes attrs;
             if (srcAttrs) attrs = *srcAttrs;
@@ -4289,6 +4268,7 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
             {
                 docResidentObjects.Append(docObj);
                 tempObjectIds.push_back(docObj->Attributes().m_uuid);
+                kept.Add(*docObj);
             }
             else
             {
@@ -4311,6 +4291,24 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
                       "SubD, text, hatches, instance refs, and point clouds are not yet supported "
                       "by the programmatic link path)"
                     : ""));
+        }
+
+        // The insertion point is where the minimum corner of the geometry goes.
+        // Rhino reloads a linked file in the file's own coordinates, so a linked
+        // definition has to be stored in them too, or it moves at the next
+        // refresh. A static one is never reloaded and starts at that corner.
+        const ON_3dPoint basePoint = kept.Box().IsValid() ? kept.Box().Min() : ON_3dPoint::Origin;
+        const bool startsAtBasePoint = updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Static;
+        if (startsAtBasePoint)
+        {
+            const ON_Xform toLocal = ON_Xform::TranslationTransformation(ON_3dPoint::Origin - basePoint);
+            for (int i = 0; i < docResidentObjects.Count(); ++i)
+            {
+                docResidentObjects[i] = pDoc->TransformObject(CRhinoObjRef(docResidentObjects[i]), toLocal,
+                    /*bDeleteOriginal*/ true, /*bIgnoreModes*/ true, /*bAddTransformHistory*/ false);
+                if (!docResidentObjects[i])
+                    throw std::runtime_error("Failed to move the geometry of the block to its base point");
+            }
         }
 
         // Create the instance definition with the extracted geometry.
@@ -4339,7 +4337,8 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
         std::string instanceIdStr;
         if (hasInsertionPoint)
         {
-            ON_Xform xform = ON_Xform::TranslationTransformation(insertionPoint - basePoint);
+            const ON_Xform xform = ON_Xform::TranslationTransformation(startsAtBasePoint
+                ? insertionPoint - ON_3dPoint::Origin : insertionPoint - basePoint);
             ON_3dmObjectAttributes instAttrs;
             instAttrs.m_uuid = ON_nil_uuid;
             const CRhinoInstanceObject* inst =
@@ -4372,7 +4371,10 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
         if (skippedCount > 0)
             wr.data["skippedObjects"] = skippedCount;
         if (!instanceIdStr.empty())
+        {
             wr.data["instanceId"] = instanceIdStr;
+            kept.WriteTo(wr.data);
+        }
 
         pDoc->Redraw();
         return wr;
