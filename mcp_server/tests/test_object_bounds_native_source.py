@@ -35,7 +35,8 @@ DIRECTOR_PREPARE = NATIVE / "Handlers" / "DirectorPrepareHandler.cpp"
 DIRECTOR_PLAY = NATIVE / "Handlers" / "DirectorWorkerPlayHandler.cpp"
 SCENE_CAPTURE = NATIVE / "SceneGraph" / "SceneGeometryCapture.h"
 SCENE_WATCHER = NATIVE / "SceneGraph" / "SceneGraphWatcher.cpp"
-INEXACT = NATIVE / "Models" / "InexactBounds.h"
+COMBINED = NATIVE / "Models" / "CombinedBounds.h"
+SNAPSHOTS = NATIVE / "Models" / "Snapshots.h"
 
 # An object's own BoundingBox(): obj->BoundingBox(), obj1->BoundingBox(), ...
 _LOOSE_BOX = re.compile(r"\bobj\d?->BoundingBox\(")
@@ -80,22 +81,18 @@ def test_the_box_does_not_depend_on_render_meshes() -> None:
 
 
 def test_a_block_that_contains_itself_does_not_recurse_forever() -> None:
-    grow = _flat(_extract_function(_read(BOUNDS), "inline bool GrowToBlockMembers("))
-    guard = grow.index(
-        "if (!def || std::find(open.begin(), open.end(), def) != open.end()) return false;"
-    )
-    entered = grow.index("open.push_back(def);")
-    nested = grow.index("GrowToBlockMembers(*nested, xform, box, open) && tight")
-    left = grow.index("open.pop_back(); return tight;")
+    grow = _flat(_extract_function(_read(BOUNDS), "inline BlockBox ReadBlockBox("))
+    guard = grow.index("std::find(work.open.begin(), work.open.end(), def) != work.open.end()")
+    entered = grow.index("work.open.push_back(def);")
+    nested = grow.index("ReadBlockBox(nested->InstanceDefinition(),")
+    left = grow.index("work.open.pop_back();")
     assert guard < entered < nested < left
     # The same block used twice side by side is legal, so nothing may return
     # between entering a definition and leaving it.
-    assert "return" not in grow[entered:left]
+    assert "return " not in grow[entered:left]
     # An empty nested block leaves nothing out, so it must not count as inexact.
     read = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
-    assert "if (!bounds.box.IsValid()) { bounds.empty = true; return bounds; } bounds.tight = true;" in read
-    # A missing member makes the box incomplete.
-    assert "if (!member) { tight = false; continue; }" in grow
+    assert "bounds.empty = !bounds.box.IsValid() && bounds.incomplete.empty();" in read
 
 
 @pytest.mark.parametrize(
@@ -103,26 +100,28 @@ def test_a_block_that_contains_itself_does_not_recurse_forever() -> None:
     [
         (MEASURE, "void HandleMeasureBbox(", "ReadObjectBounds(obj)"),
         (MEASURE, "void HandleMeasureDistance(", "ReadObjectBounds(obj1)"),
+        (MEASURE, "void HandleMeasureDistance(", "ReadObjectBounds(obj2)"),
         (MEASURE, "void HandleMeasureCentroid(", "ReadObjectBounds(obj)"),
-        (GEOMETRY, "void HandleGeometry(", "CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod)"),
+        (GEOMETRY, "void HandleGeometry(", "CaptureObjectBounds(obj, snap.bbox)"),
         (
             DOCUMENT_HELPERS,
             "inline ObjectSnapshot CaptureObjectSnapshot(",
-            "CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod, BlockBounds::Loose)",
+            "CaptureObjectBounds(obj, snap.bbox, BlockBounds::Loose)",
         ),
         (
             CREATE,
             "static ObjectSnapshot CaptureCreatedObject(",
-            "CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod)",
+            "CaptureObjectBounds(obj, snap.bbox)",
         ),
-        (ARRAY, "ON_3dPoint GetPolarReferencePoint(", "ReadObjectBounds(src)"),
+        (ARRAY, "ON_3dPoint GetPolarReferencePoint(", "centers.Add(*src)"),
         (
             BLOCKS,
-            "static ON_BoundingBox GetBlockDefinitionBoundingBox(",
-            "ReadObjectBounds(obj)",
+            "static CombinedBounds ReadDefinitionBounds(",
+            "bounds.Add(*obj)",
         ),
-        (BLOCKS, "void HandleBlockObjectsDetailed(", "ReadObjectBounds(obj)"),
-        (BLOCKS, "void HandleBlockCompare(", "ReadObjectBounds(obj)"),
+        (BLOCKS, "void HandleBlockObjectsDetailed(", "combined.Add(*obj)"),
+        (BLOCKS, "void HandleBlockCompare(", "combined.Add(*obj)"),
+        (COMBINED, "ObjectBounds Add(", "ReadObjectBounds(&obj, BlockBounds::Tight, &m_work)"),
         (DIRECTOR_PREPARE, "void HandleDirectorPrepareTake(", "ReadObjectBounds(defObj)"),
         (DIRECTOR_PLAY, "bool TryGetTightBbox(", "ReadObjectBounds(obj)"),
         (
@@ -172,7 +171,7 @@ def test_director_manifest_and_prepare_report_the_readers_method() -> None:
     # same reader, and neither may put its own label on the box.
     detailed = _extract_function(_read(BLOCKS), "void HandleBlockObjectsDetailed(")
     prepare = _extract_function(_read(DIRECTOR_PREPARE), "void HandleDirectorPrepareTake(")
-    assert 'info["bboxMethod"] = bounds.method;' in detailed
+    assert "WriteBoundsQuality(info, bounds);" in detailed
     assert 'member["bboxMethod"] = bounds.method;' in prepare
 
 
@@ -182,9 +181,9 @@ def test_worker_play_refuses_a_loose_box() -> None:
     assert "bool tight = false;" in _read(BOUNDS)
 
     reader = _extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds(")
-    # Each tight branch sets the flag; the loose ones come after the last.
-    assert reader.count("bounds.tight = true;") == 3
-    assert reader.count('bounds.method = "tight_') == 3
+    # A block is tight only when every part was read and none had a loose box.
+    assert "bounds.tight = bounds.box.IsValid() && bounds.incomplete.empty() && !block.loose;" in reader
+    assert reader.count("bounds.tight = true;") == 2
     assert reader.rindex("bounds.tight = true;") < reader.index("obj->BoundingBox(")
 
 
@@ -195,8 +194,7 @@ def test_select_volume_measures_only_what_the_loose_box_leaves_open() -> None:
         "ON_BoundingBox objBox = obj->BoundingBox(); "
         "if (objBox.IsValid() && selBox.IsDisjoint(objBox)) continue; "
         "if (!objBox.IsValid() || !selBox.Includes(objBox)) "
-        "{ const ObjectBounds bounds = ReadObjectBounds(obj); "
-        "inexact.Note(*obj, bounds); objBox = bounds.box; }"
+        "objBox = judged.Add(*obj, EmptyBlocks::List).box;"
     ) in _flat(_extract_function(_read(SELECTION), "void HandleSelect("))
 
 
@@ -227,46 +225,52 @@ def test_the_scene_watcher_measures_a_moved_object_once() -> None:
 
 
 def test_routes_name_the_objects_whose_box_is_not_exact() -> None:
-    note = _flat(_extract_function(_read(INEXACT), "void Note("))
-    assert note.index("if (bounds.tight || bounds.empty) return;") < note.index("++m_count;")
-    write = _extract_function(_read(INEXACT), "void WriteTo(")
-    for key in ("bboxInexactCount", "bboxInexactObjects"):
+    add = _flat(_extract_function(_read(COMBINED), "ObjectBounds Add("))
+    # An empty block leaves nothing out of a union, but a caller that tests
+    # objects one by one has to hear that this one could not be tested.
+    assert (
+        "if (!bounds.tight && (!bounds.empty || empty == EmptyBlocks::List))"
+    ) in add
+    write = _extract_function(_read(COMBINED), "void WriteTo(")
+    for key in ("bboxInexactCount", "bboxInexactObjects", "bboxSampled"):
         assert f'data["{key}"]' in write
 
     for path, signature, target in (
-        (BLOCKS, "void HandleBlockObjectsDetailed(", "inexact.WriteTo(wr.data);"),
-        (BLOCKS, "void HandleBlockCompare(", "inexact.WriteTo(defJson);"),
-        (SELECTION, "void HandleSelect(", "inexact.WriteTo(data);"),
-        (ARRAY, "void HandlePolar(", "inexact.WriteTo(wr.data);"),
+        (BLOCKS, "void HandleBlockObjectsDetailed(", "combined.WriteTo(wr.data);"),
+        (BLOCKS, "void HandleBlockCompare(", "combined.WriteTo(defJson);"),
+        (BLOCKS, "void HandleBlockRebase(", "before.WriteTo(wr.data);"),
+        (BLOCKS, "void HandleBlockRebaseRecursive(", "leafBounds.WriteTo("),
+        (SELECTION, "void HandleSelect(", "judged.WriteTo(data);"),
+        (ARRAY, "void HandlePolar(", "centers.WriteTo(wr.data);"),
     ):
-        body = _extract_function(_read(path), signature)
-        assert target in body, signature
-        if path != ARRAY:
-            assert "inexact.Note(*obj, bounds);" in body, signature
+        assert target in _extract_function(_read(path), signature), signature
 
 
 @pytest.mark.parametrize(
-    "signature, first_change",
+    "signature, bounds",
     [
-        ("void HandleBlockRebase(", "MutateDefinitionLocalFrame("),
-        ("void HandleBlockRebaseRecursive(", "MutateDefinitionLocalFrame("),
+        ("void HandleBlockRebase(", "before"),
+        ("void HandleBlockRebaseRecursive(", "leafBounds"),
     ],
 )
-def test_rebase_refuses_an_anchor_from_an_inexact_box(signature, first_change) -> None:
+def test_rebase_refuses_an_anchor_from_an_inexact_box(signature, bounds) -> None:
     body = _flat(_extract_function(_read(BLOCKS), signature))
-    refused = body.index("if (inexact.Any()) throw std::invalid_argument(")
-    assert body.index(", &inexact);") < refused
+    refused = body.index(f"if ({bounds}.Inexact()) throw std::invalid_argument(")
+    assert body.index(f"const CombinedBounds {bounds} = ReadDefinitionBounds(") < refused
     assert refused < body.index("GetRebaseAnchorPoint(")
-    assert refused < body.index(first_change)
-    assert "inexact.Describe()" in body
+    assert refused < body.index("MutateDefinitionLocalFrame(")
+    assert f"{bounds}.Describe()" in body
+    # A sampled box is a good anchor: ordinary curved parts must keep working.
+    inexact = _flat(_extract_function(_read(COMBINED), "bool Inexact("))
+    assert "return m_count > 0;" in inexact
 
 
 @pytest.mark.parametrize(
     "signature, collector",
     [
-        ("static ON_BoundingBox GetBlockDefinitionBoundingBox(", "inexact->NoteMissing(i, obj);"),
-        ("void HandleBlockObjectsDetailed(", "inexact.NoteMissing(i, obj);"),
-        ("void HandleBlockCompare(", "inexact.NoteMissing(i, obj);"),
+        ("static CombinedBounds ReadDefinitionBounds(", "bounds.AddMissing(i, obj);"),
+        ("void HandleBlockObjectsDetailed(", "combined.AddMissing(i, obj);"),
+        ("void HandleBlockCompare(", "combined.AddMissing(i, obj);"),
     ],
 )
 def test_block_boxes_name_the_members_that_could_not_be_read(signature, collector) -> None:
@@ -274,10 +278,11 @@ def test_block_boxes_name_the_members_that_could_not_be_read(signature, collecto
     # Skipping such a member without a word makes the box look complete.
     skipped = body.index("if (!obj || !obj->Geometry())")
     assert skipped < body.index(collector) < body.index("continue;", skipped)
-    assert body.index(collector) < body.index("ReadObjectBounds(obj)")
+    assert body.index(collector) < body.index(".Add(*obj)")
 
-    missing = _flat(_extract_function(_read(INEXACT), "void NoteMissing("))
-    assert "++m_count;" in missing
+    missing = _flat(_extract_function(_read(COMBINED), "void AddMissing("))
+    assert "List({" in missing
+    assert "++m_count;" in _extract_function(_read(COMBINED), "void List(")
     assert '{"bboxMethod", "missing"}' in missing
     assert '{"index", index}' in missing
 
@@ -291,10 +296,130 @@ def test_an_object_without_a_box_does_not_get_one_at_the_origin() -> None:
 
 def test_distance_refuses_an_object_without_a_box() -> None:
     body = _flat(_extract_function(_read(MEASURE), "void HandleMeasureDistance("))
-    for box, uuid in (("bb1", "fromUuid"), ("bb2", "toUuid")):
-        refused = body.index(f"if (!{box}.IsValid()) throw std::runtime_error(")
+    for box, uuid in (("from", "fromUuid"), ("to", "toUuid")):
+        refused = body.index(f"if (!{box}.box.IsValid()) throw std::runtime_error(")
         assert f"UuidToString({uuid})" in body[refused : body.index(";", refused)]
-        assert refused < body.index(".ClosestPoint(")
+        assert refused < body.index("GetClosestPoint(")
+
+
+def test_distance_uses_the_closest_pair_of_the_two_boxes() -> None:
+    # Each box's point nearest the other's centre is not a closest pair: boxes
+    # over x 0..100 and 1..3 overlap, but came out 1 apart.
+    body = _flat(_extract_function(_read(MEASURE), "void HandleMeasureDistance("))
+    assert "from.box.GetClosestPoint(to.box, cp1, cp2)" in body
+    assert "ClosestPoint(bb" not in body
+    for key, bounds in (("fromBox", "from"), ("toBox", "to")):
+        assert f'WriteBoundsQuality(data["{key}"], {bounds});' in body
+
+
+def test_centroid_says_how_it_was_found() -> None:
+    body = _flat(_extract_function(_read(MEASURE), "void HandleMeasureCentroid("))
+    assert 'data["centroidMethod"] = method;' in body
+    for method in (
+        "area_centroid",
+        "projected_area_centroid",
+        "curve_midpoint",
+        "point",
+        "bbox_center",
+    ):
+        assert f'method = "{method}";' in body, method
+    # A box centre carries what is known about the box.
+    fallback = body.index('method = "bbox_center";')
+    assert body.index("ReadObjectBounds(obj)") < fallback < body.index("WriteBoundsQuality(data, bounds)")
+
+
+def test_a_box_travels_with_what_is_known_about_it() -> None:
+    quality = _flat(_extract_function(_read(COMBINED), "inline void WriteBoundsQuality("))
+    assert 'data["bboxMethod"] = bounds.method;' in quality
+    assert 'if (bounds.sampled) data["bboxSampled"] = true;' in quality
+    assert 'if (!bounds.incomplete.empty()) data["bboxIssue"] = bounds.incomplete;' in quality
+
+    snapshot = _flat(_read(SNAPSHOTS))
+    box = snapshot[snapshot.index("struct BBoxSnapshot {") :]
+    box = box[: box.index("// --- Base object")]
+    for member in ("std::string method;", "bool sampled = false;", "std::string issue;"):
+        assert member in box
+    # One place serializes it, for listings, geometry and created objects alike.
+    write = _flat(_extract_function(_read(SERIALIZER), "void WriteBBox("))
+    for key in ("bbox", "bboxMethod", "bboxSampled", "bboxIssue"):
+        assert f'j["{key}"]' in write
+    for signature in (
+        "nlohmann::json SerializeObject(const ObjectSnapshot& obj)",
+        "nlohmann::json SerializeGeometryDetailed(const GeometrySnapshot& snap)",
+    ):
+        assert "WriteBBox(j, " in _extract_function(_read(SERIALIZER), signature)
+
+
+def test_a_curved_face_settled_only_by_samples_is_reported_as_sampled() -> None:
+    peaks = _flat(_extract_function(_read(BOUNDS), "inline FaceBox GrowToFacePeaks("))
+    # Exact only when the control hull ends up inside the box: before sampling,
+    # or after the box grew to the peaks that were found.
+    assert peaks.count("return FaceBox::Exact;") == 1
+    assert peaks.rstrip("} ").endswith("return settled() ? FaceBox::Exact : FaceBox::Sampled;")
+    # A surface that cannot be evaluated must not pass as measured.
+    assert "PointAt(" not in _extract_function(_read(BOUNDS), "inline bool FacePoint(")
+    assert "if (!FacePoint(" in peaks and "return FaceBox::Failed;" in peaks
+    # RhinoIsPointOnFace wants a tolerance in the face's own space.
+    assert "RhinoIsPointOnFace(face, faceTol, false, u, v)" in peaks
+
+
+def test_an_incomplete_block_is_not_an_ordinary_loose_box() -> None:
+    grow = _flat(_extract_function(_read(BOUNDS), "inline BlockBox ReadBlockBox("))
+    for reason in (
+        "has no definition",
+        "contains itself",
+        "holds no object",
+        "has no bounding box",
+        "levels deep",
+        "too large",
+    ):
+        assert reason in grow, reason
+    read = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
+    assert '!bounds.incomplete.empty() ? "incomplete"' in read
+    # The array would orbit a guessed centre.
+    point = _flat(_extract_function(_read(ARRAY), "ON_3dPoint GetPolarReferencePoint("))
+    assert point.index("if (!bounds.incomplete.empty()) throw StructuredError(") < point.index(
+        "bounds.box.Center()"
+    )
+    assert '"bbox_incomplete"' in point
+
+
+def test_measuring_a_block_has_limits_and_reuses_repeated_definitions() -> None:
+    source = _flat(_read(BOUNDS))
+    assert "kMaxDepth" in source and "kMaxMembers" in source
+    grow = _flat(_extract_function(_read(BOUNDS), "inline BlockBox ReadBlockBox("))
+    # The box of a definition depends on the rotation and scale of its use, not
+    # on where it sits, so each such pair is measured once per request.
+    assert grow.index("work.known.find(key)") < grow.index("work.open.push_back(def);")
+    assert "work.known.emplace(key," in grow
+    # The limit is per object. Shared by a request, it would cut off the last
+    # blocks of a large but ordinary file.
+    top = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
+    assert top.index("shared.members = 0;") < top.index("BoundsDetail::ReadBlockBox(")
+    # Never the SDK's own recursion over a structure this reader gave up on.
+    read = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
+    tight_block = read[read.index("blocks == BlockBounds::Tight") : read.index("ON_Brep::Cast(")]
+    assert "BoundingBox()" not in tight_block and "return bounds;" in tight_block
+
+
+def test_select_reports_an_object_rhino_did_not_select() -> None:
+    body = _flat(_extract_function(_read(SELECTION), "void HandleSelect("))
+    # CRhinoObject::Select returns 0 when it refuses. Every predicate goes
+    # through the one helper that looks.
+    assert body.count("->Select(true)") == 1
+    helper = body[body.index("auto selectObject =") :]
+    assert helper.index("->Select(true) == 0") < helper.index("refused.insert(") < helper.index("};")
+    assert 'data["notSelectedIds"]' in body
+
+
+def test_rebase_never_writes_an_invalid_box_as_numbers() -> None:
+    body = _flat(_extract_function(_read(BLOCKS), "static nlohmann::json BoundingBoxToJsonRounded("))
+    assert body.index("if (!bbox.IsValid()) return nullptr;") < body.index("bbox.Min()")
+    detailed = _flat(_extract_function(_read(BLOCKS), "void HandleBlockObjectsDetailed("))
+    assert 'info["bbox"] = nullptr;' in detailed
+    # Null slots are named by index with the other unreadable members.
+    plain = _extract_function(_read(BLOCKS), "void HandleBlockRebase(")
+    assert "CountNullDefinitionObjects(" not in plain
 
 
 @pytest.mark.parametrize(
@@ -303,11 +428,11 @@ def test_distance_refuses_an_object_without_a_box() -> None:
 def test_rebase_names_the_objects_before_it_says_there_is_no_box(signature) -> None:
     body = _flat(_extract_function(_read(BLOCKS), signature))
     # With every box unavailable both checks fail; only the first names anything.
-    assert body.index("if (inexact.Any())") < body.index("has no valid geometry bounding box")
+    assert body.index(".Inexact())") < body.index("has no valid geometry bounding box")
     # The box read back afterwards carries the same report.
-    after = body.index("&inexactAfter)")
+    after = body.rindex("ReadDefinitionBounds(")
     assert body.index("MutateDefinitionLocalFrame(") < after
-    assert after < body.index("inexactAfter.WriteTo(wr.data);")
+    assert after < body.index("after.WriteTo(wr.data);")
 
 
 def test_rebase_dry_run_refuses_what_execute_would_refuse() -> None:
@@ -331,7 +456,7 @@ def test_polar_array_refuses_a_source_without_a_box_only_when_it_needs_one() -> 
     polar = _flat(_extract_function(source, "void HandlePolar("))
     assert (
         "if (!params.rotate) { for (size_t s = 0; s < sources.size(); ++s) "
-        "referencePoints[s] = GetPolarReferencePoint(sources[s], inexact); }"
+        "referencePoints[s] = GetPolarReferencePoint(sources[s], centers); }"
     ) in polar
     assert polar.index("GetPolarReferencePoint(") < polar.index("TransformCopyOrThrow(")
 
@@ -351,15 +476,8 @@ def test_worker_play_says_when_the_track_was_measured_differently() -> None:
 
 
 def test_responses_say_which_box_they_carry() -> None:
-    serializer = _read(SERIALIZER)
-    for signature in (
-        "nlohmann::json SerializeObject(const ObjectSnapshot& obj)",
-        "nlohmann::json SerializeGeometryDetailed(const GeometrySnapshot& snap)",
-    ):
-        assert 'j["bboxMethod"]' in _extract_function(serializer, signature)
-
     measure = _read(MEASURE)
-    assert 'data["bboxMethod"]' in _extract_function(measure, "void HandleMeasureBbox(")
+    assert "WriteBoundsQuality(data, bounds);" in _extract_function(measure, "void HandleMeasureBbox(")
     assert 'data["method"] = "bounding_box_approximation"' in _extract_function(
         measure, "void HandleMeasureDistance("
     )
@@ -422,3 +540,21 @@ async def test_tool_descriptions_state_what_the_box_is(monkeypatch) -> None:
 
     distance = tools["rhino_measure_distance"].description
     assert "bounding box" in distance.lower()
+    assert "overlap" in distance and "fromBox" in distance
+    # rhino_closest_point works on the untrimmed surface, so it is not "the
+    # geometry itself", and it does not take block instances.
+    assert "to the geometry itself" not in distance
+    closest = tools["rhino_closest_point"].description
+    assert "trim" in closest and "block instances" in closest
+
+    centroid = tools["rhino_measure_centroid"].description
+    for method in ("area_centroid", "projected_area_centroid", "curve_midpoint", "bbox_center"):
+        assert method in centroid, method
+
+    assert "bboxSampled" in bbox and "incomplete" in bbox and "bboxIssue" in bbox
+    for name in ("rhino_objects", "rhino_geometry", "rhino_create", "rhino_block_objects_detailed"):
+        assert "rhino_measure_bbox" in tools[name].description, name
+    for name in ("rhino_block_rebase", "rhino_block_rebase_recursive"):
+        assert "bboxSampled" in tools[name].description, name
+    assert "notSelectedIds" in select
+    assert "bbox_incomplete" in polar

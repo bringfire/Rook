@@ -27,12 +27,14 @@
 #include "Infrastructure/JsonHelpers.h"
 #include "Models/Snapshots.h"
 #include "Models/DocumentHelpers.h"
-#include "Models/InexactBounds.h"
+#include "Models/CombinedBounds.h"
 #include "Serialization/RhinoSerializer.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
 #include <algorithm>
+#include <set>
+#include <string>
 #include <vector>
 
 namespace Rook {
@@ -315,7 +317,17 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
         int selectedCount = 0;
         int deselectedCount = 0;
         int layersMatched = 0;
-        InexactBounds inexact;  // Objects the bbox predicate judged by a loose box
+        CombinedBounds judged;  // Boxes the bbox predicate had to measure
+
+        // selectedCount counts matches. Rhino can refuse to select one, so the
+        // refused are listed.
+        std::set<std::string> refused;
+        auto selectObject = [&](const CRhinoObject* match)
+        {
+            ++selectedCount;
+            if (const_cast<CRhinoObject*>(match)->Select(true) == 0)
+                refused.insert(UuidToString(match->Attributes().m_uuid));
+        };
 
         // Processing order matches C# SelectionHandler exactly.
 
@@ -366,8 +378,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                 const CRhinoObject* obj = pDoc->LookupObject(uuid);
                 if (obj)
                 {
-                    const_cast<CRhinoObject*>(obj)->Select(true);
-                    ++selectedCount;
+                    selectObject(obj);
                 }
             }
         }
@@ -398,8 +409,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                 if (std::find(layerIndices.begin(), layerIndices.end(),
                               obj->Attributes().m_layer_index) != layerIndices.end())
                 {
-                    const_cast<CRhinoObject*>(obj)->Select(true);
-                    ++selectedCount;
+                    selectObject(obj);
                 }
             }
         }
@@ -423,8 +433,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                     (static_cast<unsigned int>(obj->ObjectType()) & typeFilter) != 0;
                 if (matches)
                 {
-                    const_cast<CRhinoObject*>(obj)->Select(true);
-                    ++selectedCount;
+                    selectObject(obj);
                 }
             }
         }
@@ -446,8 +455,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                 if (WildcardMatch(static_cast<const wchar_t*>(wPattern),
                                   static_cast<const wchar_t*>(objName)))
                 {
-                    const_cast<CRhinoObject*>(obj)->Select(true);
-                    ++selectedCount;
+                    selectObject(obj);
                 }
             }
         }
@@ -475,8 +483,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
 
                 if (objName.CompareNoCase(static_cast<const wchar_t*>(wNameExact)) == 0)
                 {
-                    const_cast<CRhinoObject*>(obj)->Select(true);
-                    ++selectedCount;
+                    selectObject(obj);
                 }
             }
         }
@@ -531,11 +538,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                     if (objBox.IsValid() && selBox.IsDisjoint(objBox))
                         continue;
                     if (!objBox.IsValid() || !selBox.Includes(objBox))
-                    {
-                        const ObjectBounds bounds = ReadObjectBounds(obj);
-                        inexact.Note(*obj, bounds);
-                        objBox = bounds.box;
-                    }
+                        objBox = judged.Add(*obj, EmptyBlocks::List).box;
                     if (objBox.IsValid())
                     {
                         // Select if object bbox is contained in selBox, or its center is.
@@ -545,8 +548,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                             contained = selBox.IsPointIn(objBox.Center());
                         if (contained)
                         {
-                            const_cast<CRhinoObject*>(obj)->Select(true);
-                            ++selectedCount;
+                            selectObject(obj);
                         }
                     }
                 }
@@ -561,8 +563,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                 CRhinoObjectIterator::active_objects);
             for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
             {
-                const_cast<CRhinoObject*>(obj)->Select(true);
-                ++selectedCount;
+                selectObject(obj);
             }
         }
 
@@ -570,6 +571,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
         if (body.contains("none") && body["none"].is_boolean() && body["none"].get<bool>())
         {
             selectedCount = 0;
+            refused.clear();
             deselectedCount = 0;
             CRhinoObjectIterator it(*pDoc,
                 CRhinoObjectIterator::normal_or_locked_objects,
@@ -588,6 +590,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
         if (body.contains("invert") && body["invert"].is_boolean() && body["invert"].get<bool>())
         {
             selectedCount = 0;
+            refused.clear();
             deselectedCount = 0;
             CRhinoObjectIterator it(*pDoc,
                 CRhinoObjectIterator::normal_or_locked_objects,
@@ -601,8 +604,7 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
                 }
                 else
                 {
-                    const_cast<CRhinoObject*>(obj)->Select(true);
-                    ++selectedCount;
+                    selectObject(obj);
                 }
             }
         }
@@ -617,7 +619,14 @@ void HandleSelect(const httplib::Request& req, httplib::Response& res)
         // named one plus its descendants) the layer predicate covered.
         if (body.value("includeSublayers", false))
             data["layersMatched"] = layersMatched;
-        inexact.WriteTo(data);
+        judged.WriteTo(data);
+        if (!refused.empty())
+        {
+            data["notSelectedCount"] = refused.size();
+            auto last = refused.begin();
+            std::advance(last, (std::min)(refused.size(), size_t{ 20 }));
+            data["notSelectedIds"] = std::vector<std::string>(refused.begin(), last);
+        }
         return data;
     });
 

@@ -335,6 +335,7 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
             "`bbox` fits the visible geometry and `bboxMethod` says how it was read, as in "
             "rhino_measure_bbox, except for block instances: their box is marked loose_block and "
             "may be larger than the visible geometry, so use rhino_measure_bbox for their size. "
+            "bboxSampled is explained there too. "
             "`bbox` is null, with bboxMethod unavailable, for an object that has no box. "
             "Geometry inside block definitions and worksession reference objects are never listed."
         ),
@@ -401,7 +402,9 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
             "wholly inside the volume or its center does. An object that only reaches "
             "into the volume is not selected. bboxInexactCount and "
             "bboxInexactObjects (first 20) appear only when some objects had no exact "
-            "box and were tested with a larger one, or had none and were not selected. "
+            "box and were tested with a larger or incomplete one, or had none, such as an "
+            "empty block, and were not selected. notSelectedCount and notSelectedIds (first 20) "
+            "appear only when Rhino refused to select a match. "
             "Layer predicate: `layer` matches only objects directly on that "
             "layer, so a parent layer whose objects all sit on sub-layers "
             "selects 0 objects. Pass `includeSublayers: true` to also select "
@@ -464,7 +467,8 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
             "instanceDefinition for a block definition's member), layerVisible and layerLocked, "
             "and a bbox and bboxMethod as in rhino_measure_bbox, tight for block instances too. "
             "bbox is null, with bboxMethod unavailable, for an object that has no box, such as "
-            "an instance of an empty block."
+            "an instance of an empty block. For a block that cannot be read in full bboxMethod is "
+            "incomplete and bboxIssue says why."
         ),
         inputSchema={
             "type": "object",

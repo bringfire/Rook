@@ -419,7 +419,7 @@ static ObjectSnapshot CaptureCreatedObject(const CRhinoObject* obj, CRhinoDoc* p
     snap.visible = obj->IsVisible();
     CaptureObjectState(obj, pDoc, snap);
 
-    CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod);
+    CaptureObjectBounds(obj, snap.bbox);
 
     if (obj->Attributes().ColorSource() == ON::color_from_object)
     {

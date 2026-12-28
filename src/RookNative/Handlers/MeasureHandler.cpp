@@ -10,6 +10,7 @@
 #include "stdafx.h"
 #include "Handlers/MeasureHandler.h"
 #include "Infrastructure/JsonHelpers.h"
+#include "Models/CombinedBounds.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -97,16 +98,18 @@ void HandleMeasureDistance(const httplib::Request& req, httplib::Response& res)
         const CRhinoObject* obj2 = LookupObjectOrThrow(pDoc, toUuid);
 
         // Bounding-box approximation (matching C# behavior)
-        ON_BoundingBox bb1 = ReadObjectBounds(obj1).box;
-        ON_BoundingBox bb2 = ReadObjectBounds(obj2).box;
-        if (!bb1.IsValid())
+        const ObjectBounds from = ReadObjectBounds(obj1);
+        const ObjectBounds to = ReadObjectBounds(obj2);
+        if (!from.box.IsValid())
             throw std::runtime_error("Object " + UuidToString(fromUuid) +
                 " (fromId) has no bounding box, so there is no distance to measure");
-        if (!bb2.IsValid())
+        if (!to.box.IsValid())
             throw std::runtime_error("Object " + UuidToString(toUuid) +
                 " (toId) has no bounding box, so there is no distance to measure");
-        ON_3dPoint cp1 = bb1.ClosestPoint(bb2.Center());
-        ON_3dPoint cp2 = bb2.ClosestPoint(bb1.Center());
+        // For boxes that overlap, both are the centre of the overlap.
+        ON_3dPoint cp1, cp2;
+        if (!from.box.GetClosestPoint(to.box, cp1, cp2))
+            throw std::runtime_error("The closest points of the two bounding boxes could not be found");
         double distance = cp1.DistanceTo(cp2);
 
         nlohmann::json data;
@@ -114,6 +117,8 @@ void HandleMeasureDistance(const httplib::Request& req, httplib::Response& res)
         data["closestPointOnFrom"] = PointToJson(cp1);
         data["closestPointOnTo"] = PointToJson(cp2);
         data["method"] = "bounding_box_approximation";
+        WriteBoundsQuality(data["fromBox"], from);
+        WriteBoundsQuality(data["toBox"], to);
         return data;
     });
 
@@ -376,7 +381,7 @@ void HandleMeasureBbox(const httplib::Request& req, httplib::Response& res)
         data["width"] = RoundTo(fabs(diag.x), 6);
         data["depth"] = RoundTo(fabs(diag.y), 6);
         data["height"] = RoundTo(fabs(diag.z), 6);
-        data["bboxMethod"] = bounds.method;
+        WriteBoundsQuality(data, bounds);
         data["id"] = idStr;
         return data;
     });
@@ -416,6 +421,8 @@ void HandleMeasureCentroid(const httplib::Request& req, httplib::Response& res)
         const ON_Geometry* geom = obj->Geometry();
 
         ON_3dPoint centroid = ON_3dPoint::UnsetPoint;
+        const char* method = "area_centroid";
+        nlohmann::json data;
 
         // Strategy matches C# MeasureHandler.GetCentroid:
         // Brep/Surface/Mesh → AreaMassProperties centroid, fallback to bbox center
@@ -465,7 +472,10 @@ void HandleMeasureCentroid(const httplib::Request& req, httplib::Response& res)
                 // Closed curve — use curve's plane for correct projection
                 ON_Plane curvePlane;
                 if (!curve->IsPlanar(&curvePlane))
+                {
                     curvePlane = ON_Plane::World_xy;
+                    method = "projected_area_centroid";
+                }
                 ON_MassProperties mp;
                 if (curve->AreaMassProperties(curvePlane.origin, curvePlane.zaxis,
                     mp, true, true, false, false))
@@ -476,31 +486,35 @@ void HandleMeasureCentroid(const httplib::Request& req, httplib::Response& res)
                 {
                     // Fallback to midpoint
                     centroid = curve->PointAt(curve->Domain().Mid());
+                    method = "curve_midpoint";
                 }
             }
             else
             {
-                // Open curve — midpoint by arc length parameter
+                // Open curve — midpoint of its parameter range, not of its length
                 centroid = curve->PointAt(curve->Domain().Mid());
+                method = "curve_midpoint";
             }
         }
         else if (const ON_Point* point = ON_Point::Cast(geom))
         {
             centroid = point->point;
+            method = "point";
         }
 
         // Final fallback: bounding box center
         if (!centroid.IsValid())
         {
-            const ON_BoundingBox bbox = ReadObjectBounds(obj).box;
-            if (bbox.IsValid())
-                centroid = bbox.Center();
-            else
+            const ObjectBounds bounds = ReadObjectBounds(obj);
+            if (!bounds.box.IsValid())
                 throw std::invalid_argument("Cannot compute centroid for this object");
+            centroid = bounds.box.Center();
+            method = "bbox_center";
+            WriteBoundsQuality(data, bounds);
         }
 
-        nlohmann::json data;
         data["centroid"] = PointToJson(centroid);
+        data["centroidMethod"] = method;
         data["id"] = idStr;
         return data;
     });

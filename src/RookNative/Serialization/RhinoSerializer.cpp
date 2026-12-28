@@ -52,6 +52,18 @@ nlohmann::json SerializeBBox(const BBoxSnapshot& b)
     };
 }
 
+// The box with how it was read; see WriteBoundsQuality for live objects.
+void WriteBBox(nlohmann::json& j, const BBoxSnapshot& b)
+{
+    j["bbox"] = SerializeBBox(b);
+    if (!b.method.empty())
+        j["bboxMethod"] = b.method;
+    if (b.sampled)
+        j["bboxSampled"] = true;
+    if (!b.issue.empty())
+        j["bboxIssue"] = b.issue;
+}
+
 nlohmann::json SerializePoint3(const Point3& pt)
 {
     return { pt.x, pt.y, pt.z };
@@ -75,9 +87,7 @@ nlohmann::json SerializeObject(const ObjectSnapshot& obj)
         j["layerVisible"] = obj.layerVisible;
         j["layerLocked"] = obj.layerLocked;
     }
-    j["bbox"] = SerializeBBox(obj.bbox);
-    if (!obj.bboxMethod.empty())
-        j["bboxMethod"] = obj.bboxMethod;
+    WriteBBox(j, obj.bbox);
 
     if (obj.color.has_value())
         j["color"] = SerializeColor(*obj.color);
@@ -292,9 +302,7 @@ nlohmann::json SerializeGeometryDetailed(const GeometrySnapshot& snap)
         j["layerVisible"] = snap.layerVisible;
         j["layerLocked"] = snap.layerLocked;
     }
-    j["bbox"] = SerializeBBox(snap.bbox);
-    if (!snap.bboxMethod.empty())
-        j["bboxMethod"] = snap.bboxMethod;
+    WriteBBox(j, snap.bbox);
 
     if (snap.color.has_value())
         j["color"] = SerializeColor(*snap.color);

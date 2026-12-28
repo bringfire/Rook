@@ -134,7 +134,7 @@
     <ClInclude Include="Models\DocumentHelpers.h">
       <Filter>Models</Filter>
     </ClInclude>
-    <ClInclude Include="Models\InexactBounds.h">
+    <ClInclude Include="Models\CombinedBounds.h">
       <Filter>Models</Filter>
     </ClInclude>
     <ClInclude Include="Models\ObjectBounds.h">

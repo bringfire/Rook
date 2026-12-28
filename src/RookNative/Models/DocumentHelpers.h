@@ -526,12 +526,14 @@ inline void CaptureObjectState(const CRhinoObject* obj, CRhinoDoc* pDoc, ObjectS
 
 // --- Object bounds ---
 
-// Fill a snapshot's box and bboxMethod. MUST only be called on the main thread.
-inline void CaptureObjectBounds(const CRhinoObject* obj, BBoxSnapshot& bbox, std::string& method,
+// Fill a snapshot's box and how it was read. MUST only be called on the main thread.
+inline void CaptureObjectBounds(const CRhinoObject* obj, BBoxSnapshot& bbox,
     BlockBounds blocks = BlockBounds::Tight)
 {
     const ObjectBounds bounds = ReadObjectBounds(obj, blocks);
-    method = bounds.method;
+    bbox.method = bounds.method;
+    bbox.sampled = bounds.sampled;
+    bbox.issue = bounds.incomplete;
     bbox.valid = bounds.box.IsValid();
     if (bbox.valid)
     {
@@ -579,7 +581,7 @@ inline ObjectSnapshot CaptureObjectSnapshot(const CRhinoObject* obj, CRhinoDoc* 
 
     // A listing can hold hundreds of instances of large blocks, so they keep
     // their own box here and are marked loose_block.
-    CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod, BlockBounds::Loose);
+    CaptureObjectBounds(obj, snap.bbox, BlockBounds::Loose);
 
     if (obj->Attributes().ColorSource() == ON::color_from_object)
     {

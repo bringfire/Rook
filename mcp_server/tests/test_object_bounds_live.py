@@ -139,3 +139,35 @@ print(doc.Objects.AddBrep(solid_box(0, 1, 0, 1, 0, 1)))
         res = await _mcp_tool_executor("rhino_measure_distance", {"fromId": pair[0], "toId": pair[1]})
         assert _is_error(res), res
         assert empty_id in str(res)
+
+
+async def test_distance_and_centroid_say_what_they_measured(fresh_document) -> None:  # noqa: F811
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+print(doc.Objects.AddBrep(solid_box(0, 100, 0, 10, 0, 10)))
+print(doc.Objects.AddBrep(solid_box(1, 3, 0, 10, 0, 10)))
+index = doc.InstanceDefinitions.Add("Lopsided", "", rg.Point3d.Origin,
+    [solid_box(0, 10, 0, 10, 0, 10), solid_box(99, 100, 0, 1, 0, 1)])
+print(doc.Objects.AddInstanceObject(index, rg.Transform.Identity))
+"""})
+    long_id, inside_id, block_id = str(made["output"]).strip().splitlines()[-3:]
+
+    apart = await _ok("rhino_measure_distance", {"fromId": long_id, "toId": inside_id})
+    assert apart["distance"] == pytest.approx(0, abs=1e-6)  # The boxes overlap
+    assert apart["fromBox"]["bboxMethod"] == apart["toBox"]["bboxMethod"] == "tight_geometry"
+
+    solid = await _ok("rhino_measure_centroid", {"id": long_id})
+    assert solid["centroidMethod"] == "area_centroid"
+    block = await _ok("rhino_measure_centroid", {"id": block_id})
+    assert block["centroidMethod"] == "bbox_center"
+    assert block["bboxMethod"] == "tight_geometry"
+
+
+async def test_a_window_selection_lists_a_block_it_could_not_test(fresh_document) -> None:  # noqa: F811
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+index = doc.InstanceDefinitions.Add("Empty", "", rg.Point3d.Origin, [rg.TextEntity()])
+print(doc.Objects.AddInstanceObject(index, rg.Transform.Identity))
+"""})
+    empty_id = str(made["output"]).strip().splitlines()[-1]
+    got = await _ok("rhino_select", {"bbox": {"min": [-10, -10, -10], "max": [10, 10, 10]}})
+    assert got["selectedCount"] == 0
+    assert [entry["id"] for entry in got["bboxInexactObjects"]] == [empty_id]

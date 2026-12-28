@@ -680,7 +680,7 @@ Stored in document string table under 'RookBlock::{blockName}' section.""",
     ),
     Tool(
         name="rhino_block_objects_detailed",
-        description="Get full attribute details for all objects in a block definition. Returns name, layer, color, material, user strings, bounding box, and visibility per object. bbox is in the definition's own coordinates and fits the visible geometry; bboxMethod says how it was read, as in rhino_measure_bbox. The definition's own bbox counts members on a turned-off layer too. bboxInexactCount and bboxInexactObjects (first 20: id, bboxMethod) appear only when the definition's own bbox includes objects without an exact box: loose_fallback can make it too large, unavailable leaves the object out, and missing marks a member (by index) that could not be read and is not in objects either. Each object also carries mode (always instanceDefinition here: a definition's members are not model objects and cannot be hidden, locked, selected or deleted one by one), layerVisible (false when the member's layer is turned off, in which case it is not drawn in the block's instances) and layerLocked. Optionally includes typed geometry detail (face counts, edge counts, curve lengths, etc.).",
+        description="Get full attribute details for all objects in a block definition. Returns name, layer, color, material, user strings, bounding box, and visibility per object. bbox is in the definition's own coordinates and fits the visible geometry; bboxMethod says how it was read, as in rhino_measure_bbox. The definition's own bbox counts members on a turned-off layer too. bboxInexactCount and bboxInexactObjects (first 20: id, bboxMethod) appear only when the definition's own bbox includes objects without an exact box: loose_fallback can make it too large, unavailable leaves the object out, incomplete leaves out part of a nested block (bboxIssue says which), and missing marks a member (by index) that could not be read and is not in objects or objectCount either. Each object also carries mode (always instanceDefinition here: a definition's members are not model objects and cannot be hidden, locked, selected or deleted one by one), layerVisible (false when the member's layer is turned off, in which case it is not drawn in the block's instances) and layerLocked. Optionally includes typed geometry detail (face counts, edge counts, curve lengths, etc.).",
         inputSchema={
             "type": "object",
             "properties": {
@@ -877,8 +877,9 @@ Partial success is normal — unknown names appear in errors[], the call succeed
 if at least one definition resolves.
 Metrics and shapeClass come from each definition's bbox. bboxInexactCount and bboxInexactObjects
 (first 20: id, bboxMethod) appear only when the bbox includes objects without an exact box:
-loose_fallback can make it too large, unavailable leaves the object out, and missing marks a
-member (by index) that could not be read. Members on a turned-off layer count, though Rhino does
+loose_fallback can make it too large, unavailable leaves the object out, incomplete leaves out
+part of a nested block (bboxIssue says which), and missing marks a member (by index) that could
+not be read. bboxSampled is as in rhino_measure_bbox. Members on a turned-off layer count, though Rhino does
 not draw them.
 
 Example: {"names": ["RAILING WEST", "RAILING WEST 2", "RAILING EAST"]}""",
@@ -936,6 +937,7 @@ are definitions that hold nested blocks, SubDs, text or other types it cannot
 rewrite, dry run included.
 A definition with an object that has no exact bounding box is refused, dry run
 included, because its anchor would be a guess; the error names the objects.
+bboxSampled, as in rhino_measure_bbox, is stated but not refused.
 
 Example dry run: {"name": "PARTITION WALL 01", "anchor": "bbox_min", "axes": ["z"], "dryRun": true}
 Example execute: {"name": "PARTITION WALL 01", "anchor": "bbox_min", "axes": ["z"], "dryRun": false}""",
@@ -977,6 +979,7 @@ baked absolute offsets and exists only (or also) as ON_InstanceRef objects
 inside parent definitions. The leaf must have at least one parent definition.
 A leaf with an object that has no exact bounding box is refused, dry run
 included, because its anchor would be a guess; the error names the objects.
+bboxSampled, as in rhino_measure_bbox, is stated but not refused.
 Nested blocks with nothing in them do not affect the anchor.
 
 Dry-run returns the full mutation plan with planHash. Execute requires

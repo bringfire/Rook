@@ -639,7 +639,9 @@ Example: {"brepId": "guid", "direction": [0, 0, 1]}""",
             name="rhino_closest_point",
             description="""Find the closest point on geometry to a test point.
 
-Works with curves, surfaces, breps, and meshes.
+Works with curves, surfaces, breps, and meshes, not with block instances.
+On breps and extrusions it finds the closest point of the untrimmed surface behind each face,
+so the result can lie in a hole or beyond a trimmed edge.
 
 Example: {"id": "guid", "point": [5, 5, 5]}""",
             inputSchema={
