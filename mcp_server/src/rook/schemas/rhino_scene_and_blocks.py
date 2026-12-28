@@ -929,7 +929,10 @@ Example execute: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryR
             name="rhino_block_rebase",
             description="""Rebase block definition geometry in local space while compensating
 all instances so the model does not move in world space. Defaults to dry-run.
-Instances, locked and hidden ones included, are replaced by copies with new ids.
+Instances, locked and hidden ones included, keep their ids, selection, groups,
+texture mapping and history. Objects inside the definition get new ids.
+If a step fails, the change is undone; the error states in `restored` whether the
+document is as it was. Refused, unchanged, while undo is off or a command runs.
 
 Use this to normalize Revit-exported blocks with baked absolute offsets
 (for example per-floor Z embedded in the definition geometry).
@@ -964,7 +967,7 @@ Example execute: {"name": "PARTITION WALL 01", "anchor": "bbox_min", "axes": ["z
                         "description": "Axes to rebase (default [\"x\", \"y\", \"z\"])"
                     },
                     "dryRun": {"type": "boolean", "description": "When true (default), only report the translation without mutating"},
-                    "verbose": {"type": "boolean", "description": "When true, include old→new instance ID mappings on execute"}
+                    "verbose": {"type": "boolean", "description": "When true, list the compensated instances on execute, as recreatedInstances; oldId and newId are the same, because instances keep their ids"}
                 },
                 "required": ["name"]
             }
@@ -974,7 +977,12 @@ Example execute: {"name": "PARTITION WALL 01", "anchor": "bbox_min", "axes": ["z
             description="""Rebase a leaf block definition and compensate direct parent definitions
 that reference it as a nested block. Also compensates any direct document
 instances of the leaf. Defaults to dry-run.
-Those instances, locked and hidden ones included, are replaced by copies with new ids.
+Those instances, locked and hidden ones included, keep their ids, selection, groups,
+texture mapping and history. Objects inside the rewritten definitions get new ids.
+If a step fails, the change is undone; the error states in `restored` whether the
+document is as it was. Refused, unchanged, while undo is off or a command runs.
+A leaf or parent that holds SubDs, text or other types it cannot rewrite is refused,
+dry run included.
 
 Use this for nested Revit-exported blocks where the leaf definition has
 baked absolute offsets and exists only (or also) as ON_InstanceRef objects

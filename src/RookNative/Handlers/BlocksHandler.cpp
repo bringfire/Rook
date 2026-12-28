@@ -31,7 +31,6 @@
 #include <random>
 #include <sstream>
 #include <unordered_map>
-#include <variant>
 
 namespace Rook {
 namespace Handlers {
@@ -475,262 +474,10 @@ static ON_3dPoint LookupDefinitionBasePoint(const CRhinoInstanceDefinition* pDef
     return ON_3dPoint(x, y, z);
 }
 
-// ─── Local-frame mutation helpers (#26) ─────────────────────────────
-//
-// Two-layer extraction so any definition-rewriting handler can reach for
-// the right primitive. See docs/plans/2026-04-16-block-local-frame-helper-design.md.
-//
-//   RewriteDefinitionGeometry  — inner primitive. Materialize →
-//     ModifyInstanceDefinitionGeometry → temp cleanup. Two modes via
-//     RewriteSpec variant, matching the two existing modes of
-//     MaterializeDefinitionObjects.
-//
-//   MutateDefinitionLocalFrame — outer helper. Owns the full three-part
-//     frame-shift invariant: snapshot instances → rewrite geometry →
-//     sync basePoint metadata → recreate instances with -delta
-//     compensation. Caller's UndoScope is the rollback envelope;
-//     the helper throws on any step failure.
-
-// Forward declaration — MaterializeDefinitionObjects is defined further
-// down in the file (near the rebase helpers) but referenced by
-// RewriteDefinitionGeometry below. Keeps the helper pair co-located with
-// the other basePoint plumbing without reordering the file.
-static bool MaterializeDefinitionObjects(
-    CRhinoDoc*                           pDoc,
-    const CRhinoInstanceDefinition*      pDef,
-    const ON_Xform&                      geometryXform,
-    int                                  targetDefIndex,
-    const ON_Xform&                      refCompensationXform,
-    ON_SimpleArray<const CRhinoObject*>& docObjects,
-    std::vector<ON_UUID>&                tempIds);
-
-namespace {
-
-struct TranslateAllSpec
-{
-    ON_Xform geometryXform;
-};
-
-struct CompensateNestedRefsSpec
-{
-    int      targetChildDefIndex = -1;
-    ON_Xform refCompensationXform;
-};
-
-using RewriteSpec = std::variant<TranslateAllSpec, CompensateNestedRefsSpec>;
-
-struct InstanceSnapshot
-{
-    ON_UUID                oldId    = ON_nil_uuid;
-    ON_Xform               oldXform = ON_Xform::IdentityTransformation;
-    ON_3dmObjectAttributes attrs;
-};
-
-struct RecreatedInstanceIds
-{
-    ON_UUID oldId = ON_nil_uuid;
-    ON_UUID newId = ON_nil_uuid;
-};
-
-struct FrameShiftResult
-{
-    ON_3dPoint oldBasePoint;
-    ON_3dPoint newBasePoint;
-    int        directInstancesCompensated = 0;
-};
-
-} // namespace
-
-// Owns materialize → ModifyInstanceDefinitionGeometry → temp cleanup for
-// a single definition rewrite. Two modes via the RewriteSpec variant.
-// Throws std::runtime_error on any failure after cleaning up any temp
-// objects it created. Caller never sees temp IDs.
-static void RewriteDefinitionGeometry(
-    CRhinoDoc*         pDoc,
-    int                idefIndex,
-    const RewriteSpec& spec)
-{
-    if (!pDoc)
-        throw std::runtime_error("RewriteDefinitionGeometry: null doc");
-
-    const CRhinoInstanceDefinition* pDef =
-        pDoc->m_instance_definition_table[idefIndex];
-    if (!pDef)
-        throw std::runtime_error(
-            "RewriteDefinitionGeometry: definition lookup failed");
-
-    ON_SimpleArray<const CRhinoObject*> docObjects;
-    std::vector<ON_UUID> tempIds;
-
-    // The temps carry the members' layers and modes. By default DeleteObject
-    // skips locked and hidden objects, which would leave them in the model.
-    auto cleanupTemps = [&]() {
-        for (const auto& tid : tempIds)
-            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid),
-                /*bQuiet*/ true, /*bIgnoreModes*/ true);
-    };
-
-    // Dispatch spec variant to the matching MaterializeDefinitionObjects
-    // call. Both modes already exist in the lower-level helper; we just
-    // route spec fields into the right parameter slots.
-    bool ok = false;
-    if (auto* t = std::get_if<TranslateAllSpec>(&spec))
-    {
-        ok = MaterializeDefinitionObjects(
-            pDoc, pDef, t->geometryXform,
-            /*targetDefIndex*/ -1,
-            /*refCompensationXform*/ ON_Xform::IdentityTransformation,
-            docObjects, tempIds);
-    }
-    else if (auto* c = std::get_if<CompensateNestedRefsSpec>(&spec))
-    {
-        ok = MaterializeDefinitionObjects(
-            pDoc, pDef, ON_Xform::IdentityTransformation,
-            c->targetChildDefIndex,
-            c->refCompensationXform,
-            docObjects, tempIds);
-    }
-
-    if (!ok)
-    {
-        cleanupTemps();
-        throw std::runtime_error(
-            "RewriteDefinitionGeometry: failed to materialize definition objects");
-    }
-
-    if (!pDoc->m_instance_definition_table.ModifyInstanceDefinitionGeometry(
-            idefIndex, docObjects, false))
-    {
-        cleanupTemps();
-        throw std::runtime_error(
-            "RewriteDefinitionGeometry: ModifyInstanceDefinitionGeometry failed");
-    }
-
-    // Success path also cleans up temps. Best-effort: temps may already
-    // be implicitly soft-deleted by the SDK call, so ignored DeleteObject
-    // returns here match the existing pattern at HandleBlockRebase pre-
-    // extraction.
-    cleanupTemps();
-}
-
-// Owns the full three-part invariant for a definition local-frame shift:
-// (1) snapshot direct doc instances before any mutation, (2) rewrite
-// geometry via the inner primitive, (3) sync basePoint metadata by
-// -delta, (4) delete + recreate snapshotted instances with -delta
-// compensation on the xform.
-//
-// Throws std::runtime_error on any step failure. Caller's UndoScope is
-// the rollback envelope; the helper does not own it. If outRecreatedIds
-// is non-null, it receives one entry per compensated instance.
-static FrameShiftResult MutateDefinitionLocalFrame(
-    CRhinoDoc*                         pDoc,
-    int                                idefIndex,
-    const ON_3dVector&                 definitionDelta,
-    std::vector<RecreatedInstanceIds>* outRecreatedIds)
-{
-    if (!pDoc)
-        throw std::runtime_error("MutateDefinitionLocalFrame: null doc");
-
-    const CRhinoInstanceDefinition* pDef =
-        pDoc->m_instance_definition_table[idefIndex];
-    if (!pDef)
-        throw std::runtime_error(
-            "MutateDefinitionLocalFrame: definition lookup failed");
-
-    // ── Step 1: snapshot direct doc instances BEFORE any mutation ───
-    std::vector<InstanceSnapshot> snapshots;
-    {
-        ON_SimpleArray<const CRhinoInstanceObject*> refs;
-        pDef->GetReferences(refs);
-        snapshots.reserve(refs.Count());
-        for (int i = 0; i < refs.Count(); ++i)
-        {
-            const CRhinoInstanceObject* inst = refs[i];
-            if (!inst) continue;
-            InstanceSnapshot s;
-            s.oldId = inst->Attributes().m_uuid;
-            s.oldXform = inst->InstanceXform();
-            s.attrs = inst->Attributes();
-            snapshots.push_back(std::move(s));
-        }
-    }
-
-    // ── Step 2: rewrite geometry in translate-all mode ──────────────
-    const ON_Xform translationXform =
-        ON_Xform::TranslationTransformation(definitionDelta);
-    RewriteDefinitionGeometry(pDoc, idefIndex,
-        TranslateAllSpec{ translationXform });
-
-    // ── Step 3: sync basePoint metadata ─────────────────────────────
-    // Re-fetch the updated definition. Failure here is hard — the
-    // geometry rewrite is already committed, so stale metadata would
-    // silently reintroduce the Issue #24 drift.
-    const CRhinoInstanceDefinition* pUpdatedDef =
-        pDoc->m_instance_definition_table[idefIndex];
-    if (!pUpdatedDef)
-        throw std::runtime_error(
-            "MutateDefinitionLocalFrame: lookup failed after rewrite");
-
-    const ON_3dPoint oldBase = LookupDefinitionBasePoint(pUpdatedDef);
-    const ON_3dPoint newBase(
-        oldBase.x - definitionDelta.x,
-        oldBase.y - definitionDelta.y,
-        oldBase.z - definitionDelta.z);
-    if (!UpdateDefinitionBasePoint(pDoc, idefIndex, newBase))
-        throw std::runtime_error(
-            "MutateDefinitionLocalFrame: basePoint metadata update failed");
-
-    // ── Step 4: recreate instances with -delta compensation ─────────
-    // Post-multiply because the compensation lives in the definition's
-    // local coordinates, matching the established pattern at the pre-
-    // extraction HandleBlockRebase site (line ~3392 in prior history).
-    // DeleteObject result is checked per design §3.4 — previously
-    // unchecked at the call sites we're replacing. Locked and hidden
-    // instances are replaced too: the definition has already changed, so
-    // one left as it is would move in the model.
-    const ON_Xform compensationXform =
-        ON_Xform::TranslationTransformation(-definitionDelta);
-
-    int compensated = 0;
-    for (const auto& s : snapshots)
-    {
-        const bool deleted = pDoc->DeleteObject(
-            CRhinoObjRef(pDoc->RuntimeSerialNumber(), s.oldId),
-            /*bQuiet*/ true, /*bIgnoreModes*/ true);
-        if (!deleted)
-            throw std::runtime_error(
-                "MutateDefinitionLocalFrame: failed to delete old instance");
-
-        const ON_Xform newXform = s.oldXform * compensationXform;
-        CRhinoInstanceObject* pNewInst =
-            pDoc->m_instance_definition_table.CreateInstanceObject(
-                idefIndex, newXform, &s.attrs, nullptr,
-                false, false, true);
-        if (!pNewInst)
-            throw std::runtime_error(
-                "MutateDefinitionLocalFrame: failed to recreate compensated instance");
-
-        ++compensated;
-        if (outRecreatedIds)
-        {
-            RecreatedInstanceIds ids;
-            ids.oldId = s.oldId;
-            ids.newId = pNewInst->Attributes().m_uuid;
-            outRecreatedIds->push_back(ids);
-        }
-    }
-
-    FrameShiftResult result;
-    result.oldBasePoint = oldBase;
-    result.newBasePoint = newBase;
-    result.directInstancesCompensated = compensated;
-    return result;
-}
-
 // Materialize a transformed duplicate of a source doc object as a new temp
 // doc object. Handles:
 //   - CRhinoInstanceObject (nested block): re-instance with (xform * oldRefXform)
-//     using CreateInstanceObject, mirroring MaterializeDefinitionObjects leaf mode.
+//     using CreateInstanceObject.
 //   - Plain geometry: duplicate -> Transform -> AddGeometryToDoc.
 //
 // The temp's attribute GUID is reset so the doc assigns a fresh id (the
@@ -935,20 +682,6 @@ static CombinedBounds ReadDefinitionBounds(const CRhinoInstanceDefinition* pDef)
     return bounds;
 }
 
-static int CountNullDefinitionObjects(const CRhinoInstanceDefinition* pDef)
-{
-    if (!pDef)
-        return 0;
-
-    int nullCount = 0;
-    for (int i = 0; i < pDef->ObjectCount(); ++i)
-    {
-        if (pDef->Object(i) == nullptr)
-            ++nullCount;
-    }
-    return nullCount;
-}
-
 static int CountNestedDefinitionUses(CRhinoDoc* pDoc, const CRhinoInstanceDefinition* targetDef)
 {
     if (!pDoc || !targetDef)
@@ -1132,110 +865,347 @@ static bool MaterializeTransformedBlockObjects(
     return docObjects.Count() > 0;
 }
 
-// Materialize all objects from a block definition into the document as temporaries.
+// ─── Rebase ─────────────────────────────────────────────────────────
 //
-// Two modes controlled by parameters:
+// A rebase moves the geometry of a definition and compensates everything that
+// uses it, so nothing moves in the model. Half of it leaves the model wrong.
+// So both routes go through these two steps:
 //
-// LEAF MODE (geometryXform != identity, targetDefIndex < 0):
-//   Plain geometry: duplicate, apply geometryXform, AddGeometryToDoc.
-//   InstanceRefs: CreateInstanceObject with geometryXform * oldRefXform.
-//   Used when rebasing the leaf definition itself.
-//
-// PARENT MODE (geometryXform == identity, targetDefIndex >= 0):
-//   Plain geometry: duplicate unchanged, AddGeometryToDoc.
-//   InstanceRefs pointing at targetDefIndex: apply refCompensationXform.
-//   Other InstanceRefs: keep original transform.
-//   Used when rewriting a parent definition to compensate for a child rebase.
-//
-// Returns false on any failure; caller must clean up tempIds on failure.
-static bool MaterializeDefinitionObjects(
-    CRhinoDoc* pDoc,
-    const CRhinoInstanceDefinition* pDef,
-    const ON_Xform& geometryXform,
-    int targetDefIndex,
-    const ON_Xform& refCompensationXform,
-    ON_SimpleArray<const CRhinoObject*>& docObjects,
-    std::vector<ON_UUID>& tempIds)
+//   StageRebase    checks every definition and instance, and builds every
+//                  replacement outside the document. Changes nothing. A dry
+//                  run does it too, so it cannot promise what execute refuses.
+//   ExecuteRebase  puts them in under one undo record, reads the result back,
+//                  and takes everything back if any step fails.
+
+struct StagedDefinition
 {
-    if (!pDoc || !pDef)
-        return false;
+    int                                        index = -1;
+    std::string                                name;
+    std::vector<std::unique_ptr<CRhinoObject>> members;
+};
 
-    const bool isIdentityGeomXform = geometryXform.IsIdentity(1e-12);
+struct StagedInstance
+{
+    ON_UUID     id = ON_nil_uuid;
+    ON_Xform    xformAfter;
+    ON_3dVector move;  // In the model's coordinates
+};
 
+struct StagedRebase
+{
+    StagedDefinition              leaf;
+    std::vector<StagedDefinition> parents;    // Hold references to the leaf
+    std::vector<StagedInstance>   instances;  // Instances of the leaf in the model
+    ON_3dPoint                    newBasePoint;
+    ON_BoundingBox                expectedBox;
+};
+
+class RebaseFailed : public std::runtime_error
+{
+public:
+    RebaseFailed(const std::string& what, bool wasRestored)
+        : std::runtime_error(what), restored(wasRestored) {}
+    const bool restored;
+};
+
+// Throws std::invalid_argument if a definition cannot be rewritten.
+static void RequireRewritable(const CRhinoInstanceDefinition* pDef, const std::string& label)
+{
+    const auto updateType = pDef->InstanceDefinitionType();
+    if (updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
+        updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
+        throw std::invalid_argument(label + " is linked; rebase only supports embedded definitions");
+    if (pDef->IsInLinkedBlockReferenceModel())
+        throw std::invalid_argument(label + " belongs to a linked block and cannot be rewritten");
+    if (pDef->IsInWorksessionReferenceModel())
+        throw std::invalid_argument(label + " belongs to a worksession reference model and cannot be rewritten");
+
+    std::set<std::string> unsupported;
     for (int i = 0; i < pDef->ObjectCount(); ++i)
     {
-        const CRhinoObject* obj = pDef->Object(i);
-        if (!obj)
-            return false;
-
-        const CRhinoInstanceObject* instObj = CRhinoInstanceObject::Cast(obj);
-        if (instObj)
+        const CRhinoObject* member = pDef->Object(i);
+        if (!member || !member->Geometry())
+            throw std::invalid_argument(label + " cannot be rewritten, because its member " +
+                std::to_string(i) + (member ? " has no geometry" : " holds no object"));
+        if (const CRhinoInstanceObject* nested = CRhinoInstanceObject::Cast(member))
         {
-            // Nested instance ref — recreate as a document-level instance
-            const CRhinoInstanceDefinition* referencedDef = instObj->InstanceDefinition();
-            if (!referencedDef)
-                return false;
-
-            ON_Xform xform = instObj->InstanceXform();
-
-            if (!isIdentityGeomXform)
-            {
-                // Leaf mode: the transform moves everything in this definition's
-                // coordinates, so it applies outside the ref's own transform, as
-                // it does for the plain geometry below. The other order would
-                // scale and turn the move by that ref.
-                xform = geometryXform * xform;
-            }
-            else if (targetDefIndex >= 0 && referencedDef->Index() == targetDefIndex)
-            {
-                // Parent mode: compensate only refs pointing at the rebased child
-                xform = xform * refCompensationXform;
-            }
-
-            ON_3dmObjectAttributes attrs = instObj->Attributes();
-            CRhinoInstanceObject* pTempInst =
-                pDoc->m_instance_definition_table.CreateInstanceObject(
-                    referencedDef->Index(), xform, &attrs, nullptr, false, false, true);
-
-            if (!pTempInst)
-                return false;
-
-            docObjects.Append(pTempInst);
-            tempIds.push_back(pTempInst->Attributes().m_uuid);
+            if (!nested->InstanceDefinition())
+                throw std::invalid_argument(label + " cannot be rewritten, because its member " +
+                    std::to_string(i) + " is a nested block without a definition");
         }
-        else
+        else if (!CanMaterializeGeometry(member->Geometry()))
         {
-            // Plain geometry — duplicate, optionally transform, add to document
-            const ON_Geometry* srcGeom = obj->Geometry();
-            if (!srcGeom)
-                return false;
-
-            ON_Geometry* dupGeom = srcGeom->Duplicate();
-            if (!dupGeom)
-                return false;
-
-            if (!isIdentityGeomXform)
-            {
-                if (!dupGeom->Transform(geometryXform))
-                {
-                    delete dupGeom;
-                    return false;
-                }
-            }
-
-            ON_3dmObjectAttributes attrs = obj->Attributes();
-            const CRhinoObject* docObj = AddGeometryToDoc(pDoc, dupGeom, &attrs);
-            delete dupGeom;
-
-            if (!docObj)
-                return false;
-
-            docObjects.Append(docObj);
-            tempIds.push_back(docObj->Attributes().m_uuid);
+            unsupported.insert(GeometryTypeName(member->Geometry()));
         }
     }
+    if (!unsupported.empty())
+    {
+        std::string types;
+        for (const auto& type : unsupported)
+            types += (types.empty() ? "" : ", ") + type;
+        throw std::invalid_argument(label + " contains unsupported types: " + types);
+    }
+}
 
-    return docObjects.Count() > 0;
+// Build the new members of a definition, in no document. The leaf itself moves
+// by definitionDelta. For a parent pass the leaf's index: only references to
+// the leaf change, by compensation in the leaf's coordinates.
+static StagedDefinition StageDefinition(
+    CRhinoDoc* pDoc, const CRhinoInstanceDefinition* pDef, const std::string& label,
+    const ON_3dVector& definitionDelta, int leafIndex, const ON_3dVector& compensation)
+{
+    StagedDefinition staged;
+    staged.index = pDef->Index();
+    staged.name = WideToUtf8(pDef->Name());
+    for (int i = 0; i < pDef->ObjectCount(); ++i)
+    {
+        const CRhinoObject* member = pDef->Object(i);
+        const CRhinoInstanceObject* nested = CRhinoInstanceObject::Cast(member);
+        const bool isLeafRef = nested && leafIndex >= 0 && nested->InstanceDefinition()->Index() == leafIndex;
+        const ON_3dVector move = isLeafRef
+            ? nested->InstanceXform() * compensation : definitionDelta;
+
+        // Both calls return a copy of the same type with its attributes and
+        // user data. TransformObject moves texture mappings too. The copy gets
+        // a new id when the definition takes it over.
+        std::unique_ptr<CRhinoObject> copy(move.IsZero()
+            ? member->DuplicateRhinoObject()
+            : pDoc->TransformObject(member, ON_Xform::TranslationTransformation(move),
+                /*bAddNewObjectToDoc*/ false, /*bDeleteOriginal*/ false,
+                /*bAddTransformHistory*/ false));
+        if (!copy)
+            throw std::runtime_error(label + " cannot be rewritten, because Rhino could not copy its member " +
+                std::to_string(i) + ". Nothing was changed");
+        // What the reference shows stays where it is, so its mapping does too.
+        if (isLeafRef)
+            copy->Attributes().m_rendering_attributes.m_mappings =
+                member->Attributes().m_rendering_attributes.m_mappings;
+        staged.members.push_back(std::move(copy));
+    }
+    return staged;
+}
+
+// Put staged members into their definition.
+static void CommitDefinition(CRhinoDoc* pDoc, StagedDefinition& staged)
+{
+    ON_SimpleArray<const CRhinoObject*> members;
+    for (const auto& member : staged.members)
+        members.Append(member.get());
+    const bool ok = pDoc->m_instance_definition_table.ModifyInstanceDefinitionGeometry(
+        staged.index, members, /*bQuiet*/ true);
+    // Rhino takes over objects that were in no document; they are in this one
+    // from then on, and freeing them here would free them twice.
+    for (auto& member : staged.members)
+        if (member->Document()) member.release();
+    staged.members.clear();
+    if (!ok)
+        throw std::runtime_error("Rhino did not accept the new geometry of definition '" + staged.name + "'");
+}
+
+// Move an instance and keep its id, selection, groups, mapping and history.
+static void MoveInstance(CRhinoDoc* pDoc, const StagedInstance& staged)
+{
+    const std::string label = "instance " + UuidToString(staged.id);
+    const CRhinoObject* old = pDoc->LookupObject(staged.id);
+    if (!old)
+        throw std::runtime_error(label + " is no longer in the document");
+    const CRhinoObjectAttributes attributes = old->Attributes();
+    const bool hasHistory = old->HistoryRecord() != nullptr;
+    const bool copiedHistory = old->CopyHistoryOnReplace();
+    const int selected = old->IsSelected();
+
+    if (hasHistory)
+        old->SetCopyHistoryOnReplace(true);
+    CRhinoObjRef ref(pDoc->RuntimeSerialNumber(), staged.id);
+    const CRhinoObject* moved = pDoc->TransformObject(
+        ref, ON_Xform::TranslationTransformation(staged.move),
+        /*bDeleteOriginal*/ true, /*bIgnoreModes*/ true, /*bAddTransformHistory*/ false);
+    if (hasHistory)
+        old->SetCopyHistoryOnReplace(copiedHistory);
+    if (!moved)
+        throw std::runtime_error("Rhino could not move " + label);
+
+    // TransformObject moves the mapping along, but what the instance shows
+    // stays where it is.
+    if (attributes.m_rendering_attributes.m_mappings.Count() > 0)
+    {
+        if (moved->HistoryRecord())
+            moved->SetCopyHistoryOnReplace(true);
+        if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(moved), attributes, /*bQuiet*/ true))
+            throw std::runtime_error("Rhino could not keep the texture mapping of " + label);
+    }
+
+    const CRhinoInstanceObject* now = CRhinoInstanceObject::Cast(pDoc->LookupObject(staged.id));
+    if (!now || now->Attributes().m_uuid != staged.id)
+        throw std::runtime_error(label + " lost its id");
+    if (now->HistoryRecord())
+        now->SetCopyHistoryOnReplace(copiedHistory);
+    if ((now->HistoryRecord() != nullptr) != hasHistory)
+        throw std::runtime_error(label + " lost its history");
+    if (now->IsSelected() != selected)
+        const_cast<CRhinoInstanceObject*>(now)->Select(selected != 0, true, selected == 2);
+    const ON_Xform& xform = now->InstanceXform();
+    for (int i = 0; i < 16; ++i)
+    {
+        const double expected = staged.xformAfter[i / 4][i % 4];
+        if (std::abs(xform[i / 4][i % 4] - expected) > 1e-9 * (std::max)(1.0, std::abs(expected)))
+            throw std::runtime_error(label + " did not get the transform it needs");
+    }
+}
+
+static StagedRebase StageRebase(
+    CRhinoDoc* pDoc, const CRhinoInstanceDefinition* pLeaf, const ON_3dVector& definitionDelta,
+    const ON_BoundingBox& leafBox, const std::vector<int>& parentIndexes)
+{
+    const ON_3dVector compensation = -definitionDelta;
+    StagedRebase staged;
+
+    const std::string leafLabel = "Block definition '" + WideToUtf8(pLeaf->Name()) + "'";
+    RequireRewritable(pLeaf, leafLabel);
+    staged.leaf = StageDefinition(pDoc, pLeaf, leafLabel, definitionDelta, -1, compensation);
+    staged.newBasePoint = LookupDefinitionBasePoint(pLeaf) + compensation;
+    staged.expectedBox = TranslateBoundingBox(leafBox, definitionDelta);
+
+    for (const int parentIndex : parentIndexes)
+    {
+        const CRhinoInstanceDefinition* pParent = pDoc->m_instance_definition_table[parentIndex];
+        if (!pParent || pParent->IsDeleted())
+            throw std::runtime_error("A parent definition could not be looked up");
+        const std::string label = "Parent definition '" + WideToUtf8(pParent->Name()) + "'";
+        RequireRewritable(pParent, label);
+        staged.parents.push_back(StageDefinition(
+            pDoc, pParent, label, ON_3dVector::ZeroVector, pLeaf->Index(), compensation));
+    }
+
+    ON_SimpleArray<const CRhinoInstanceObject*> refs;
+    pLeaf->GetReferences(refs);
+    for (int i = 0; i < refs.Count(); ++i)
+    {
+        const CRhinoInstanceObject* inst = refs[i];
+        if (!inst)
+            continue;
+        const std::string id = UuidToString(inst->Attributes().m_uuid);
+        if (inst->IsReference())
+            throw std::invalid_argument(leafLabel + " cannot be rebased, because its instance " + id +
+                " belongs to a reference model and cannot be compensated");
+        // Outside the instance's transform this is a plain move: its linear
+        // part turns and scales the compensation.
+        StagedInstance entry;
+        entry.id = inst->Attributes().m_uuid;
+        entry.move = inst->InstanceXform() * compensation;
+        entry.xformAfter = inst->InstanceXform() * ON_Xform::TranslationTransformation(compensation);
+        staged.instances.push_back(entry);
+    }
+    return staged;
+}
+
+// Everything a rebase changes, in a form that is equal only if it is unchanged.
+static std::string DescribeRebaseState(
+    CRhinoDoc* pDoc, const std::vector<int>& definitions, const std::vector<StagedInstance>& instances)
+{
+    std::ostringstream out;
+    out << std::hexfloat;
+    auto writeXform = [&out](const ON_Xform& xform)
+    {
+        for (int i = 0; i < 16; ++i)
+            out << ' ' << xform[i / 4][i % 4];
+    };
+    for (const int index : definitions)
+    {
+        const CRhinoInstanceDefinition* pDef = pDoc->m_instance_definition_table[index];
+        out << "definition " << index;
+        if (!pDef || pDef->IsDeleted()) { out << " missing\n"; continue; }
+        const ON_3dPoint base = LookupDefinitionBasePoint(pDef);
+        out << ' ' << base.x << ' ' << base.y << ' ' << base.z << ' ' << pDef->ObjectCount() << '\n';
+        for (int i = 0; i < pDef->ObjectCount(); ++i)
+        {
+            const CRhinoObject* member = pDef->Object(i);
+            if (!member || !member->Geometry()) { out << " none\n"; continue; }
+            out << ' ' << UuidToString(member->Attributes().m_uuid);
+            if (const CRhinoInstanceObject* nested = CRhinoInstanceObject::Cast(member))
+                writeXform(nested->InstanceXform());
+            else
+                out << ' ' << member->Geometry()->DataCRC(0);
+            out << '\n';
+        }
+    }
+    for (const auto& entry : instances)
+    {
+        const CRhinoInstanceObject* inst = CRhinoInstanceObject::Cast(pDoc->LookupObject(entry.id));
+        out << "instance " << UuidToString(entry.id);
+        if (!inst || inst->IsDeleted()) { out << " missing\n"; continue; }
+        writeXform(inst->InstanceXform());
+        out << ' ' << inst->Attributes().Mode() << ' ' << inst->IsSelected()
+            << ' ' << (inst->HistoryRecord() != nullptr) << '\n';
+    }
+    int objects = 0;
+    CRhinoObjectIterator it(*pDoc, CRhinoObjectIterator::undeleted_objects,
+                            CRhinoObjectIterator::active_objects);
+    for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
+        ++objects;
+    out << "objects " << objects;
+    return out.str();
+}
+
+// Returns the box of the rebased definition, read back. Throws RebaseFailed
+// after taking everything back.
+static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const wchar_t* undoName)
+{
+    std::vector<int> definitions{ rebase.leaf.index };
+    for (const auto& parent : rebase.parents)
+        definitions.push_back(parent.index);
+    const std::string before = DescribeRebaseState(pDoc, definitions, rebase.instances);
+
+    UndoTransaction transaction(pDoc, undoName);
+    try
+    {
+        CommitDefinition(pDoc, rebase.leaf);
+        // Without this, later add-objects and replace-geometry calls would
+        // place their geometry by the old origin.
+        if (!UpdateDefinitionBasePoint(pDoc, rebase.leaf.index, rebase.newBasePoint))
+            throw std::runtime_error("Rhino did not accept the new base point of definition '" +
+                rebase.leaf.name + "'");
+        for (const auto& instance : rebase.instances)
+            MoveInstance(pDoc, instance);
+        for (auto& parent : rebase.parents)
+            CommitDefinition(pDoc, parent);
+
+        const CombinedBounds after = ReadDefinitionBounds(
+            pDoc->m_instance_definition_table[rebase.leaf.index]);
+        const ON_BoundingBox& box = after.Box();
+        const double size = (std::max)(box.m_min.MaximumCoordinate(), box.m_max.MaximumCoordinate());
+        const double tolerance = (std::max)(pDoc->AbsoluteTolerance(), 1e-6 * size);
+        if (after.Inexact() || !box.IsValid() ||
+            box.m_min.DistanceTo(rebase.expectedBox.m_min) > tolerance ||
+            box.m_max.DistanceTo(rebase.expectedBox.m_max) > tolerance)
+            throw std::runtime_error("the geometry of definition '" + rebase.leaf.name +
+                "' is not where it should be after the change");
+        transaction.Commit();
+        return after;
+    }
+    catch (const std::exception& ex)
+    {
+        const bool restored = transaction.RollBack() && DescribeRebaseState(
+            pDoc, definitions, rebase.instances) == before;
+        pDoc->Redraw();
+        throw RebaseFailed(std::string("The rebase failed: ") + ex.what() + (restored
+            ? ". Everything was restored to how it was before the rebase"
+            : ". The document could NOT be fully restored. Check this block, its parents and its "
+              "instances, or reopen the file, before going on"), restored);
+    }
+}
+
+static WriteResult RebaseFailure(const std::string& blockName, const RebaseFailed& ex)
+{
+    WriteResult wr;
+    wr.success = false;
+    wr.error = ex.what();
+    wr.data["error"] = wr.error;
+    wr.data["errorCode"] = "rebase_failed";
+    wr.data["blockName"] = blockName;
+    wr.data["executed"] = false;
+    wr.data["restored"] = ex.restored;
+    return wr;
 }
 
 // ─── Core Operations ────────────────────────────────────────────────
@@ -4729,37 +4699,25 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         wr.data["preservesWorldGeometry"] = (nestedUseCount == 0);
         before.WriteTo(wr.data);
 
+        StagedRebase staged = StageRebase(pDoc, pDef, definitionDelta, bboxBefore, {});
+
         if (dryRun)
             return wr;
 
-        // Everything from here is wrapped in a single undo record so that
-        // all of the helper's mutations — geometry rewrite, basePoint
-        // metadata sync, and direct-instance compensation — are covered
-        // by one Ctrl+Z. Helper throws on any step failure; the outer
-        // try/catch below surfaces the message.
-        UndoScope undo(pDoc, L"Rebase block");
-
-        std::vector<RecreatedInstanceIds> recreated;
-        FrameShiftResult shift = MutateDefinitionLocalFrame(
-            pDoc, idefIndex, definitionDelta,
-            verbose ? &recreated : nullptr);
-
-        const CRhinoInstanceDefinition* pUpdatedDef =
-            pDoc->m_instance_definition_table[idefIndex];
-        wr.data["recreatedInstanceCount"] = shift.directInstancesCompensated;
-        const CombinedBounds after = ReadDefinitionBounds(pUpdatedDef);
+        CombinedBounds after;
+        try { after = ExecuteRebase(pDoc, staged, L"Rebase block"); }
+        catch (const RebaseFailed& ex) { return RebaseFailure(name, ex); }
+        wr.data["recreatedInstanceCount"] = staged.instances.size();
         wr.data["bboxAfter"] = BoundingBoxToJsonRounded(after.Box());
         after.WriteTo(wr.data);
 
         if (verbose)
         {
             nlohmann::json recreatedJson = nlohmann::json::array();
-            for (const auto& r : recreated)
+            for (const auto& instance : staged.instances)
             {
-                recreatedJson.push_back({
-                    {"oldId", UuidToString(r.oldId)},
-                    {"newId", UuidToString(r.newId)},
-                });
+                const std::string id = UuidToString(instance.id);
+                recreatedJson.push_back({ {"oldId", id}, {"newId", id} });
             }
             wr.data["recreatedInstances"] = std::move(recreatedJson);
         }
@@ -5058,85 +5016,10 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
 
         // ─── Preflight validation ────────────────────────────────
 
-        // Leaf validation
-        {
-            const auto updateType = pLeafDef->InstanceDefinitionType();
-            if (updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
-                updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
-                throw std::invalid_argument("Leaf definition '" + name + "' is linked; rebase only supports embedded definitions");
-
-            const int nullCount = CountNullDefinitionObjects(pLeafDef);
-            if (nullCount > 0)
-                throw std::runtime_error("Leaf definition '" + name + "' contains " +
-                    std::to_string(nullCount) + " null object slot(s)");
-
-            // Check materializability — plain geometry must be materializable,
-            // ON_InstanceRef objects are handled by CreateInstanceObject in leaf mode
-            std::set<std::string> leafUnsupported;
-            for (int oi = 0; oi < pLeafDef->ObjectCount(); ++oi)
-            {
-                const CRhinoObject* obj = pLeafDef->Object(oi);
-                if (!obj || !obj->Geometry()) continue;
-                if (CRhinoInstanceObject::Cast(obj)) continue;
-                if (!CanMaterializeGeometry(obj->Geometry()))
-                    leafUnsupported.insert(GeometryTypeName(obj->Geometry()));
-            }
-            if (!leafUnsupported.empty())
-            {
-                std::string typeList;
-                for (const auto& t : leafUnsupported)
-                {
-                    if (!typeList.empty()) typeList += ", ";
-                    typeList += t;
-                }
-                throw std::invalid_argument("Leaf definition contains unsupported types: " + typeList);
-            }
-        }
-
-        // Parent validation
+        std::vector<int> parentIndexes;
         for (const auto& parent : plan.parentDefinitions)
-        {
-            const CRhinoInstanceDefinition* pParentDef = pDoc->m_instance_definition_table[parent.parentDefIndex];
-            if (!pParentDef)
-                throw std::runtime_error("Parent definition '" + parent.parentDefName + "' lookup failed");
-
-            const auto updateType = pParentDef->InstanceDefinitionType();
-            if (updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
-                updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
-                throw std::invalid_argument("Parent definition '" + parent.parentDefName + "' is linked; cannot rewrite");
-
-            const int nullCount = CountNullDefinitionObjects(pParentDef);
-            if (nullCount > 0)
-                throw std::runtime_error("Parent definition '" + parent.parentDefName + "' contains " +
-                    std::to_string(nullCount) + " null object slot(s)");
-
-            // Check materializability — plain geometry must be materializable,
-            // ON_InstanceRef objects are handled specially by the parent rewrite path
-            std::set<std::string> unsupportedTypes;
-            for (int oi = 0; oi < pParentDef->ObjectCount(); ++oi)
-            {
-                const CRhinoObject* obj = pParentDef->Object(oi);
-                if (!obj || !obj->Geometry()) continue;
-
-                // Instance refs are handled by CreateInstanceObject, not AddGeometryToDoc
-                if (CRhinoInstanceObject::Cast(obj))
-                    continue;
-
-                if (!CanMaterializeGeometry(obj->Geometry()))
-                    unsupportedTypes.insert(GeometryTypeName(obj->Geometry()));
-            }
-            if (!unsupportedTypes.empty())
-            {
-                std::string typeList;
-                for (const auto& t : unsupportedTypes)
-                {
-                    if (!typeList.empty()) typeList += ", ";
-                    typeList += t;
-                }
-                throw std::invalid_argument("Parent definition '" + parent.parentDefName +
-                    "' contains unsupported types: " + typeList);
-            }
-        }
+            parentIndexes.push_back(parent.parentDefIndex);
+        StagedRebase staged = StageRebase(pDoc, pLeafDef, definitionDelta, leafBbox, parentIndexes);
 
         // ─── Dry-run: return the plan ────────────────────────────
         if (dryRun)
@@ -5158,76 +5041,16 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
             throw std::invalid_argument("Plan changed since dry-run; re-run dry-run (expected: " +
                 expectedPlanHash + ", got: " + plan.planHash + ")");
 
-        // Execute-time re-resolution: verify all definitions still exist and haven't changed
-        {
-            const CRhinoInstanceDefinition* pLeafCheck = pDoc->m_instance_definition_table[leafDefIndex];
-            if (!pLeafCheck || pLeafCheck->IsDeleted())
-                throw std::runtime_error("Leaf definition '" + name + "' no longer exists");
-
-            for (const auto& parent : plan.parentDefinitions)
-            {
-                const CRhinoInstanceDefinition* pParentCheck = pDoc->m_instance_definition_table[parent.parentDefIndex];
-                if (!pParentCheck || pParentCheck->IsDeleted())
-                    throw std::runtime_error("Parent definition '" + parent.parentDefName +
-                        "' no longer exists or changed state");
-
-                const auto ut = pParentCheck->InstanceDefinitionType();
-                if (ut == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
-                    ut == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
-                    throw std::runtime_error("Parent definition '" + parent.parentDefName +
-                        "' changed to linked state since dry-run");
-            }
-        }
-
-        // ─── Execute under single UndoScope ─────────────────────
-
-        UndoScope undo(pDoc, L"Recursive block rebase");
-
-        const ON_Xform compensationXform =
-            ON_Xform::TranslationTransformation(plan.instanceCompensation);
-
-        // ─── Step 3a + 3c fused: leaf frame shift + direct doc instance compensation ───
-        // Reordered from the original 3a→3b→3c sequence to (3a+3c)→3b.
-        // Semantically equivalent — parent rewrites (3b) never observe
-        // direct leaf doc instances, and direct-instance compensation
-        // never touches definition geometry. See design §4.3 for the
-        // full reordering-safety argument.
-        int directInstancesCompensated = 0;
-        {
-            FrameShiftResult leafShift = MutateDefinitionLocalFrame(
-                pDoc, leafDefIndex, plan.definitionTranslation,
-                /*outRecreatedIds*/ nullptr);
-            directInstancesCompensated = leafShift.directInstancesCompensated;
-        }
-
-        // ─── Step 3b: Rewrite each parent definition ────────────
-        // Parent defs run with an identity geometry xform + per-ref
-        // compensation for refs to the leaf — pure geometry rewrite,
-        // no frame shift, so the inner primitive covers it directly.
-        // Parent basePoint metadata is intentionally untouched (test 12
-        // pins this invariant).
         int totalNestedRefsCompensated = 0;
-        for (const auto& parentEntry : plan.parentDefinitions)
-        {
-            const CRhinoInstanceDefinition* pParentDef =
-                pDoc->m_instance_definition_table[parentEntry.parentDefIndex];
-            if (!pParentDef)
-                throw std::runtime_error("Parent definition '" + parentEntry.parentDefName +
-                    "' disappeared during execute");
+        for (const auto& parent : plan.parentDefinitions)
+            totalNestedRefsCompensated += parent.nestedRefsToLeaf;
 
-            RewriteDefinitionGeometry(pDoc, parentEntry.parentDefIndex,
-                CompensateNestedRefsSpec{
-                    /*targetChildDefIndex*/   leafDefIndex,
-                    /*refCompensationXform*/  compensationXform,
-                });
-            totalNestedRefsCompensated += parentEntry.nestedRefsToLeaf;
-        }
+        CombinedBounds after;
+        try { after = ExecuteRebase(pDoc, staged, L"Recursive block rebase"); }
+        catch (const RebaseFailed& ex) { return RebaseFailure(name, ex); }
 
         // ─── Build execute result ────────────────────────────────
 
-        // Re-read leaf bbox after mutation
-        const CRhinoInstanceDefinition* pLeafAfter = pDoc->m_instance_definition_table[leafDefIndex];
-        const CombinedBounds after = ReadDefinitionBounds(pLeafAfter);
         plan.leafBboxAfter = after.Box();
 
         WriteResult wr;
@@ -5237,7 +5060,7 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
         wr.data["dryRun"] = false;
         wr.data["executed"] = true;
         wr.data["summary"]["totalNestedRefsCompensated"] = totalNestedRefsCompensated;
-        wr.data["summary"]["directInstancesCompensated"] = directInstancesCompensated;
+        wr.data["summary"]["directInstancesCompensated"] = staged.instances.size();
 
         pDoc->Redraw();
         return wr;

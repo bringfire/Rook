@@ -5,6 +5,9 @@
 
 #pragma once
 
+#include <memory>
+#include <stdexcept>
+
 namespace Rook {
 
 class UndoScope
@@ -61,5 +64,82 @@ inline bool SafeDocRedo(CRhinoDoc* pDoc)
 {
     return SafeDocUndoOrRedo(pDoc, true);
 }
+
+// An undo record that is taken back unless it is committed. UndoScope only
+// closes its record, so a change that fails halfway stays in the document.
+//
+//     UndoTransaction transaction(pDoc, L"...");   // throws if undo is unavailable
+//     try { ...change the document...; transaction.Commit(); }
+//     catch (...) { const bool restored = transaction.RollBack(); ... }
+class UndoTransaction
+{
+public:
+    UndoTransaction(CRhinoDoc* pDoc, const wchar_t* description)
+        : m_pDoc(pDoc)
+        , m_undone(std::make_shared<bool>(false))
+    {
+        m_sn = pDoc->BeginUndoRecordEx(description);
+        if (m_sn == 0)
+            throw std::runtime_error(
+                "Rhino cannot record this for undo, because undo is turned off or a command is "
+                "running. Nothing was changed, because a failure could not be taken back. End the "
+                "command or turn undo on, then retry");
+        // Rhino owns the handler from here on, and deletes it if this fails.
+        if (pDoc->AddCustomUndoEvent(new Marker(m_undone)) == 0)
+        {
+            Close();
+            throw std::runtime_error("Rhino did not accept an undo event. Nothing was changed");
+        }
+    }
+
+    ~UndoTransaction() { Close(); }
+
+    UndoTransaction(const UndoTransaction&) = delete;
+    UndoTransaction& operator=(const UndoTransaction&) = delete;
+
+    void Commit() { Close(); }
+
+    // True if Rhino undid this record. The caller still has to check that the
+    // document is as it was.
+    bool RollBack()
+    {
+        if (m_sn == 0 || !m_pDoc->EndUndoRecord(m_sn))
+            return false;
+        m_sn = 0;
+        if (!SafeDocUndo(m_pDoc))
+            return false;
+        // Redo would bring the failed change back.
+        m_pDoc->ClearRedoRecords();
+        return *m_undone;
+    }
+
+private:
+    // CRhinoDoc::Undo takes back the last record that holds something. This
+    // event keeps ours from being empty, in which case that would be the
+    // user's own last step, and it reports that ours was the one undone.
+    class Marker : public CRhinoUndoEventHandlerEx
+    {
+    public:
+        explicit Marker(std::shared_ptr<bool> undone) : m_undone(std::move(undone)) {}
+        void Undo(CRhinoDoc&, const CRhinoCommand*, const wchar_t*, bool, unsigned int) override
+        {
+            *m_undone = true;
+        }
+
+    private:
+        std::shared_ptr<bool> m_undone;
+    };
+
+    void Close()
+    {
+        if (m_sn != 0)
+            m_pDoc->EndUndoRecord(m_sn);
+        m_sn = 0;
+    }
+
+    CRhinoDoc* m_pDoc;
+    std::shared_ptr<bool> m_undone;
+    unsigned int m_sn = 0;
+};
 
 } // namespace Rook

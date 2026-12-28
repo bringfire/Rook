@@ -336,8 +336,7 @@ async def test_rebase_preserves_world_geometry_of_direct_instances(fresh_documen
 
 async def test_rebase_preserves_instance_count(fresh_document):
     """Fixture has exactly one direct doc instance. After rebase, still
-    exactly one. (Rebase deletes + recreates each instance, so count
-    preservation is a non-trivial invariant, not a trivial identity.)"""
+    exactly one."""
     fx = await _fixture_single_rebase()
     count_before = len(await _block_instances(fx["block_name"]))
     assert count_before == 1, f"fixture invariant broken: {count_before}"
@@ -744,7 +743,7 @@ if "{state}" == "locked-layer": doc.Layers[layer].IsLocked = True
 
 
 async def test_rebase_leaves_nothing_behind_on_a_locked_layer(fresh_document):
-    """The rewrite works through temporary model objects, on the members' layers."""
+    """The rewrite once worked through temporary model objects on the members' layers."""
     await _run("""
 attributes = Rhino.DocObjects.ObjectAttributes()
 attributes.LayerIndex = layer = doc.Layers.Add("RebaseLocked", System.Drawing.Color.Black)
@@ -755,3 +754,64 @@ doc.Layers[layer].IsLocked = True
     before = await _world()
     await _recursive_execute("leaf")
     assert await _world() == before
+
+
+_IDENTITY = """
+import json
+def state():
+    return json.dumps(sorted(
+        [str(o.Id), str(o.Attributes.Mode), o.IsSelected(False), o.GroupCount,
+         o.Attributes.Name, o.Attributes.GetUserString("key")]
+        for o in everything() if isinstance(o, Rhino.DocObjects.InstanceObject)))
+def members():
+    return json.dumps([[type(m.Geometry).__name__, m.Attributes.Name, m.Attributes.GetUserString("key"),
+                        m.Geometry.GetUserString("shape")]
+                       for name in ("leaf", "parent") if defs.Find(name)
+                       for m in defs.Find(name).GetObjects()])
+print(json.dumps([state(), members()]))
+"""
+
+
+@pytest.mark.parametrize("recursive", [False, True], ids=["plain", "recursive"])
+async def test_rebase_keeps_instances_and_members_as_they_are(fresh_document, recursive):
+    await _run(f"""
+def attributes(name):
+    made = Rhino.DocObjects.ObjectAttributes()
+    made.Name = name
+    made.SetUserString("key", name + " value")
+    return made
+solid = cube(10, 4, 0)
+solid.SetUserString("shape", "kept")
+profile = rg.Rectangle3d(W, rg.Interval(12, 13), rg.Interval(4, 5)).ToNurbsCurve()
+leaf = defs.Add("leaf", "", O, [solid, rg.Extrusion.Create(profile, 1, True)],
+                [attributes("solid"), attributes("extrusion")])
+if {recursive}:
+    doc.Objects.AddInstanceObject(defs.Add("parent", "", O, [ref(leaf)], [attributes("nested")]), X.Identity)
+made = [doc.Objects.AddInstanceObject(leaf, X.Translation(0, 50 * n, 0), attributes("i%d" % n)) for n in range(1, 5)]
+doc.Groups.Add(made[:2])
+doc.Objects.Select(made[0])
+doc.Objects.Lock(made[2], True)
+doc.Objects.Hide(made[3], True)
+""")
+    before, world = await _run(_IDENTITY), await _world()
+    if recursive:
+        await _recursive_execute("leaf")
+    else:
+        res = await _mcp_tool_executor("rhino_block_rebase", {"name": "leaf", "dryRun": False})
+        assert not _is_error(res), res
+    assert await _run(_IDENTITY) == before
+    assert await _world() == world
+
+
+async def test_rebase_refuses_when_it_could_not_undo_a_failure(fresh_document):
+    await _run("""
+doc.Objects.AddInstanceObject(defs.Add("leaf", "", O, [cube(10, 4, 0)]), X.Identity)
+doc.UndoRecordingEnabled = False
+""")
+    try:
+        before = await _world()
+        res = await _mcp_tool_executor("rhino_block_rebase", {"name": "leaf", "dryRun": False})
+        assert _is_error(res) and "cannot record this for undo" in _error_text(res), res
+        assert await _world() == before
+    finally:
+        await _run("doc.UndoRecordingEnabled = True")

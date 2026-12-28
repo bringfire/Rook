@@ -258,7 +258,7 @@ def test_rebase_refuses_an_anchor_from_an_inexact_box(signature, bounds) -> None
     refused = body.index(f"if ({bounds}.Inexact()) throw std::invalid_argument(")
     assert body.index(f"const CombinedBounds {bounds} = ReadDefinitionBounds(") < refused
     assert refused < body.index("GetRebaseAnchorPoint(")
-    assert refused < body.index("MutateDefinitionLocalFrame(")
+    assert refused < body.index("ExecuteRebase(")
     assert f"{bounds}.Describe()" in body
     # A sampled box is a good anchor: ordinary curved parts must keep working.
     inexact = _flat(_extract_function(_read(COMBINED), "bool Inexact("))
@@ -438,8 +438,7 @@ def test_rebase_names_the_objects_before_it_says_there_is_no_box(signature) -> N
     # With every box unavailable both checks fail; only the first names anything.
     assert body.index(".Inexact())") < body.index("has no valid geometry bounding box")
     # The box read back afterwards carries the same report.
-    after = body.rindex("ReadDefinitionBounds(")
-    assert body.index("MutateDefinitionLocalFrame(") < after
+    after = body.index("after = ExecuteRebase(")
     assert after < body.index("after.WriteTo(wr.data);")
 
 
