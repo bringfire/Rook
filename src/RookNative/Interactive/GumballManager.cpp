@@ -15,6 +15,7 @@
 #include "Interactive/GumballManager.h"
 #include "Interactive/PromptManager.h"  // C9: IsPromptActive() for collision guard
 #include "Threading/MainThreadDispatcher.h" // Deferred dispatch from hook callbacks
+#include "Models/CombinedBounds.h"
 #include "Models/DocumentHelpers.h"
 
 #include <sstream>
@@ -1185,16 +1186,14 @@ void CGumballManager::ShowGumball()
     // Fallback: whole-object bbox when no sub-objects or sub-object bbox failed
     if (!bbox.IsValid())
     {
+        CombinedBounds whole;
         for (const auto& uuid : m_selectedIds)
         {
             const CRhinoObject* pObj = pDoc->LookupObject(uuid);
             if (pObj && pObj->Geometry())
-            {
-                ON_BoundingBox objBbox = pObj->Geometry()->BoundingBox();
-                if (objBbox.IsValid())
-                    bbox.Union(objBbox);
-            }
+                whole.Add(*pObj);
         }
+        bbox = whole.Box();
     }
 
     if (!bbox.IsValid())

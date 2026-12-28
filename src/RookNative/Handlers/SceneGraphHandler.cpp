@@ -37,6 +37,34 @@ namespace ro = ::Rook::occt;   // OCCT exact-adjacency result contract (ODR-isol
 
 namespace {
 
+// sampled and issue are left out when there is nothing to say.
+void WriteQuality(json& j, const char* method, const char* sampled, const char* issue,
+    const BoxQuality& quality)
+{
+    j[method] = quality.method;
+    if (quality.sampled)
+        j[sampled] = true;
+    if (!quality.issue.empty())
+        j[issue] = quality.issue;
+}
+
+// Objects of the document that have no box and so no current node.
+json WriteUnmeasured(json j, const SceneGraphSnapshot& snapshot)
+{
+    if (snapshot.unmeasuredIds.empty())
+        return j;
+    j["unmeasuredCount"] = snapshot.unmeasuredIds.size();
+    json ids = json::array();
+    for (const std::string& id : snapshot.unmeasuredIds)
+    {
+        if (ids.size() == 20)
+            break;
+        ids.push_back(id);
+    }
+    j["unmeasuredIds"] = std::move(ids);
+    return j;
+}
+
 json SerializeNodeCompact(const SceneNode& n)
 {
     return {
@@ -83,6 +111,7 @@ json SerializeNodeFull(const SceneNode& n)
         {"creationCommand", n.creationCommand},
         {"sessionSequence", n.sessionSequence}
     };
+    WriteQuality(j, "bboxMethod", "bboxSampled", "bboxIssue", n.bboxQuality);
     if (n.obb.valid)
     {
         j["obb"] = {
@@ -96,6 +125,7 @@ json SerializeNodeFull(const SceneNode& n)
             {"volume", n.obb.volume},
             {"idefTruncated", n.obb.idefTruncated}
         };
+        WriteQuality(j["obb"], "method", "sampled", "issue", n.obb.quality);
     }
     if (n.topology.valid)
     {
@@ -171,13 +201,13 @@ void HandleSceneGraph(const httplib::Request& req, httplib::Response& res)
 
     if (depth == "summary")
     {
-        CRookServer::SendSuccess(res, {
+        CRookServer::SendSuccess(res, WriteUnmeasured({
             {"nodeCount", snapshot->nodes.size()},
             {"edgeCount", snapshot->edges.size()},
             {"classifications", snapshot->classificationCounts},
             {"relationships", snapshot->relationshipCounts},
             {"sequence", snapshot->sequence}
-        });
+        }, *snapshot));
     }
     else if (depth == "full")
     {
@@ -189,12 +219,12 @@ void HandleSceneGraph(const httplib::Request& req, httplib::Response& res)
         for (const auto& edge : snapshot->edges)
             edgesArr.push_back(SerializeEdgeFull(edge));
 
-        CRookServer::SendSuccess(res, {
+        CRookServer::SendSuccess(res, WriteUnmeasured({
             {"nodes", nodesArr},
             {"edges", edgesArr},
             {"profile", snapshot->profileName},
             {"sequence", snapshot->sequence}
-        });
+        }, *snapshot));
     }
     else // compact (default)
     {
@@ -206,11 +236,11 @@ void HandleSceneGraph(const httplib::Request& req, httplib::Response& res)
         for (const auto& edge : snapshot->edges)
             edgesArr.push_back(SerializeEdge(edge));
 
-        CRookServer::SendSuccess(res, {
+        CRookServer::SendSuccess(res, WriteUnmeasured({
             {"nodes", nodesArr},
             {"edges", edgesArr},
             {"sequence", snapshot->sequence}
-        });
+        }, *snapshot));
     }
 }
 
@@ -478,14 +508,14 @@ void HandleSceneGraphStats(const httplib::Request& /*req*/, httplib::Response& r
         return;
     }
 
-    CRookServer::SendSuccess(res, {
+    CRookServer::SendSuccess(res, WriteUnmeasured({
         {"nodeCount", snapshot->nodes.size()},
         {"edgeCount", snapshot->edges.size()},
         {"classifications", snapshot->classificationCounts},
         {"relationships", snapshot->relationshipCounts},
         {"profile", snapshot->profileName},
         {"sequence", snapshot->sequence}
-    });
+    }, *snapshot));
 }
 
 // ================================================================
@@ -892,6 +922,8 @@ void HandleSceneGraphGeometryFeatures(const httplib::Request& req, httplib::Resp
                 {"trueArea", item.hasArea ? json(item.trueArea) : json(nullptr)},
                 {"obbVolume", item.obbVolume},
                 {"aabbVolume", item.aabbVolume},
+                {"obbMethod", item.obbMethod},
+                {"aabbMethod", item.aabbMethod},
                 {"hasFillRatio", item.hasFillRatio},
                 {"fillRatio", item.hasFillRatio ? json(item.fillRatio) : json(nullptr)},
                 {"hasAabbFillRatio", item.hasAabbFillRatio},

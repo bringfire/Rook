@@ -260,6 +260,7 @@ nlohmann::json SerializeLineageObjectSummary(const LineageObjectSummary& obj)
     {
         j["bboxMin"] = { obj.bbox[0], obj.bbox[1], obj.bbox[2] };
         j["bboxMax"] = { obj.bbox[3], obj.bbox[4], obj.bbox[5] };
+        j["bboxMethod"] = obj.bboxMethod;
     }
     else
     {

@@ -36,9 +36,13 @@ enum class EmptyBlocks
 class CombinedBounds
 {
 public:
+    // Pass a frame to combine boxes along other axes; see ReadObjectBounds. It
+    // has to outlive this object.
+    explicit CombinedBounds(const ON_Xform* frame = nullptr) : m_frame(frame) {}
+
     ObjectBounds Add(const CRhinoObject& obj, EmptyBlocks empty = EmptyBlocks::Ignore)
     {
-        const ObjectBounds bounds = ReadObjectBounds(&obj, BlockBounds::Tight, &m_work);
+        const ObjectBounds bounds = ReadObjectBounds(&obj, BlockBounds::Tight, &m_work, m_frame);
         if (bounds.box.IsValid())
             m_box.Union(bounds.box);
         m_sampled = m_sampled || bounds.sampled;
@@ -104,6 +108,7 @@ private:
             m_objects.push_back(std::move(entry));
     }
 
+    const ON_Xform* m_frame;
     BoundsWork m_work;
     ON_BoundingBox m_box;
     bool m_sampled = false;

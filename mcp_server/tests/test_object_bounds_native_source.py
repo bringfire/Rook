@@ -37,6 +37,16 @@ SCENE_CAPTURE = NATIVE / "SceneGraph" / "SceneGeometryCapture.h"
 SCENE_WATCHER = NATIVE / "SceneGraph" / "SceneGraphWatcher.cpp"
 COMBINED = NATIVE / "Models" / "CombinedBounds.h"
 SNAPSHOTS = NATIVE / "Models" / "Snapshots.h"
+TEXTURE = NATIVE / "Handlers" / "TextureMappingHandler.cpp"
+IMPORT = NATIVE / "Handlers" / "ImportExportHandler.cpp"
+SESSION = NATIVE / "Handlers" / "SessionHandler.cpp"
+RECORDER = NATIVE / "Interactive" / "SessionRecorder.cpp"
+GUMBALL = NATIVE / "Interactive" / "GumballManager.cpp"
+GUMBALL_CONTEXT = NATIVE / "Interactive" / "GumballContextBuilder.cpp"
+GUMBALL_ROUTE = NATIVE / "Handlers" / "GumballContextHandler.cpp"
+SCENE_GRAPH = NATIVE / "SceneGraph" / "SceneGraph.cpp"
+SCENE_ROUTES = NATIVE / "Handlers" / "SceneGraphHandler.cpp"
+SCENE_FEATURES = NATIVE / "SceneGraph" / "GeometryFeaturesService.h"
 
 # An object's own BoundingBox(): obj->BoundingBox(), obj1->BoundingBox(), ...
 _LOOSE_BOX = re.compile(r"\bobj\d?->BoundingBox\(")
@@ -121,7 +131,7 @@ def test_a_block_that_contains_itself_does_not_recurse_forever() -> None:
         ),
         (BLOCKS, "void HandleBlockObjectsDetailed(", "combined.Add(*obj)"),
         (BLOCKS, "void HandleBlockCompare(", "combined.Add(*obj)"),
-        (COMBINED, "ObjectBounds Add(", "ReadObjectBounds(&obj, BlockBounds::Tight, &m_work)"),
+        (COMBINED, "ObjectBounds Add(", "ReadObjectBounds(&obj, BlockBounds::Tight, &m_work, m_frame)"),
         (DIRECTOR_PREPARE, "void HandleDirectorPrepareTake(", "ReadObjectBounds(defObj)"),
         (DIRECTOR_PLAY, "bool TryGetTightBbox(", "ReadObjectBounds(obj)"),
         (
@@ -149,11 +159,9 @@ def test_only_stated_exceptions_read_the_sdk_object_box() -> None:
         # Diagnostic: records what the SDK reports, next to the pose box.
         "DirectorFrame.cpp": ["obj"],
         # Block instances in scene capture; the comment there gives the cost.
-        # The other call reads the oriented box of the geometry.
-        "SceneGeometryCapture.h": ["Geometry()", "obj"],
-        # Bare geometry measured in another frame, not a reported object box.
-        "ImportExportHandler.cpp": ["geom", "limitMesh", "mesh"],
-        "TextureMappingHandler.cpp": ["geom"],
+        "SceneGeometryCapture.h": ["obj"],
+        # The mesh of a SubD's limit surface, made for this measurement.
+        "ImportExportHandler.cpp": ["limitMesh"],
     }
     found: dict[str, list[str]] = {}
     for path in NATIVE.rglob("*"):
@@ -164,6 +172,147 @@ def test_only_stated_exceptions_read_the_sdk_object_box() -> None:
         if hits:
             found[path.name] = sorted(hits)
     assert found == allowed
+
+
+def test_only_stated_exceptions_read_the_loose_object_box() -> None:
+    """BoundingBox() of an object or of its geometry covers the untrimmed
+    surfaces behind a Brep. New callers must use ReadObjectBounds or be listed
+    here with a reason."""
+    allowed = {
+        # The shared reader's own fallback.
+        "ObjectBounds.h": 2,
+        # Settles what is wholly inside or outside a volume before measuring.
+        "SelectionHandler.cpp": 1,
+        "BlocksHandler.cpp": 1,
+        # Fallback for objects over the size limits; reported as loose.
+        "SceneGeometryCapture.h": 1,
+        # Runs for every changed object of every command; reported as loose.
+        "SessionRecorder.cpp": 1,
+        # Diagnostic: records what the SDK reports, next to the pose box.
+        "DirectorFrame.cpp": 1,
+    }
+    receiver = re.compile(
+        r"\b(?:obj\d?|pObj|inst|member|defObj|geom|g|Geometry\(\))(?:->|\.)BoundingBox\(\)"
+    )
+    found: dict[str, int] = {}
+    for path in NATIVE.rglob("*"):
+        if path.suffix not in (".cpp", ".h") or "vendor" in path.parts:
+            continue
+        code = re.sub(r"//[^\n]*", "", _read(path))
+        if hits := receiver.findall(code):
+            found[path.name] = len(hits)
+    assert found == allowed
+
+
+def test_the_reader_can_measure_along_other_axes() -> None:
+    body = _flat(_extract_function(_read(BOUNDS), "inline ObjectBounds ReadObjectBounds("))
+    assert "frame ? *frame * inst->InstanceXform() : inst->InstanceXform()" in body
+    assert "BoundsDetail::BrepBox(*brep, frame, bounds.box, bounds.sampled)" in body
+    assert "obj->GetTightBoundingBox(bounds.box, false, frame)" in body
+    # The loose box is in world coordinates until it is turned as well.
+    loose = body.index("bounds.box = obj->BoundingBox();")
+    assert loose < body.index("bounds.box.Transform(*frame);")
+
+
+def test_find_instances_judges_by_the_visible_geometry() -> None:
+    body = _flat(_extract_function(_read(BLOCKS), "void HandleBlockFindInstances("))
+    assert (
+        "if (!instBox.IsValid() || !bboxFilter.Includes(instBox)) "
+        "instBox = judged.Add(*inst, EmptyBlocks::List).box;"
+    ) in body
+    assert "judged.WriteTo(wr.data);" in body
+
+
+def test_gumball_reports_and_aligns_to_the_visible_geometry() -> None:
+    assert "CaptureObjectBounds(pObj, sum.bbox, BlockBounds::Tight, &work);" in _read(GUMBALL_CONTEXT)
+    route = _read(GUMBALL_ROUTE)
+    # Two zero vectors would be a box at the origin.
+    assert 'o["bboxMin"] = obj.bbox.valid ? nlohmann::json(obj.bbox.min) : nlohmann::json(nullptr);' in route
+    assert 'o["bboxMax"] = obj.bbox.valid ? nlohmann::json(obj.bbox.max) : nlohmann::json(nullptr);' in route
+    assert "WriteBBoxQuality(o, obj.bbox);" in route
+    assert "whole.Add(*pObj);" in _read(GUMBALL)
+
+
+def test_the_session_recorder_labels_its_cheap_box() -> None:
+    capture = _flat(_extract_function(_read(RECORDER), "LineageObjectSummary CLineageObserver::CaptureSummary("))
+    assert 's.bboxMethod = CRhinoInstanceObject::Cast(&obj) ? "loose_block" : "loose_fallback";' in capture
+    summary = _extract_function(_read(SESSION), "nlohmann::json SerializeLineageObjectSummary(")
+    assert 'j["bboxMethod"] = obj.bboxMethod;' in summary
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "void HandleUvBox(",
+        "void HandleUvPlanar(",
+        "void HandleUvCylinder(",
+        "void HandleUvSphere(",
+    ],
+)
+def test_texture_mapping_centres_on_the_visible_geometry(signature) -> None:
+    body = _extract_function(_read(TEXTURE), signature)
+    assert "WriteBoundsQuality(" in body
+    # An object without a box is reported, and the others are still mapped.
+    assert "catch (const std::exception& ex)" in body[: body.index("mappedCount++")]
+
+
+def test_import_placement_refuses_a_box_with_something_left_out() -> None:
+    body = _flat(_extract_function(_read(IMPORT), "static bool ComputeLimitSurfacePlaneBox("))
+    assert "if (!obj || obj->IsDeleted() || !obj->Geometry())" in body
+    assert "is missing" in body
+    assert "bounds.Add(*obj)" in body
+    assert "if (!read.incomplete.empty() || (!read.box.IsValid() && !read.empty))" in body
+    # A loose member is no reason to refuse, but it has to be said.
+    assert "placement.WriteTo(transformRecord);" in _read(IMPORT)
+
+
+def test_scene_nodes_say_how_they_were_measured() -> None:
+    capture = _flat(_extract_function(_read(SCENE_CAPTURE), "inline void CaptureObjectSceneFeatures("))
+    for method in ("sdk_block", "loose_block", "loose_fallback", "incomplete"):
+        assert f'"{method}"' in capture, method
+    oriented = _flat(_extract_function(_read(SCENE_CAPTURE), "inline void ExtractObbMetrics("))
+    assert "ReadObjectBounds(&obj, BlockBounds::Tight, nullptr, &worldToLocal)" in oriented
+    assert '"sample_points"' in oriented
+    assert '"world_box"' in _extract_function(
+        _read(SCENE_CAPTURE), "inline void FallbackObbFromWorldBBox("
+    )
+
+    graph = _read(SCENE_GRAPH)
+    assert "node.bboxQuality = ev.bboxQuality;" in _extract_function(
+        graph, "SceneNode CSceneGraph::BuildNodeFromEvent("
+    )
+    assert "ev.bboxQuality != existing.bboxQuality" in graph
+    full = _extract_function(_read(SCENE_ROUTES), "json SerializeNodeFull(")
+    assert 'WriteQuality(j, "bboxMethod", "bboxSampled", "bboxIssue", n.bboxQuality);' in full
+    assert 'WriteQuality(j["obb"], "method", "sampled", "issue", n.obb.quality);' in full
+
+
+def test_the_scene_summary_says_when_its_sizes_are_approximate() -> None:
+    summary = _flat(_extract_function(_read(SCENE_GRAPH), "std::string CSceneGraph::GetNodeSummary("))
+    assert summary.index('method == "incomplete"') < summary.index('" from an approximate box ("')
+
+
+def test_scene_blocks_with_missing_members_are_marked() -> None:
+    source = _read(SCENE_CAPTURE)
+    points = _flat(_extract_function(source, "inline void GatherInstanceDefinitionPointsRecursive("))
+    assert "if (!defObj || !defObj->Geometry()) { outTruncated = true;" in points
+    topology = _flat(_extract_function(source, "inline void GatherInstanceTopologyRecursive("))
+    assert "if (!defObj || !defObj->Geometry()) { outMissing = true;" in topology
+
+
+def test_the_scene_graph_names_objects_it_could_not_measure() -> None:
+    graph = _read(SCENE_GRAPH)
+    assert "data.unmeasuredIds.insert(ev.id);" in graph
+    assert "m_unmeasuredIds.insert(ev.id);" in graph
+    assert "snap->unmeasuredIds = m_unmeasuredIds;" in graph
+    assert _read(SCENE_ROUTES).count("WriteUnmeasured(") >= 5
+
+
+def test_fill_ratios_say_which_boxes_they_used() -> None:
+    assert "item.obbMethod = " in _read(SCENE_FEATURES)
+    assert "item.aabbMethod = " in _read(SCENE_FEATURES)
+    for key in ("obbMethod", "aabbMethod"):
+        assert f'{{"{key}", item.{key}}}' in _read(SCENE_ROUTES)
 
 
 def test_director_manifest_and_prepare_report_the_readers_method() -> None:
@@ -200,11 +349,10 @@ def test_select_volume_measures_only_what_the_loose_box_leaves_open() -> None:
 
 def test_scene_capture_reads_new_breps_through_the_shared_reader() -> None:
     body = _extract_function(_read(SCENE_CAPTURE), "inline void CaptureObjectSceneFeatures(")
-    instance = body.index("CRhinoInstanceObject::Cast(&obj)")
-    sdk = body.index("obj.GetTightBoundingBox(bb)")
+    instance = body.index("if (allowTight && isInstance)")
+    sdk = body.index("obj.GetTightBoundingBox(bounds.box)")
     shared = body.index("ReadObjectBounds(&obj)")
     assert instance < sdk < shared
-    assert "bbValid = bounds.tight;" in body
 
     # The size limit in front of it lets ordinary Breps through.
     limit = _flat(_extract_function(_read(SCENE_CAPTURE), "inline bool CanUseTightBboxFast("))
@@ -340,7 +488,10 @@ def test_a_box_travels_with_what_is_known_about_it() -> None:
     for member in ("std::string method;", "bool sampled = false;", "std::string issue;"):
         assert member in box
     # One place serializes it, for listings, geometry and created objects alike.
-    write = _flat(_extract_function(_read(SERIALIZER), "void WriteBBox("))
+    write = _flat(
+        _extract_function(_read(SERIALIZER), "void WriteBBox(")
+        + _extract_function(_read(SERIALIZER), "void WriteBBoxQuality(")
+    )
     for key in ("bbox", "bboxMethod", "bboxSampled", "bboxIssue"):
         assert f'j["{key}"]' in write
     for signature in (
@@ -564,4 +715,11 @@ async def test_tool_descriptions_state_what_the_box_is(monkeypatch) -> None:
     for name in ("rhino_block_rebase", "rhino_block_rebase_recursive"):
         assert "bboxSampled" in tools[name].description, name
     assert "notSelectedIds" in select
+    find = tools["rhino_block_find_instances"].description
+    assert "visible geometry" in find and "bboxInexactObjects" in find
+    scene = tools["scene_graph"].description
+    for word in ("bboxMethod", "sdk_block", "sample_points", "unmeasuredIds"):
+        assert word in scene, word
+    for shape in ("box", "planar", "cylinder", "sphere"):
+        assert "bboxMethod" in tools[f"rhino_apply_uv_{shape}_mapping"].description, shape
     assert "bbox_incomplete" in polar

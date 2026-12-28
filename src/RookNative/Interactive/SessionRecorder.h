@@ -188,6 +188,7 @@ struct LineageObjectSummary
     std::string geometryType;
     std::array<double, 6> bbox{}; // [minX, minY, minZ, maxX, maxY, maxZ]
     bool bboxValid = false;
+    std::string bboxMethod;       // See ObjectBounds; empty without a box
     std::string layerPath;
     std::unordered_map<std::string, std::string> userStrings;
 };

@@ -3329,6 +3329,7 @@ void HandleBlockFindInstances(const httplib::Request& req, httplib::Response& re
         }
 
         nlohmann::json matches = nlohmann::json::array();
+        CombinedBounds judged;
         for (const CRhinoInstanceDefinition* def : defs)
         {
             ON_SimpleArray<const CRhinoInstanceObject*> refs;
@@ -3347,10 +3348,13 @@ void HandleBlockFindInstances(const httplib::Request& req, httplib::Response& re
 
                 if (hasBbox)
                 {
-                    ON_BoundingBox instBbox = inst->BoundingBox();
-                    if (!instBbox.IsValid()) continue;
-                    ON_BoundingBox intersection;
-                    if (!intersection.Intersection(instBbox, bboxFilter)) continue;
+                    // The instance's own box is cheap and holds the visible
+                    // geometry, so it settles all but the ones across the edge.
+                    ON_BoundingBox instBox = inst->BoundingBox();
+                    if (instBox.IsValid() && bboxFilter.IsDisjoint(instBox)) continue;
+                    if (!instBox.IsValid() || !bboxFilter.Includes(instBox))
+                        instBox = judged.Add(*inst, EmptyBlocks::List).box;
+                    if (!instBox.IsValid() || bboxFilter.IsDisjoint(instBox)) continue;
                 }
 
                 const ON_Xform& xf = inst->InstanceXform();
@@ -3368,6 +3372,7 @@ void HandleBlockFindInstances(const httplib::Request& req, httplib::Response& re
         WriteResult wr;
         wr.success = true;
         wr.data["matchCount"] = static_cast<int>(matches.size());
+        judged.WriteTo(wr.data);
         wr.data["instances"] = std::move(matches);
         return wr;
     });

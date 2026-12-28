@@ -244,6 +244,7 @@ GumballContext CGumballManager::BuildContext()
 
     if (pDoc)
     {
+        BoundsWork work;
         for (const auto& uuid : m_selectedIds)
         {
             const CRhinoObject* pObj = pDoc->LookupObject(uuid);
@@ -262,20 +263,7 @@ GumballContext CGumballManager::BuildContext()
                 sum.layer = WideToUtf8(layerPath);
             }
 
-            ON_BoundingBox bbox = pObj->BoundingBox();
-            if (bbox.IsValid())
-            {
-                sum.bboxMin = {
-                    RoundTo(bbox.m_min.x, 4),
-                    RoundTo(bbox.m_min.y, 4),
-                    RoundTo(bbox.m_min.z, 4)
-                };
-                sum.bboxMax = {
-                    RoundTo(bbox.m_max.x, 4),
-                    RoundTo(bbox.m_max.y, 4),
-                    RoundTo(bbox.m_max.z, 4)
-                };
-            }
+            CaptureObjectBounds(pObj, sum.bbox, BlockBounds::Tight, &work);
 
             // Geometry details
             PopulateGeometryDetails(sum, pObj);

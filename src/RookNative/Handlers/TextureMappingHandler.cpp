@@ -9,6 +9,7 @@
 #include "Infrastructure/UndoScope.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/WriteResult.h"
+#include "Models/CombinedBounds.h"
 #include "Models/DocumentHelpers.h"
 #include "Handlers/GrasshopperProxyHandler.h"
 #include "Threading/MainThreadDispatcher.h"
@@ -159,38 +160,44 @@ static std::pair<ON_3dVector, ON_3dVector> CalculateObjectOrientationXY(const ON
 struct OrientedBBox {
     ON_Plane plane;
     double xSize, ySize, zSize;
+    ObjectBounds bounds;  // In the plane's axes; says how the sizes were read
 };
 
-static OrientedBBox GetObjectOrientedBoundingBox(const ON_Geometry* geom,
+static ObjectBounds ReadMappingBounds(const CRhinoObject* obj, const ON_Xform* frame = nullptr)
+{
+    const ObjectBounds bounds = ReadObjectBounds(obj, BlockBounds::Tight, nullptr, frame);
+    if (!bounds.box.IsValid())
+        throw std::invalid_argument("Cannot compute object mapping bounds");
+    return bounds;
+}
+
+static OrientedBBox GetObjectOrientedBoundingBox(const CRhinoObject* obj,
     const ON_Plane* requestedFrame = nullptr)
 {
-    ON_BoundingBox bbox = geom->BoundingBox();
     ON_Plane plane;
     if (requestedFrame)
         plane = *requestedFrame;
     else
     {
-        auto [primary, secondary] = CalculateObjectOrientationXY(geom);
-        plane = ON_Plane(bbox.Center(), primary, secondary);
+        auto [primary, secondary] = CalculateObjectOrientationXY(obj->Geometry());
+        plane = ON_Plane(ReadMappingBounds(obj).box.Center(), primary, secondary);
     }
 
     // Bound the geometry in the chosen frame, not the world bounding box.
     ON_Xform toLocal;
-    ON_BoundingBox local;
-    if (!bbox.IsValid() || !toLocal.ChangeBasis(ON_Plane::World_xy, plane) ||
-        !geom->GetTightBoundingBox(local, false, &toLocal) || !local.IsValid())
+    if (!toLocal.ChangeBasis(ON_Plane::World_xy, plane))
         throw std::invalid_argument("Cannot compute object mapping bounds");
+    const ObjectBounds bounds = ReadMappingBounds(obj, &toLocal);
+    const ON_BoundingBox& local = bounds.box;
     const ON_3dPoint middle = local.Center();
     plane.SetOrigin(plane.PointAt(middle.x, middle.y, middle.z));
     return { plane, local.Max().x - local.Min().x,
-             local.Max().y - local.Min().y, local.Max().z - local.Min().z };
+             local.Max().y - local.Min().y, local.Max().z - local.Min().z, bounds };
 }
 
-static std::pair<ON_Plane, std::string> GetMappingPlane(const ON_Geometry* geom, const std::string& mode)
+static std::pair<ON_Plane, std::string> GetMappingPlane(const ON_Geometry* geom,
+    const ON_3dPoint& center, const std::string& mode)
 {
-    ON_BoundingBox bbox = geom->BoundingBox();
-    ON_3dPoint center = bbox.Center();
-
     if (IEquals(mode, "world_xy"))
         return { ON_Plane(center, ON_3dVector::XAxis, ON_3dVector::YAxis), "world_xy" };
     if (IEquals(mode, "world_yz"))
@@ -414,7 +421,7 @@ void HandleUvBox(const httplib::Request& req, httplib::Response& res)
             ON_wString nameW = obj->Attributes().m_name;
             std::string name = nameW.IsEmpty() ? idStr.substr(0, 8) : WideToUtf8(nameW);
             OrientedBBox obb;
-            try { obb = GetObjectOrientedBoundingBox(geom, hasAxes ? &explicitFrame : nullptr); }
+            try { obb = GetObjectOrientedBoundingBox(obj, hasAxes ? &explicitFrame : nullptr); }
             catch (const std::exception& ex)
             {
                 objects.push_back({{"id", idStr}, {"error", ex.what()}});
@@ -450,6 +457,7 @@ void HandleUvBox(const httplib::Request& req, httplib::Response& res)
                 {"orientation_source", hasAxes ? "explicit" : "auto_xy"},
                 {"orientation_angle", std::round(orientAngle * 10.0) / 10.0}
             });
+            WriteBoundsQuality(objects.back(), obb.bounds);
         }
 
         if (mappedCount > 0) pDoc->Redraw();
@@ -519,7 +527,15 @@ void HandleUvPlanar(const httplib::Request& req, httplib::Response& res)
                 continue;
             }
 
-            auto [mappingPlane, planeUsed] = GetMappingPlane(geom, planeMode);
+            ObjectBounds bounds;
+            try { bounds = ReadMappingBounds(obj); }
+            catch (const std::exception& ex)
+            {
+                objects.push_back({{"id", idStr}, {"error", ex.what()}});
+                continue;
+            }
+            const ON_BoundingBox& bbox = bounds.box;
+            auto [mappingPlane, planeUsed] = GetMappingPlane(geom, bbox.Center(), planeMode);
             ON_Interval dx(-scale / 2.0, scale / 2.0);
             ON_Interval dy(-scale / 2.0, scale / 2.0);
             ON_Interval dz(-scale / 2.0, scale / 2.0);
@@ -534,7 +550,6 @@ void HandleUvPlanar(const httplib::Request& req, httplib::Response& res)
             // Attribute changes may replace the document object; capture output first.
             ON_wString nameW = obj->Attributes().m_name;
             std::string name = nameW.IsEmpty() ? idStr.substr(0, 8) : WideToUtf8(nameW);
-            ON_BoundingBox bbox = geom->BoundingBox();
             if (!ApplyDirectTextureMapping(pDoc, obj, mapping, channel))
             {
                 objects.push_back({{"id", idStr}, {"error", "failed to apply mapping"}});
@@ -553,6 +568,7 @@ void HandleUvPlanar(const httplib::Request& req, httplib::Response& res)
                 {"plane_used", planeUsed},
                 {"uv_coverage", coverageStr}
             });
+            WriteBoundsQuality(objects.back(), bounds);
         }
 
         if (mappedCount > 0)
@@ -623,11 +639,22 @@ void HandleUvCylinder(const httplib::Request& req, httplib::Response& res)
                 continue;
             }
 
-            auto obb = GetObjectOrientedBoundingBox(geom);
+            OrientedBBox obb;
+            ObjectBounds bounds;
+            try
+            {
+                obb = GetObjectOrientedBoundingBox(obj);
+                bounds = ReadMappingBounds(obj);
+            }
+            catch (const std::exception& ex)
+            {
+                objects.push_back({{"id", idStr}, {"error", ex.what()}});
+                continue;
+            }
             auto [cylAxis, axisUsed] = GetCylinderAxis(geom, axisMode,
                 obb.plane, obb.xSize, obb.ySize, obb.zSize);
 
-            ON_BoundingBox bbox = geom->BoundingBox();
+            const ON_BoundingBox& bbox = bounds.box;
             ON_3dPoint center = bbox.Center();
             ON_Plane basePlane = CreatePlanePerpendicular(center, cylAxis);
 
@@ -646,6 +673,7 @@ void HandleUvCylinder(const httplib::Request& req, httplib::Response& res)
                 {"id", idStr}, {"name", name},
                 {"axis_used", axisUsed}, {"bbox_size", bboxStr}, {"capped", capped}
             });
+            WriteBoundsQuality(objects.back(), bounds);
         }
 
         pDoc->Redraw();
@@ -714,7 +742,14 @@ void HandleUvSphere(const httplib::Request& req, httplib::Response& res)
                 continue;
             }
 
-            ON_BoundingBox bbox = geom->BoundingBox();
+            ObjectBounds bounds;
+            try { bounds = ReadMappingBounds(obj); }
+            catch (const std::exception& ex)
+            {
+                objects.push_back({{"id", idStr}, {"error", ex.what()}});
+                continue;
+            }
+            const ON_BoundingBox& bbox = bounds.box;
             ON_3dPoint center = bbox.Center();
             ON_Plane plane(center, ON_3dVector::ZAxis);
 
@@ -736,6 +771,7 @@ void HandleUvSphere(const httplib::Request& req, httplib::Response& res)
                 {"bbox_size", bboxStr},
                 {"bounding_radius", std::round(maxDim / 2.0 * 10.0) / 10.0}
             });
+            WriteBoundsQuality(objects.back(), bounds);
         }
 
         pDoc->Redraw();

@@ -663,7 +663,7 @@ Stored in document string table under 'RookBlock::{blockName}' section.""",
         ),
     Tool(
         name="rhino_block_find_instances",
-        description="Find block instances matching criteria. All filters optional: block name, layer, name pattern (with * wildcards), bounding box region.",
+        description="Find block instances matching criteria. All filters optional: block name, layer, name pattern (with * wildcards), bounding box region. The region matches an instance when the box of its visible geometry meets it. bboxInexactObjects lists instances near the region that have no exact box, with the reason: one whose box is loose may be listed as a match without touching the region, and one without a box or with part of it unread may be missing from the matches.",
         inputSchema={
             "type": "object",
             "properties": {

@@ -13,6 +13,7 @@
 #include "Infrastructure/WriteResult.h"
 #include "Infrastructure/PathValidation.h"
 #include "Infrastructure/ObjectDiffTracker.h"
+#include "Models/CombinedBounds.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -650,6 +651,7 @@ static bool TransformTrackedObjects(
 static bool ComputeLimitSurfacePlaneBox(
     CRhinoDoc* pDoc,
     const std::vector<ON_UUID>& geomIds,
+    CombinedBounds& bounds,  // Made for the target plane, w2p
     const ON_Xform& w2p,
     ON_BoundingBox& outBox,
     std::string& error)
@@ -658,13 +660,14 @@ static bool ComputeLimitSurfacePlaneBox(
     for (const auto& id : geomIds)
     {
         const CRhinoObject* obj = pDoc->LookupObject(id);
-        if (!obj || obj->IsDeleted())
-            continue;
+        if (!obj || obj->IsDeleted() || !obj->Geometry())
+        {
+            error = "Imported object " + UuidToString(id) +
+                " is missing or has no geometry, so the placement bounds would leave it out.";
+            return false;
+        }
 
-        const ON_Geometry* geom = obj->Geometry();
-        if (!geom) continue;
-
-        if (const ON_SubD* subd = ON_SubD::Cast(geom))
+        if (const ON_SubD* subd = ON_SubD::Cast(obj->Geometry()))
         {
             std::unique_ptr<ON_Mesh> limitMesh(
                 subd->GetSurfaceMesh(ON_SubDDisplayParameters::CreateFromDisplayDensity(2), nullptr));
@@ -679,23 +682,18 @@ static bool ComputeLimitSurfacePlaneBox(
                 return false;
             }
         }
-        else if (const ON_Mesh* mesh = ON_Mesh::Cast(geom))
-        {
-            if (!mesh->GetTightBoundingBox(outBox, true, &w2p))
-            {
-                error = "Failed to compute tight bounding box for imported mesh.";
-                return false;
-            }
-        }
         else
         {
-            if (!geom->GetTightBoundingBox(outBox, true, &w2p))
+            const ObjectBounds read = bounds.Add(*obj);
+            if (!read.incomplete.empty() || (!read.box.IsValid() && !read.empty))
             {
-                error = "Failed to compute tight bounding box for imported object.";
+                error = "Failed to compute the bounding box of imported object " + UuidToString(id) +
+                    (read.incomplete.empty() ? "." : ": " + read.incomplete + ".");
                 return false;
             }
         }
     }
+    outBox.Union(bounds.Box());
 
     if (!outBox.IsValid())
     {
@@ -1920,8 +1918,10 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
 
                     ON_BoundingBox pbox;
                     std::string bboxErr;
-                    if (!ComputeLimitSurfacePlaneBox(pDoc, geomIds, w2p, pbox, bboxErr))
+                    CombinedBounds placement(&w2p);
+                    if (!ComputeLimitSurfacePlaneBox(pDoc, geomIds, placement, w2p, pbox, bboxErr))
                         return makeRolledBackFailure(bboxErr);
+                    placement.WriteTo(transformRecord);
 
                     double appliedScale = 1.0;
                     if (hasTargetSize)
@@ -1941,7 +1941,8 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                         if (!TransformTrackedObjects(pDoc, scaleXform, allImportedIds, geomIds, newIds, scaleErr))
                             return makeRolledBackFailure(scaleErr);
 
-                        if (!ComputeLimitSurfacePlaneBox(pDoc, geomIds, w2p, pbox, bboxErr))
+                        CombinedBounds scaled(&w2p);
+                        if (!ComputeLimitSurfacePlaneBox(pDoc, geomIds, scaled, w2p, pbox, bboxErr))
                             return makeRolledBackFailure(bboxErr);
                     }
                     transformRecord["scale_factor"] = appliedScale;
