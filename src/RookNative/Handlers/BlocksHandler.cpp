@@ -906,6 +906,9 @@ struct StagedRebase
     std::vector<StagedInstance>   instances;  // Instances of the leaf in the model
     ON_3dPoint                    newBasePoint;
     ON_BoundingBox                expectedBox;
+
+    // Set by ExecuteRebase: instances that are not selected as they were
+    std::vector<std::string>      selectionNotRestored;
 };
 
 class RebaseFailed : public std::runtime_error
@@ -1261,6 +1264,13 @@ static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const
             throw std::runtime_error("the geometry of definition '" + rebase.leaf.name +
                 "' is not where it should be after the change");
         transaction.Commit();
+        // Worth saying, but no reason to take a good rebase back.
+        for (const auto& instance : rebase.instances)
+        {
+            const CRhinoObject* now = pDoc->LookupObject(instance.id);
+            if (!now || now->IsSelected() != instance.selected)
+                rebase.selectionNotRestored.push_back(UuidToString(instance.id));
+        }
         return after;
     }
     catch (const std::exception& ex)
@@ -1274,6 +1284,16 @@ static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const
             : ". The document could NOT be fully restored. Check this block, its parents and its "
               "instances, or reopen the file, before going on"), restored);
     }
+}
+
+static void WriteSelectionNotRestored(const StagedRebase& rebase, nlohmann::json& data)
+{
+    const auto& ids = rebase.selectionNotRestored;
+    if (ids.empty())
+        return;
+    data["selectionNotRestoredCount"] = ids.size();
+    data["selectionNotRestoredIds"] = std::vector<std::string>(
+        ids.begin(), ids.begin() + (std::min)(ids.size(), size_t{ 20 }));
 }
 
 static WriteResult RebaseFailure(const std::string& blockName, const RebaseFailed& ex)
@@ -4796,6 +4816,7 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         try { after = ExecuteRebase(pDoc, staged, L"Rebase block"); }
         catch (const RebaseFailed& ex) { return RebaseFailure(name, ex); }
         wr.data["recreatedInstanceCount"] = staged.instances.size();
+        WriteSelectionNotRestored(staged, wr.data);
         wr.data["bboxAfter"] = BoundingBoxToJsonRounded(after.Box());
         after.WriteTo(wr.data);
 
@@ -4932,15 +4953,25 @@ static std::vector<ParentRefEntry> FindDirectParentDefinitions(
 // Compute a stable hash over the plan for dry-run / execute verification.
 static std::string ComputeRecursivePlanHash(
     CRhinoDoc* pDoc,
+    const CRhinoInstanceDefinition* pLeaf,
     const std::string& leafName,
     const std::vector<ParentRefEntry>& parents,
     const ON_3dVector& translation,
     const ON_SimpleArray<const CRhinoInstanceObject*>& directInstances)
 {
-    // Build a deterministic string: leaf + sorted parents with their members +
+    auto memberIds = [](const CRhinoInstanceDefinition* pDef)
+    {
+        std::string ids;
+        for (int i = 0; pDef && i < pDef->ObjectCount(); ++i)
+            if (const CRhinoObject* member = pDef->Object(i))
+                ids += "," + UuidToString(member->Attributes().m_uuid);
+        return ids;
+    };
+
+    // Build a deterministic string: leaf and sorted parents with their members +
     // direct instances + translation. Ids, because counts stay equal when one
     // object replaces another.
-    std::string input = leafName + "|";
+    std::string input = leafName + memberIds(pLeaf) + "|";
 
     std::vector<std::string> parentKeys;
     parentKeys.reserve(parents.size());
@@ -4948,9 +4979,7 @@ static std::string ComputeRecursivePlanHash(
     {
         std::string key = p.parentDefName + ":" + std::to_string(p.nestedRefsToLeaf);
         const CRhinoInstanceDefinition* pParent = pDoc->m_instance_definition_table[p.parentDefIndex];
-        for (int i = 0; pParent && i < pParent->ObjectCount(); ++i)
-            if (const CRhinoObject* member = pParent->Object(i))
-                key += "," + UuidToString(member->Attributes().m_uuid);
+        key += memberIds(pParent);
         parentKeys.push_back(std::move(key));
     }
     std::sort(parentKeys.begin(), parentKeys.end());
@@ -5118,7 +5147,7 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
         plan.parentDefinitions = std::move(parentDefs);
         plan.directDocumentInstances = leafDocRefs.Count();
         plan.planHash = ComputeRecursivePlanHash(
-            pDoc, name, plan.parentDefinitions, definitionDelta, leafDocRefs);
+            pDoc, pLeafDef, name, plan.parentDefinitions, definitionDelta, leafDocRefs);
 
         // ─── Preflight validation ────────────────────────────────
 
@@ -5167,6 +5196,7 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
         wr.data["executed"] = true;
         wr.data["summary"]["totalNestedRefsCompensated"] = totalNestedRefsCompensated;
         wr.data["summary"]["directInstancesCompensated"] = staged.instances.size();
+        WriteSelectionNotRestored(staged, wr.data);
 
         pDoc->Redraw();
         return wr;

@@ -152,6 +152,9 @@ def test_the_plan_hash_names_what_the_plan_changes() -> None:
     body = _body("static std::string ComputeRecursivePlanHash(")
     assert "->Object(i)->Attributes().m_uuid" in body or "member->Attributes().m_uuid" in body
     assert "instance->Attributes().m_uuid" in body
+    # The leaf's own members as well: a solid added inside its box moves
+    # neither the anchor nor any count.
+    assert "memberIds(pLeaf)" in body and "memberIds(pParent)" in body
     assert "std::sort(instanceIds.begin(), instanceIds.end());" in body
 
 
@@ -184,6 +187,18 @@ def test_instances_keep_their_identity_and_state() -> None:
     assert "old->IsSelected()" not in body and "old->CopyHistoryOnReplace()" not in body
 
 
+def test_a_selection_that_was_not_restored_is_reported() -> None:
+    body = _body("static CombinedBounds ExecuteRebase(")
+    # Read when every step is done, and no reason to take the rebase back.
+    _in_order(body, "transaction.Commit();", "->IsSelected() != instance.selected", "return after;")
+    assert "rebase.selectionNotRestored.push_back(" in body
+    report = _body("static void WriteSelectionNotRestored(")
+    for field in ('data["selectionNotRestoredCount"]', 'data["selectionNotRestoredIds"]'):
+        assert field in report, field
+    for signature in ROUTES:
+        _in_order(_body(signature), "ExecuteRebase(", "WriteSelectionNotRestored(staged, wr.data);")
+
+
 @pytest.mark.asyncio
 async def test_descriptions_state_what_a_rebase_keeps(monkeypatch) -> None:
     tools = await _public_tools(monkeypatch)
@@ -193,3 +208,4 @@ async def test_descriptions_state_what_a_rebase_keeps(monkeypatch) -> None:
         # A definition gives its new members ids of its own.
         assert "get new ids" in text, name
         assert "restored" in text, name
+        assert "selectionNotRestoredIds" in text, name

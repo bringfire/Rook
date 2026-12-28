@@ -931,6 +931,8 @@ Example execute: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryR
 all instances so the model does not move in world space. Defaults to dry-run.
 Instances, locked and hidden ones included, keep their ids, selection, groups,
 texture mapping and history. Objects inside the definition get new ids.
+selectionNotRestoredCount and selectionNotRestoredIds (first 20) appear only when
+the selection of an instance is not as it was; the rebase itself is still good.
 If a step fails, the change is undone; the error states in `restored` whether the
 document is as it was. Refused, unchanged, while undo is off or a command runs.
 
@@ -979,6 +981,8 @@ that reference it as a nested block. Also compensates any direct document
 instances of the leaf. Defaults to dry-run.
 Those instances, locked and hidden ones included, keep their ids, selection, groups,
 texture mapping and history. Objects inside the rewritten definitions get new ids.
+selectionNotRestoredCount and selectionNotRestoredIds (first 20) appear only when
+the selection of an instance is not as it was; the rebase itself is still good.
 If a step fails, the change is undone; the error states in `restored` whether the
 document is as it was. Refused, unchanged, while undo is off or a command runs.
 A leaf or parent that holds SubDs, text or other types it cannot rewrite is refused,
