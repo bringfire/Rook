@@ -1944,6 +1944,8 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                         CombinedBounds scaled(&w2p);
                         if (!ComputeLimitSurfacePlaneBox(pDoc, geomIds, scaled, w2p, pbox, bboxErr))
                             return makeRolledBackFailure(bboxErr);
+                        // Grounding goes by this box, the scale by the first one.
+                        scaled.WriteTo(transformRecord);
                     }
                     transformRecord["scale_factor"] = appliedScale;
 

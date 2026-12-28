@@ -190,7 +190,9 @@ def test_instances_keep_their_identity_and_state() -> None:
 def test_a_selection_that_was_not_restored_is_reported() -> None:
     body = _body("static CombinedBounds ExecuteRebase(")
     # Read when every step is done, and no reason to take the rebase back.
-    _in_order(body, "transaction.Commit();", "->IsSelected() != instance.selected", "return after;")
+    _in_order(body, "transaction.Commit();", "->IsSelected(true) != instance.selected", "return after;")
+    # Selected parts of a block count too; IsSelected() leaves them out.
+    assert "entry.selected = inst->IsSelected(true);" in _read(BLOCKS)
     assert "rebase.selectionNotRestored.push_back(" in body
     report = _body("static void WriteSelectionNotRestored(")
     for field in ('data["selectionNotRestoredCount"]', 'data["selectionNotRestoredIds"]'):

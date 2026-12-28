@@ -896,7 +896,7 @@ struct StagedInstance
     // What to keep, read before the first change
     bool hasHistory = false;
     bool copiedHistory = false;
-    int  selected = 0;
+    int  selected = 0;  // As IsSelected(true): 3 when only parts of it are selected
 };
 
 struct StagedRebase
@@ -1094,7 +1094,8 @@ static void MoveInstance(CRhinoDoc* pDoc, const StagedInstance& staged)
         now->SetCopyHistoryOnReplace(staged.copiedHistory);
     if ((now->HistoryRecord() != nullptr) != staged.hasHistory)
         throw std::runtime_error(label + " lost its history");
-    if (now->IsSelected() != staged.selected)
+    // Selected parts are not restored, only reported; see selectionNotRestored.
+    if (staged.selected != 3 && now->IsSelected() != staged.selected)
         const_cast<CRhinoInstanceObject*>(now)->Select(staged.selected != 0, true, staged.selected == 2);
     if (!IsSameTransform(now->InstanceXform(), staged.xformAfter))
         throw std::runtime_error(label + " did not get the transform it needs");
@@ -1143,7 +1144,7 @@ static StagedRebase StageRebase(
         entry.xformAfter = inst->InstanceXform() * ON_Xform::TranslationTransformation(compensation);
         entry.hasHistory = inst->HistoryRecord() != nullptr;
         entry.copiedHistory = inst->CopyHistoryOnReplace();
-        entry.selected = inst->IsSelected();
+        entry.selected = inst->IsSelected(true);
         staged.instances.push_back(entry);
     }
     return staged;
@@ -1268,7 +1269,7 @@ static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const
         for (const auto& instance : rebase.instances)
         {
             const CRhinoObject* now = pDoc->LookupObject(instance.id);
-            if (!now || now->IsSelected() != instance.selected)
+            if (!now || now->IsSelected(true) != instance.selected)
                 rebase.selectionNotRestored.push_back(UuidToString(instance.id));
         }
         return after;

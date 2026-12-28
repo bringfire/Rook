@@ -263,7 +263,11 @@ def test_import_placement_refuses_a_box_with_something_left_out() -> None:
     assert "bounds.Add(*obj)" in body
     assert "if (!read.incomplete.empty() || (!read.box.IsValid() && !read.empty))" in body
     # A loose member is no reason to refuse, but it has to be said.
-    assert "placement.WriteTo(transformRecord);" in _read(IMPORT)
+    # After scaling, grounding goes by a second measurement.
+    source = _flat(_read(IMPORT))
+    assert "placement.WriteTo(transformRecord);" in source
+    assert "ComputeLimitSurfacePlaneBox(pDoc, geomIds, scaled, w2p, pbox, bboxErr)" in source
+    assert "scaled.WriteTo(transformRecord);" in source
 
 
 def test_scene_nodes_say_how_they_were_measured() -> None:
@@ -720,6 +724,7 @@ async def test_tool_descriptions_state_what_the_box_is(monkeypatch) -> None:
     scene = tools["scene_graph"].description
     for word in ("bboxMethod", "sdk_block", "sample_points", "unmeasuredIds"):
         assert word in scene, word
+    assert "it can be too small or too large" in scene
     for shape in ("box", "planar", "cylinder", "sphere"):
         assert "bboxMethod" in tools[f"rhino_apply_uv_{shape}_mapping"].description, shape
     assert "bbox_incomplete" in polar
