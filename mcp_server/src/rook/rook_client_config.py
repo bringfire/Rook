@@ -453,6 +453,8 @@ def copy_skill_tree_with_names(
         if _is_reparse_or_symlink(destination):
             continue
         if child.is_dir():
+            if destination.exists():
+                _dir_has_extra_entries(child, destination)  # raises before anything is overwritten
             if not _copy_dir_no_reparse(child, destination):
                 continue
             _remove_retired_skill_files(child, destination)

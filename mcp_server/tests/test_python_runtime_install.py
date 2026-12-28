@@ -1673,6 +1673,26 @@ def test_skill_folder_that_cannot_be_inspected_is_not_claimed(
     ) == (True, [])
 
 
+def test_skill_upgrade_overwrites_nothing_in_a_folder_it_cannot_list(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client_config = _client_config_shipping(monkeypatch)
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    installed = tmp_path / "skills" / "plan-grasshopper"
+    installed.mkdir(parents=True)
+    (installed / "SKILL.md").write_text("edited", encoding="utf-8")
+
+    def denied(source: Path, target: Path) -> bool:
+        raise PermissionError("listing denied")
+
+    monkeypatch.setattr(client_config, "_dir_has_extra_entries", denied)
+
+    with pytest.raises(PermissionError):
+        client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
+
+    assert (installed / "SKILL.md").read_text(encoding="utf-8") == "edited"
+
+
 def test_uninstall_keeps_a_skill_the_user_edited(tmp_path: Path) -> None:
     client_config = load_post_install().client_config
     packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
