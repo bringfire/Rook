@@ -1407,6 +1407,7 @@ def test_retired_skill_migration_replaces_selected_rook_skill_root_exactly(
     tmp_path: Path, monkeypatch
 ) -> None:
     post_install = load_post_install()
+    _client_config_shipping(monkeypatch)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     install_dir = tmp_path / "install"
     packaged = install_dir / ".agents" / "skills" / "design-grasshopper"
@@ -1420,9 +1421,7 @@ def test_retired_skill_migration_replaces_selected_rook_skill_root_exactly(
     )
     (installed / "references").mkdir(parents=True)
     (installed / "SKILL.md").write_text("old", encoding="utf-8")
-    (installed / "references" / "wasp-rhino-scaffold.md").write_text(
-        "obsolete", encoding="utf-8"
-    )
+    (installed / "references" / "wasp-rhino-scaffold.md").write_bytes(SHIPPED_TEXT)
     sibling.mkdir()
     (sibling / "SKILL.md").write_text("user-owned", encoding="utf-8")
 
@@ -1441,6 +1440,38 @@ def test_retired_skill_migration_replaces_selected_rook_skill_root_exactly(
     assert (sibling / "SKILL.md").read_text(encoding="utf-8") == "user-owned"
 
 
+# Written out here so that dropping an entry from the shipped table fails a test.
+RETIRED_SKILL_PATHS = {
+    "design-grasshopper": [
+        "references/wasp-domain-context.md",
+        "references/wasp-rhino-scaffold.md",
+    ],
+    "plan-grasshopper": [
+        f"references/wasp/wasp-{topic}.md"
+        for topic in (
+            "aggregate", "catalog", "constraints", "disco-export", "field",
+            "grammar-aggregate", "hierarchy", "learn", "parts", "rules", "save-load",
+        )
+    ],
+}
+SHIPPED_TEXT = b"shipped line one\nshipped line two\n"
+
+
+def _client_config_shipping(monkeypatch):
+    """The real retirement table, with SHIPPED_TEXT as the only known content."""
+    client_config = load_post_install().client_config
+    digest = hashlib.sha256(SHIPPED_TEXT).hexdigest()
+    monkeypatch.setattr(
+        client_config,
+        "RETIRED_SKILL_FILES",
+        {
+            name: {relative: (digest,) for relative in files}
+            for name, files in client_config.RETIRED_SKILL_FILES.items()
+        },
+    )
+    return client_config
+
+
 def _packaged_skill(install_dir: Path, name: str) -> Path:
     packaged = install_dir / ".agents" / "skills" / name
     packaged.mkdir(parents=True)
@@ -1448,94 +1479,132 @@ def _packaged_skill(install_dir: Path, name: str) -> Path:
     return packaged
 
 
-def test_skill_upgrade_removes_every_retired_file_and_owns_the_folder(
-    tmp_path: Path, monkeypatch
-) -> None:
-    post_install = load_post_install()
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    install_dir = tmp_path / "install"
-    runtime_root = tmp_path / "runtime"
-    skills = tmp_path / ".codex" / "skills"
-    retired = post_install.client_config.RETIRED_SKILL_FILES
-    assert sorted(retired) == ["design-grasshopper", "plan-grasshopper"]
-    for name, relatives in retired.items():
-        _packaged_skill(install_dir, name)
-        for relative in relatives:
-            stale = skills / name / relative
-            stale.parent.mkdir(parents=True, exist_ok=True)
-            stale.write_text("obsolete", encoding="utf-8")
-
-    assert post_install.install_user_assets(
-        install_dir, install_claude=False, install_codex=True, runtime_root=runtime_root
-    )
-
-    for name in retired:
-        assert [item.name for item in (skills / name).iterdir()] == ["SKILL.md"]
-        assert post_install.client_config.can_remove_skill(
-            install_dir / ".agents" / "skills" / name, skills / name
-        )
-
-
-def test_skill_upgrade_keeps_files_rook_never_shipped(
-    tmp_path: Path, monkeypatch
-) -> None:
-    post_install = load_post_install()
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    install_dir = tmp_path / "install"
-    packaged = _packaged_skill(install_dir, "plan-grasshopper")
-    installed = tmp_path / ".codex" / "skills" / "plan-grasshopper"
-    wasp = installed / "references" / "wasp"
-    wasp.mkdir(parents=True)
-    (wasp / "wasp-learn.md").write_text("obsolete", encoding="utf-8")
-    (wasp / "my-notes.md").write_text("user", encoding="utf-8")
-
-    ok, owned = post_install.client_config.copy_skill_tree_with_names(
-        packaged.parent, installed.parent
-    )
-
-    assert ok
-    assert owned == []
-    assert not (wasp / "wasp-learn.md").exists()
-    assert (wasp / "my-notes.md").read_text(encoding="utf-8") == "user"
-
-
-def test_skill_upgrade_does_not_follow_a_link_to_remove_retired_files(
-    tmp_path: Path,
-) -> None:
-    client_config = load_post_install().client_config
-    packaged = _packaged_skill(tmp_path / "install", "design-grasshopper")
-    installed = tmp_path / "skills" / "design-grasshopper"
-    installed.mkdir(parents=True)
-    external = tmp_path / "external"
-    external.mkdir()
-    sentinel = external / "wasp-domain-context.md"
-    sentinel.write_text("keep", encoding="utf-8")
-    link = installed / "references"
+def _link_dir(link: Path, target: Path) -> None:
     if sys.platform == "win32":
         subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link), str(external)],
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
             check=True,
             capture_output=True,
             text=True,
         )
     else:
-        link.symlink_to(external, target_is_directory=True)
+        link.symlink_to(target, target_is_directory=True)
 
-    ok, owned = client_config.copy_skill_tree_with_names(
-        packaged.parent, installed.parent
+
+def test_retired_skill_table_names_every_file_and_none_is_still_packaged() -> None:
+    table = load_post_install().client_config.RETIRED_SKILL_FILES
+    packaged = Path(__file__).resolve().parents[2] / "installer" / "agent-assets" / "codex-skills"
+
+    assert {name: sorted(files) for name, files in table.items()} == RETIRED_SKILL_PATHS
+    for name, files in table.items():
+        assert (packaged / name / "SKILL.md").is_file()
+        for relative, digests in files.items():
+            assert digests and all(re.fullmatch(r"[0-9a-f]{64}", item) for item in digests)
+            assert not (packaged / name / relative).exists(), f"{name}/{relative}"
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_skill_upgrade_removes_every_retired_file_and_records_the_folder(
+    tmp_path: Path, monkeypatch, newline: bytes
+) -> None:
+    post_install = load_post_install()
+    _client_config_shipping(monkeypatch)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    install_dir = tmp_path / "install"
+    runtime_root = tmp_path / "runtime"
+    skills = tmp_path / ".codex" / "skills"
+    for name, relatives in RETIRED_SKILL_PATHS.items():
+        _packaged_skill(install_dir, name)
+        for relative in relatives:
+            stale = skills / name / relative
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_bytes(SHIPPED_TEXT.replace(b"\n", newline))
+
+    assert post_install.install_user_assets(
+        install_dir, install_claude=False, install_codex=True, runtime_root=runtime_root
     )
+
+    for name in RETIRED_SKILL_PATHS:
+        assert [item.name for item in (skills / name).iterdir()] == ["SKILL.md"]
+    ledger = json.loads(
+        post_install._client_ownership_path(runtime_root).read_text(encoding="utf-8")
+    )
+    assert ledger["codex_skills"] == sorted(RETIRED_SKILL_PATHS)
+
+
+def test_skill_upgrade_keeps_added_and_edited_files(tmp_path: Path, monkeypatch) -> None:
+    client_config = _client_config_shipping(monkeypatch)
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    installed = tmp_path / "skills" / "plan-grasshopper"
+    wasp = installed / "references" / "wasp"
+    wasp.mkdir(parents=True)
+    (wasp / "wasp-learn.md").write_bytes(SHIPPED_TEXT)
+    (wasp / "wasp-rules.md").write_bytes(SHIPPED_TEXT + b"my own rule\n")
+    (wasp / "my-notes.md").write_text("user", encoding="utf-8")
+
+    ok, owned = client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
 
     assert ok
     assert owned == []
-    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert sorted(item.name for item in wasp.iterdir()) == ["my-notes.md", "wasp-rules.md"]
+    assert (wasp / "wasp-rules.md").read_bytes().endswith(b"my own rule\n")
 
 
-def test_retired_skill_files_are_not_packaged_any_more() -> None:
-    packaged = Path(__file__).resolve().parents[2] / "installer" / "agent-assets" / "codex-skills"
-    for name, relatives in load_post_install().client_config.RETIRED_SKILL_FILES.items():
-        assert (packaged / name / "SKILL.md").is_file()
-        for relative in relatives:
-            assert not (packaged / name / relative).exists(), f"{name}/{relative}"
+@pytest.mark.parametrize("linked", ["references", "references/wasp"])
+def test_skill_upgrade_never_looks_behind_a_link_for_retired_files(
+    tmp_path: Path, monkeypatch, linked: str
+) -> None:
+    client_config = _client_config_shipping(monkeypatch)
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    installed = tmp_path / "skills" / "plan-grasshopper"
+    external = tmp_path / "external"
+    link = installed / linked
+    behind = external / Path("references/wasp/wasp-learn.md").relative_to(linked)
+    behind.parent.mkdir(parents=True)
+    behind.write_bytes(SHIPPED_TEXT)
+    link.parent.mkdir(parents=True)
+    _link_dir(link, external)
+    inspected: list[Path] = []
+    real_lstat = os.lstat
+    monkeypatch.setattr(
+        client_config.os, "lstat", lambda path: inspected.append(Path(path)) or real_lstat(path)
+    )
+
+    ok, owned = client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
+
+    assert ok
+    assert owned == []
+    assert behind.read_bytes() == SHIPPED_TEXT
+    assert link in inspected
+    assert not [path for path in inspected if link in path.parents]
+
+
+def test_skill_folder_that_cannot_be_inspected_is_not_claimed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client_config = _client_config_shipping(monkeypatch)
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+
+    def denied(source: Path, target: Path) -> bool:
+        raise PermissionError("listing denied")
+
+    monkeypatch.setattr(client_config, "_dir_has_extra_entries", denied)
+
+    assert client_config.copy_skill_tree_with_names(
+        packaged.parent, tmp_path / "skills"
+    ) == (True, [])
+
+
+def test_uninstall_keeps_a_skill_the_user_edited(tmp_path: Path) -> None:
+    client_config = load_post_install().client_config
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    installed = tmp_path / "skills" / "plan-grasshopper"
+    client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
+    assert client_config.can_remove_skill(packaged, installed)
+
+    (installed / "SKILL.md").write_text("current, plus mine", encoding="utf-8")
+
+    assert not client_config.can_remove_skill(packaged, installed)
 
 
 def test_retired_codex_skill_cleanup_removes_only_exact_targets(

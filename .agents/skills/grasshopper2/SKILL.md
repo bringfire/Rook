@@ -28,9 +28,9 @@ Always honor the caller's stage boundaries:
 ## Pre-Flight Knowledge & Live Admission
 
 1. **Advisory knowledge first:** Call `gh2_knowledge_query` for Grasshopper 2 idioms, modifiers, scripting patterns, or known caveats. Treat knowledge hits as advisory only; live host metadata always wins.
-2. **Admit live target and epoch:** Call `gh2_library` to resolve exact component `io_id`s (do not guess names) and call `gh2_snapshot` to obtain `doc_identity`, `expected_epoch`, and live topology.
-3. **Reopened `.ghz` documents:** Freshly reopened `.ghz` files start in phase `Expired` until solved once with `gh2_edit(ops=[], solve=True)`.
-4. **Live canvas first (never hand-edit `.ghz` on disk):** Offline `.ghz` access (`gh2_graphroots_snapshot(path=...)` / `rook_gh2_reader`) is strictly **read-only** — Grasshopper 2 does not hot-reload open `.ghz` files from disk, and raw file writes risk archive corruption or overwrite on save. When Rhino 9 already has a GH2 canvas open, check `gh2_status` and target the document with `isActiveCanvas: true` (matching `activeCanvasDocIdentity`) via `gh2_edit` rather than mutating a background/headless document or calling `gh2_document(action="new")` unless intentionally creating a new doc. `gh2_document(open/new)` defaults to `show_on_canvas=true` (no-op when headless).
+2. **Admit live target and epoch:** Call `gh2_library` to resolve exact component `io_id`s (do not guess names) and call `gh2_snapshot` to read live topology plus `docIdentity` and `epoch`; pass those two back as `doc_identity` and `expected_epoch`. When several GH2 documents are open, `gh2_snapshot` needs an explicit `doc_identity`: at the execution stage take it from `gh2_status`; at a read-only `design` or `plan` stage ask the user which document to use.
+3. **Reopened `.ghz` documents:** Freshly reopened `.ghz` files start in phase `Expired` until solved once with `gh2_edit(doc_identity=..., expected_epoch=..., ops=[], solve=True)` (execution stage only).
+4. **Live canvas first (never hand-edit `.ghz` on disk):** Offline `.ghz` access (`gh2_graphroots_snapshot(path=...)` / `rook_gh2_reader`) is strictly **read-only** — Grasshopper 2 does not hot-reload open `.ghz` files from disk, and raw file writes risk archive corruption or overwrite on save. At the execution stage, when Rhino 9 already has a GH2 canvas open, check `gh2_status` and target the document with `isActiveCanvas: true` (matching `activeCanvasDocIdentity`) via `gh2_edit` rather than mutating a background/headless document or calling `gh2_document(action="new")` unless intentionally creating a new doc. `gh2_document(open/new)` defaults to `show_on_canvas=true` (no-op when headless).
 
 ## Authoring, Editing & Verification
 
@@ -39,14 +39,14 @@ Always honor the caller's stage boundaries:
 - **Scripts (`gh2_create_script`, `gh2_update_script`):** Edit C# and Python 3 script bodies in place with `gh2_update_script(doc_identity=..., expected_epoch=..., object_id=..., body=...)` to preserve existing downstream wires; resolve pin names from live metadata and use explicit types in C# bodies.
 - **Rhino referencing (`gh2_reference`):** Bind Rhino 9 object GUIDs only to **unwired** reference-capable input parameters, and pair live reference flows with self-contained fallbacks where appropriate.
 - **Clusters (`gh2_cluster`):** Verify returned generated boundary pin names/IDs plus internal and external wire continuity.
-- **Post-edit check:** Run `gh2_errors` (confirm `errors == []`) and `gh2_inspect_output`. When inspecting geometry quantitatively, wire a scalar measurement component (`MeasureLength`, radius, area) rather than relying on geometry `ToString()` strings.
+- **Post-edit check:** Run `gh2_errors(doc_identity=..., severity="error")` and confirm `totalMatching` is 0 (the default severity also lists warnings and remarks), then `gh2_inspect_output`. When inspecting geometry quantitatively, wire a scalar measurement component (`MeasureLength`, radius, area) rather than relying on geometry `ToString()` strings.
 - **Offline `.ghz` topology:** Use `gh2_graphroots_snapshot(path=...)` or the offline reader API/CLI (`rook_gh2_reader.extract_topology` / `Rook.Gh2.Reader.Cli topology <file> --table gh2/contracts/examined-types-table.json --limits gh2/contracts/limits.json`) without a running Rhino process.
 
 ## Baking, Provenance & GraphRoots
 
-- **Tracked baking (`gh2_bake`):** Provide a caller-assigned UUIDv4 `execution_id`, `bake_key`, and `update_mode` (`"replace"` or `"append"`). `update_mode="replace"` supersedes prior Rhino 9 objects under the same `bake_key` and returns `deletedRhinoGuids`.
+- **Tracked baking (`gh2_bake`):** Provide a caller-assigned UUIDv4 `execution_id`, `bake_key`, and `update_mode` (`"replace"` or `"append"`). `update_mode="replace"` updates the objects this document baked earlier from the same source output under the same `bake_key`: unchanged objects are kept, changed ones are replaced (in place where possible), and surplus ones are removed. Check `replacedCount`, `unchangedCount`, and `removedCount`; an identical re-bake may change nothing. `deletedRhinoGuids` is part of the full execution receipt.
 - **Staleness checks (`gh2_provenance`):** Use `verify_live=True` to check `rook.provenance.v1` (`<= 512 B` UserString stamps) against the SQLite WAL provenance ledger (`fresh` vs `stale` / `superseded_by_rebake`).
-- **GraphRoots export:** Use `gh2_graphroots_snapshot` to inspect canonical graph snapshots (live and offline snapshots match cleanly) and `gh2_graphroots_push(output_path=...)` for local bundle export.
+- **GraphRoots export:** Use `gh2_graphroots_snapshot` to inspect canonical graph snapshots, either live (`doc_identity=...`) or offline (`path=...`, which shows only what was last saved), and `gh2_graphroots_push(doc_identity=..., output_path=...)` for local export (`path=...` exports a saved `.ghz` instead).
 
 ## Bundled Curriculum & Knowledge Index
 
@@ -60,7 +60,7 @@ Rook ships a bundled GH2 knowledge pack at `%LOCALAPPDATA%\Rook\app\knowledge\gh
 6. `unit-06-clusters-and-groups.ghz` — Groups (`OpenColor.Family`) and reusable `gh2_cluster` boundary pins
 7. `unit-07-baking-provenance-graphroots.ghz` — Idempotent `replace` `gh2_bake`, `gh2_provenance`, and `gh2_graphroots_snapshot` / `gh2_graphroots_push`
 
-Rook pre-builds the default offline SQLite FTS5 index (`%LOCALAPPDATA%\Rook\gh2\gh2-knowledge.sqlite3`) during install (custom `ROOK_GH2_DATA_DIR` stores can be indexed on demand). Outside read-only `design` or `plan` stages, if `gh2_knowledge_query` reports `indexStatus: "unbuilt"`, or when the user wants to index their live Rhino 9 K1 component catalogue, run `gh2_knowledge_index` (pass `include_live_library=True` when Rhino 9 is running).
+The installer tries to pre-build the default offline SQLite FTS5 index (`%LOCALAPPDATA%\Rook\gh2\gh2-knowledge.sqlite3`) during install (custom `ROOK_GH2_DATA_DIR` stores can be indexed on demand). Outside read-only `design` or `plan` stages, if `gh2_knowledge_query` reports `indexStatus: "unbuilt"`, or when the user wants to index their live Rhino 9 K1 component catalogue, run `gh2_knowledge_index` (pass `include_live_library=True` when Rhino 9 is running).
 
 ## Recording Learnings (Explicit Only)
 

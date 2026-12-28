@@ -180,6 +180,3 @@ in GH (not an automatic retry) because GH has no cyclic wiring.
 **Wasp integration:** The Gate's `FinalGrammar` output wires through a Panel to the Wasp
 Graph-Grammar Aggregation component's grammar input (GR parameter). See
 [wasp-grammar-authoring.md](wasp-grammar-authoring.md) for the full wiring guide.
-
-**Reference:** See `plan-grasshopper/references/wasp/wasp-grammar-aggregate.md` for the
-Wasp side of this integration.
