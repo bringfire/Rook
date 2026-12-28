@@ -183,6 +183,13 @@ async def _resolve_actor_state(call_native, actor_sets: list[dict[str, Any]],
             raise DirectorTakePackageError(
                 "tight_bbox_unavailable",
                 "tight bbox unavailable for members: " + ", ".join(non_tight))
+        # Every listed member has a tight box here, so what native still counts
+        # is a definition member it could not list.
+        if unlisted := block.get("bboxInexactCount"):
+            raise DirectorTakePackageError(
+                "actor_set_resolution_failed",
+                f"block '{entry['block_name']}' has {unlisted} definition "
+                "member(s) that hold no object or no geometry")
         resolved.append({
             "actor_set_id": entry["actor_set_id"],
             "block_name": entry["block_name"],

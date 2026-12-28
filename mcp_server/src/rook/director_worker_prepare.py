@@ -206,6 +206,14 @@ def _verify_and_map(manifest: dict[str, Any],
         members_by_index = {m.get("index"): m for m in prepared.get("members") or []}
         map_members: list[dict[str, Any]] = []
 
+        expected_indexes = {m["definition_object_index"] for m in actor["members"]}
+        for idx, extra in members_by_index.items():
+            if idx not in expected_indexes:
+                reasons = [str(s.get("reason")) for s in extra.get("skipped") or []]
+                coverage.append(
+                    f"{set_id}: definition index {idx} is not in the manifest"
+                    + (f" ({', '.join(reasons)})" if reasons else ""))
+
         for member in actor["members"]:
             mid = member["actor_member_id"]
             idx = member["definition_object_index"]

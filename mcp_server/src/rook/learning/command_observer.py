@@ -103,6 +103,32 @@ class CommandPreconditions:
         return cls(**data)
 
 
+def combined_bbox(objects: list[dict], created: int) -> Optional[dict]:
+    """The box around the created objects, or None if none of them has one.
+
+    unmeasuredCount and inexactMethods appear only when some objects are not in
+    the box, or when it may be larger than the visible geometry.
+    """
+    objects = objects[:created]
+    boxed = [obj for obj in objects if obj.get("bbox")]
+    if not boxed:
+        return None
+    result: dict = {
+        "min": [min(axis) for axis in zip(*(obj["bbox"]["min"] for obj in boxed))],
+        "max": [max(axis) for axis in zip(*(obj["bbox"]["max"] for obj in boxed))],
+    }
+    if created > len(boxed):
+        result["unmeasuredCount"] = created - len(boxed)
+    inexact = {
+        obj["bboxMethod"]
+        for obj in boxed
+        if obj.get("bboxMethod", "tight_geometry") not in ("tight_geometry", "tight_object")
+    }
+    if inexact:
+        result["inexactMethods"] = sorted(inexact)
+    return result
+
+
 @dataclass
 class CommandResult:
     """Result of command execution."""
@@ -111,7 +137,7 @@ class CommandResult:
     objects_created: int = 0
     objects_modified: int = 0
     objects_deleted: int = 0
-    bbox: Optional[dict] = None  # Bounding box of created geometry
+    bbox: Optional[dict] = None  # Bounding box of created geometry; see combined_bbox
     error_message: Optional[str] = None
 
     def to_dict(self) -> dict:
@@ -1109,10 +1135,7 @@ class CommandObserver:
             if recent_objects:
                 result.object_ids = [obj.get("id", "") for obj in recent_objects[:objects_created]]
                 result.object_types = [obj.get("type", "") for obj in recent_objects[:objects_created]]
-                # Calculate combined bbox
-                if recent_objects[0].get("bbox"):
-                    bbox = recent_objects[0]["bbox"]
-                    result.bbox = {"min": bbox.get("min"), "max": bbox.get("max")}
+                result.bbox = combined_bbox(recent_objects, objects_created)
 
         if not success:
             result.error_message = result_message

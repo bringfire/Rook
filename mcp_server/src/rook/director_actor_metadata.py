@@ -1168,6 +1168,18 @@ async def build_actor_set_from_source_occurrence_v2(
             "Block definition has no direct geometry objects to build as actor members.",
             block_name=block_name,
         )
+    missing = [
+        entry
+        for entry in detail.get("bboxInexactObjects") or []
+        if entry.get("bboxMethod") == "missing"
+    ]
+    if missing:
+        _raise(
+            "block_enumeration_incomplete",
+            "Block definition has members that hold no object or no geometry.",
+            block_name=block_name,
+            missing_members=missing,
+        )
     members = []
     seen_ordinals: set[int] = set()
     seen_definition_ids: set[str] = set()
