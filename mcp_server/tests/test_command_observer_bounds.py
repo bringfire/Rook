@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from rook.learning.command_observer import CommandObserver, combined_bbox
@@ -77,6 +79,18 @@ def _named(name: str, x: float) -> dict:
     return _obj([x, 0, 0], [x + 1, 1, 1], id=name, type="Brep")
 
 
+def test_an_object_that_was_only_hidden_is_not_a_new_one() -> None:
+    native = Path(__file__).resolve().parents[2] / "src" / "RookNative"
+    source = (native / "Infrastructure" / "ObjectDiffTracker.h").read_text(encoding="utf-8")
+    source = " ".join(source.split())
+    before, after = source.split("GetNewObjects()", 1)
+    # /command returns these ids, and showing an object does not create it.
+    assert "CaptureIds(m_before, CRhinoObjectIterator::undeleted_objects, true);" in before
+    # What counts as new now is what it always was.
+    assert "CaptureIds(after, CRhinoObjectIterator::normal_or_locked_objects, false);" in after
+    assert "it.IncludeLights(includeLights);" in after
+
+
 async def _observe(rhino: _Rhino):
     observer = CommandObserver(rhino, base_url="http://rhino")
     return (await observer.execute_and_observe("_-Import x.3dm")).result
@@ -97,3 +111,17 @@ async def test_a_command_that_also_deletes_still_reports_what_it_created() -> No
     assert result.object_ids == ["new"]
     assert result.objects_created == 1
     assert result.bbox == {"min": [0, 0, 0], "max": [1, 1, 1]}
+
+
+@pytest.mark.asyncio
+async def test_showing_an_old_object_creates_nothing() -> None:
+    class Shows(_Rhino):
+        async def post(self, url, json=None):
+            if json["command"] != "_Cancel":  # Now listed, and counted before
+                self.listed, self.hidden = [_named("old", 1000), *self.listed], 0
+            return _Response({"objectIds": []})
+
+    rhino = Shows([_named("other", 0)], [])
+    rhino.hidden = 1
+    result = await _observe(rhino)
+    assert (result.objects_created, result.object_ids, result.bbox) == (0, [], None)

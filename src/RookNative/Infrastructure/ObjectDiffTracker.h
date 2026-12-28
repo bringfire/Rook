@@ -23,18 +23,20 @@ struct UuidLess
 class ObjectDiffTracker
 {
 public:
-    // Capture current object IDs as the "before" snapshot.
+    // Capture current object IDs as the "before" snapshot. Hidden objects, those
+    // on a layer that is off, and lights are in it: showing one does not create it.
     explicit ObjectDiffTracker(CRhinoDoc* pDoc)
         : m_pDoc(pDoc)
     {
-        CaptureIds(m_before);
+        CaptureIds(m_before, CRhinoObjectIterator::undeleted_objects, true);
     }
 
-    // Returns GUIDs of objects that exist now but didn't exist at construction time.
+    // Returns GUIDs of listed objects (normal or locked, no lights) that didn't
+    // exist at construction time. A new hidden object or light is not among them.
     std::vector<ON_UUID> GetNewObjects()
     {
         std::set<ON_UUID, UuidLess> after;
-        CaptureIds(after);
+        CaptureIds(after, CRhinoObjectIterator::normal_or_locked_objects, false);
 
         std::vector<ON_UUID> result;
         for (const auto& id : after)
@@ -46,11 +48,11 @@ public:
     }
 
 private:
-    void CaptureIds(std::set<ON_UUID, UuidLess>& out)
+    void CaptureIds(std::set<ON_UUID, UuidLess>& out,
+                    CRhinoObjectIterator::object_state state, bool includeLights)
     {
-        CRhinoObjectIterator it(*m_pDoc,
-            CRhinoObjectIterator::normal_or_locked_objects,
-            CRhinoObjectIterator::active_objects);
+        CRhinoObjectIterator it(*m_pDoc, state, CRhinoObjectIterator::active_objects);
+        it.IncludeLights(includeLights);
         for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
             out.insert(obj->Attributes().m_uuid);
     }
