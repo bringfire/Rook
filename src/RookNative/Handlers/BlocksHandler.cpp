@@ -562,9 +562,12 @@ static void RewriteDefinitionGeometry(
     ON_SimpleArray<const CRhinoObject*> docObjects;
     std::vector<ON_UUID> tempIds;
 
+    // The temps carry the members' layers and modes. By default DeleteObject
+    // skips locked and hidden objects, which would leave them in the model.
     auto cleanupTemps = [&]() {
         for (const auto& tid : tempIds)
-            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid),
+                /*bQuiet*/ true, /*bIgnoreModes*/ true);
     };
 
     // Dispatch spec variant to the matching MaterializeDefinitionObjects
@@ -682,7 +685,9 @@ static FrameShiftResult MutateDefinitionLocalFrame(
     // local coordinates, matching the established pattern at the pre-
     // extraction HandleBlockRebase site (line ~3392 in prior history).
     // DeleteObject result is checked per design §3.4 — previously
-    // unchecked at the call sites we're replacing.
+    // unchecked at the call sites we're replacing. Locked and hidden
+    // instances are replaced too: the definition has already changed, so
+    // one left as it is would move in the model.
     const ON_Xform compensationXform =
         ON_Xform::TranslationTransformation(-definitionDelta);
 
@@ -690,7 +695,8 @@ static FrameShiftResult MutateDefinitionLocalFrame(
     for (const auto& s : snapshots)
     {
         const bool deleted = pDoc->DeleteObject(
-            CRhinoObjRef(pDoc->RuntimeSerialNumber(), s.oldId));
+            CRhinoObjRef(pDoc->RuntimeSerialNumber(), s.oldId),
+            /*bQuiet*/ true, /*bIgnoreModes*/ true);
         if (!deleted)
             throw std::runtime_error(
                 "MutateDefinitionLocalFrame: failed to delete old instance");
@@ -1174,11 +1180,11 @@ static bool MaterializeDefinitionObjects(
 
             if (!isIdentityGeomXform)
             {
-                // Leaf mode: post-multiply because the transform lives in the
-                // definition's local coordinates, matching the established pattern
-                // in HandleBlockRebase (line ~3392). Pre-multiply would be wrong
-                // for any ref that includes rotation or scale.
-                xform = xform * geometryXform;
+                // Leaf mode: the transform moves everything in this definition's
+                // coordinates, so it applies outside the ref's own transform, as
+                // it does for the plain geometry below. The other order would
+                // scale and turn the move by that ref.
+                xform = geometryXform * xform;
             }
             else if (targetDefIndex >= 0 && referencedDef->Index() == targetDefIndex)
             {

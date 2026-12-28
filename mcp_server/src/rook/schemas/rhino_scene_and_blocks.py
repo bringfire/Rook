@@ -929,6 +929,7 @@ Example execute: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryR
             name="rhino_block_rebase",
             description="""Rebase block definition geometry in local space while compensating
 all instances so the model does not move in world space. Defaults to dry-run.
+Instances, locked and hidden ones included, are replaced by copies with new ids.
 
 Use this to normalize Revit-exported blocks with baked absolute offsets
 (for example per-floor Z embedded in the definition geometry).
@@ -973,6 +974,7 @@ Example execute: {"name": "PARTITION WALL 01", "anchor": "bbox_min", "axes": ["z
             description="""Rebase a leaf block definition and compensate direct parent definitions
 that reference it as a nested block. Also compensates any direct document
 instances of the leaf. Defaults to dry-run.
+Those instances, locked and hidden ones included, are replaced by copies with new ids.
 
 Use this for nested Revit-exported blocks where the leaf definition has
 baked absolute offsets and exists only (or also) as ON_InstanceRef objects
