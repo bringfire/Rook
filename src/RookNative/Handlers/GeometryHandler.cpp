@@ -361,7 +361,7 @@ void HandleGeometry(const httplib::Request& req, httplib::Response& res)
             snap.layerLocked = state.layerLocked;
         }
 
-        CaptureObjectBounds(obj, snap.bbox, snap.bboxMethod);
+        CaptureObjectBounds(obj, snap.bbox);
 
         if (obj->Attributes().ColorSource() == ON::color_from_object)
         {

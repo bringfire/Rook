@@ -232,6 +232,7 @@ def _record_from_wire(obj: Mapping[str, Any], *, unit_scale: float) -> tuple[Can
         bake_object_guid=bake_guid,
         user_strings=us,
         block_name=str(obj.get("blockName") or ""),
+        bbox_method=str(obj.get("bboxMethod") or ""),
     )
     return rec, is_locked
 

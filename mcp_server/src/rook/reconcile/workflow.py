@@ -32,7 +32,7 @@ from .live_bridge import (
     capture_live_rhino_snapshot,
     fetch_lineage_frames,
 )
-from .models import CanonicalSnapshotRecord, MatchOutcome, TagMutationItem
+from .models import CanonicalSnapshotRecord, MatchOutcome, ShapeMetrics, TagMutationItem
 from .review import (
     build_coordination_status,
     build_review_items,
@@ -151,6 +151,53 @@ def _apply_committed_mutations_to_records(
             )
         )
     return updated
+
+
+_LOOSE_BBOX_METHODS = ("loose_block", "loose_fallback")
+_TIGHT_BBOX_METHODS = ("tight_geometry", "tight_object")
+_MOVED_TOLERANCE_M = 0.001
+
+
+def _bbox_change(before: CanonicalSnapshotRecord, after: CanonicalSnapshotRecord) -> str:
+    """Whether a changed box means a changed object: "none", "moved" or "unverified".
+
+    A loose box covers the untrimmed surfaces behind an object, a tight one only
+    what is visible, so an untouched object has a different box once it is read
+    the other way. The loose box still holds the tight one; if it does not, the
+    object has changed.
+
+    A baseline without a method can hold either kind: untrimmed surfaces, a tight
+    box, or an exported mesh that lies inside the surface. So it only shows a
+    change if neither box holds the other.
+    """
+    a, b = before.shape, after.shape
+    if a is None or b is None or not a.is_valid or not b.is_valid:
+        return "none"
+    delta = max(
+        abs(y - x) for p, q in ((a.bbox_min, b.bbox_min), (a.bbox_max, b.bbox_max)) for x, y in zip(p, q)
+    )
+    if delta <= _MOVED_TOLERANCE_M:
+        return "none"
+
+    def holds(outer: ShapeMetrics, inner: ShapeMetrics) -> bool:
+        return all(
+            outer.bbox_min[i] - _MOVED_TOLERANCE_M <= inner.bbox_min[i]
+            and inner.bbox_max[i] <= outer.bbox_max[i] + _MOVED_TOLERANCE_M
+            for i in range(3)
+        )
+
+    if not before.bbox_method or not after.bbox_method:
+        return "unverified" if holds(a, b) or holds(b, a) else "moved"
+    for methods in (_LOOSE_BBOX_METHODS, _TIGHT_BBOX_METHODS):
+        if before.bbox_method in methods and after.bbox_method in methods:
+            return "moved"
+    if before.bbox_method in _LOOSE_BBOX_METHODS and after.bbox_method in _TIGHT_BBOX_METHODS:
+        held = holds(a, b)
+    elif before.bbox_method in _TIGHT_BBOX_METHODS and after.bbox_method in _LOOSE_BBOX_METHODS:
+        held = holds(b, a)
+    else:  # incomplete, or a method this version does not know
+        return "unverified"
+    return "unverified" if held else "moved"
 
 
 async def run_reconcile_changes(
@@ -664,6 +711,7 @@ async def run_reconcile_changes(
     _MAX_RECEIPT_DETAILS = 50
     matched_details_all: list[dict[str, Any]] = []
     moved_exact_all: list[dict[str, Any]] = []
+    moved_unverified_all: list[dict[str, Any]] = []
     for o in report.matched:
         a_rec = after_by_uid.get(o.after_uuid)
         b_rec = before_by_cid.get(o.before_canonical_id) if o.before_canonical_id else None
@@ -678,7 +726,19 @@ async def run_reconcile_changes(
             d_max = max(abs(a_rec.shape.bbox_max[i] - b_rec.shape.bbox_max[i]) for i in range(3))
             max_bbox_delta_mm = max(d_min, d_max) * 1000.0
         if o.identity_source == "exact_uuid":
-            if max_bbox_delta_mm is not None and max_bbox_delta_mm > 1.0:
+            change = _bbox_change(b_rec, a_rec) if (b_rec and a_rec) else "none"
+            if change == "unverified":
+                moved_unverified_all.append(
+                    {
+                        "guid": o.after_uuid,
+                        "canonical_id": o.canonical_id,
+                        "layer_path": a_rec.layer_path if a_rec else "",
+                        "baseline_bbox_method": (b_rec.bbox_method or None) if b_rec else None,
+                        "bbox_method": (a_rec.bbox_method or None) if a_rec else None,
+                        "max_bbox_delta_mm": round(max_bbox_delta_mm or 0.0, 2),
+                    }
+                )
+            elif change == "moved":
                 moved_exact_all.append(
                     {
                         "guid": o.after_uuid,
@@ -686,7 +746,7 @@ async def run_reconcile_changes(
                         "layer_path": a_rec.layer_path if a_rec else "",
                         "role": a_rec.role if a_rec else "",
                         "centroid_delta_mm": round((centroid_delta_m or 0.0) * 1000.0, 2),
-                        "max_bbox_delta_mm": round(max_bbox_delta_mm, 2),
+                        "max_bbox_delta_mm": round(max_bbox_delta_mm or 0.0, 2),
                     }
                 )
         else:
@@ -710,6 +770,21 @@ async def run_reconcile_changes(
     moved_exact_all.sort(key=lambda x: (-x["max_bbox_delta_mm"], x["guid"]))
     matched_details = matched_details_all[:_MAX_RECEIPT_DETAILS]
     moved_exact_uuid = moved_exact_all[:_MAX_RECEIPT_DETAILS]
+    moved_unverified_all.sort(key=lambda x: (-x["max_bbox_delta_mm"], x["guid"]))
+    if moved_unverified_all:
+        if baseline_source == "speckle_parquet":
+            advice = (
+                "The Speckle bundle does not say how it measured them, and it is used before the saved snapshot, "
+                "so committing this reconcile does not change that. To compare with a snapshot saved by a commit, "
+                "leave out speckle_bundle_dir and version_id."
+            )
+        else:
+            advice = "Committing this reconcile saves a new baseline that later runs can compare with."
+        warnings.append(
+            f"{len(moved_unverified_all)} object(s) have a different bounding box, but the baseline may have "
+            "measured them in another way, so this does not show that they moved (moved_unverified lists them). "
+            + advice
+        )
 
     committed_count = 0
     committed_ids: list[str] = []
@@ -821,6 +896,8 @@ async def run_reconcile_changes(
                 "matched_details_total": len(matched_details_all),
                 "moved_exact_uuid": moved_exact_uuid,
                 "moved_exact_uuid_total": len(moved_exact_all),
+                "moved_unverified": moved_unverified_all[:_MAX_RECEIPT_DETAILS],
+                "moved_unverified_total": len(moved_unverified_all),
             },
             "needs_confirmation": needs_confirmation_receipt,
             "added_removed": {

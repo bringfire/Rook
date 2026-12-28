@@ -349,29 +349,15 @@ void HandleDirectorPrepareTake(const httplib::Request& req, httplib::Response& r
                 member["layer"] = Infrastructure::GetLayerFullPath(pDoc, defAttrs.m_layer_index);
                 member["name"] = WideToUtf8(defAttrs.m_name);
 
-                // Definition-space tight bbox — the identical call
+                // Definition-space bbox — the identical call
                 // /block/objects-detailed used for the manifest evidence.
-                ON_BoundingBox bbox;
-                const bool tight = defObj->GetTightBoundingBox(bbox) && bbox.IsValid();
-                if (tight)
+                const ObjectBounds bounds = ReadObjectBounds(defObj);
+                const ON_BoundingBox& bbox = bounds.box;
+                member["bboxMethod"] = bounds.method;
+                if (bbox.IsValid())
                 {
                     member["defBbox"]["min"] = { bbox.Min().x, bbox.Min().y, bbox.Min().z };
                     member["defBbox"]["max"] = { bbox.Max().x, bbox.Max().y, bbox.Max().z };
-                    member["bboxMethod"] = "tight_object";
-                }
-                else
-                {
-                    ON_BoundingBox loose = defObj->BoundingBox();
-                    if (loose.IsValid())
-                    {
-                        member["defBbox"]["min"] = { loose.Min().x, loose.Min().y, loose.Min().z };
-                        member["defBbox"]["max"] = { loose.Max().x, loose.Max().y, loose.Max().z };
-                        member["bboxMethod"] = "loose_fallback";
-                    }
-                    else
-                    {
-                        member["bboxMethod"] = "unavailable";
-                    }
                 }
 
                 // Fresh visited set per top-level member: the same nested

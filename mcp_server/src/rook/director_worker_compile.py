@@ -15,7 +15,11 @@ from .director_take_package import (
     sha256_file,
     utc_now_iso,
 )
-from .director_worker_common import native_call, open_package_document
+from .director_worker_common import (
+    TIGHT_BBOX_METHODS,
+    native_call,
+    open_package_document,
+)
 
 WORKER_MAX_FRAME_COUNT = 100_000
 _DEFAULT_RESOLUTION = {"width": 1920, "height": 1080}
@@ -199,14 +203,14 @@ async def resolve_worker_source_states(call_native, object_ids: list[str],
         if obj is None:
             missing.append(object_id)
             continue
-        if obj.get("bbox_method") != "tight_object":
+        if obj.get("bbox_method") not in TIGHT_BBOX_METHODS:
             non_tight.append(
                 f"{object_id} (bbox_method={obj.get('bbox_method')!r})")
             continue
         states[object_id] = {
             "bbox_min": obj["bbox_min"],
             "bbox_max": obj["bbox_max"],
-            "bbox_method": "tight_object",
+            "bbox_method": obj["bbox_method"],
             "validation_strength": "tight_bbox",
             "state_hash": obj.get("state_hash"),
         }

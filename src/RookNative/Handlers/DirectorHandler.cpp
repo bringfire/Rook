@@ -1748,7 +1748,8 @@ nlohmann::json ExecuteFrameTransaction(CRhinoDoc* pDoc, const FrameInstruction& 
 {
     nlohmann::json data = BaseFrameEvidence(instruction);
 
-    ValidateFrameObjects(pDoc, instruction.objectTransforms);
+    DirectorPoseBoxes poseBoxes;
+    ValidateFrameObjects(pDoc, instruction.objectTransforms, poseBoxes);
     ON_UUID displayModeId = ResolveDisplayModeId(instruction.displayMode);
 
     std::error_code ec;
@@ -1765,7 +1766,7 @@ nlohmann::json ExecuteFrameTransaction(CRhinoDoc* pDoc, const FrameInstruction& 
         throw std::runtime_error("Failed to clear stale temp capture file: " + ec.message());
 
     bool overwroteExisting = false;
-    DirectorObjectPoseGuard objectGuard(pDoc, instruction.objectTransforms);
+    DirectorObjectPoseGuard objectGuard(pDoc, instruction.objectTransforms, poseBoxes);
     DirectorViewportGuard viewportGuard(pDoc);
     data["viewport"]["active_view_resolved"] = true;
 

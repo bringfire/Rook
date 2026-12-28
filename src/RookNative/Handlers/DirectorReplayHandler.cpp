@@ -554,9 +554,10 @@ void HandleDirectorReplay(const httplib::Request& req, httplib::Response& res)
             }
         }
         // source-state drift check — ValidateFrameObjects now fails only on bbox mismatch
+        DirectorPoseBoxes poseBoxes;
         try
         {
-            ValidateFrameObjects(pDoc, perFrameObjects[0]);
+            ValidateFrameObjects(pDoc, perFrameObjects[0], poseBoxes);
         }
         catch (const DirectorFrameValidationError& ex)
         {
@@ -627,7 +628,7 @@ void HandleDirectorReplay(const httplib::Request& req, httplib::Response& res)
             // normalized to frame_apply_failed with frame_index (restore first).
             try
             {
-                poseGuard.emplace(pDoc, perFrameObjects[i]);
+                poseGuard.emplace(pDoc, perFrameObjects[i], poseBoxes);
                 poseGuard->Apply();
                 framesPlayed = i + 1;
                 SetCameraFromFrame(pView, perFrameCameras[i]);

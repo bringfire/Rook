@@ -118,7 +118,9 @@ Examples:
 - Box (corner pair): {"type": "BOX", "corner1": [0, 0, 0], "corner2": [10, 10, 5]}
 - Sphere: {"type": "SPHERE", "center": [0, 0, 0], "radius": 5}
 
-Optional for all: "name", "layer", "color" (as [r,g,b], {"r":255,"g":0,"b":0}, or "#rrggbb")""",
+Optional for all: "name", "layer", "color" (as [r,g,b], {"r":255,"g":0,"b":0}, or "#rrggbb")
+
+The response carries the new object's id and its bbox. bbox fits the visible geometry and bboxMethod says how it was read, as in rhino_measure_bbox.""",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -637,7 +639,11 @@ Examples:
             "exact. Between objects (fromId, toId) it is an approximation from their bounding "
             "boxes, marked method: bounding_box_approximation: closestPointOnFrom and "
             "closestPointOnTo are points on the boxes, not on the objects, and the true gap can "
-            "differ. Use rhino_closest_point for the distance from a point to the geometry itself."
+            "differ. Boxes that overlap are 0 apart, whether or not the objects touch; both points "
+            "are then the center of the overlap. fromBox and toBox say how each box was read, as in "
+            "rhino_measure_bbox. An object without a bounding box, such as an empty block, is refused. "
+            "rhino_closest_point measures from a point to a curve, mesh or surface, but it ignores "
+            "trimmed edges and holes and does not take block instances."
         ),
         inputSchema={
             "type": "object",
@@ -689,10 +695,15 @@ Examples:
             "Get the world-axis bounding box of an object's visible geometry: min, max, and "
             "width (X), depth (Y), height (Z) in model units. The box follows trimmed edges, not "
             "the larger surfaces behind them. For a block instance it covers every object in the "
-            "block, nested blocks included. bboxMethod says how it was read: tight_geometry or "
+            "block, nested blocks included, and like Rhino's own box it counts objects on a "
+            "turned-off layer inside the block, which are not drawn. An object with nothing to "
+            "bound, such as an empty block, is an error. bboxMethod says how it was read: tight_geometry or "
             "tight_object fits the geometry; loose_fallback means no tight box was available and "
-            "the true size may be smaller. Highest points of curved faces are found by sampling, "
-            "so a very small bulge on a dense freeform surface can be missed."
+            "the true size may be smaller; incomplete means part of a block could not be read, "
+            "bboxIssue says which, and the box covers only the rest. bboxSampled: true, common for "
+            "curved parts, means the highest point of a curved face was found by sampling: the box "
+            "is accurate as far as tested, but a very small bulge on a dense freeform surface could "
+            "be missed."
         ),
         inputSchema={
             "type": "object",
@@ -704,7 +715,15 @@ Examples:
     ),
     Tool(
         name="rhino_measure_centroid",
-        description="Get the centroid/center point of an object.",
+        description=(
+            "Get the centroid/center point of an object. centroidMethod says what it is: "
+            "area_centroid is the centroid of the surface area (of a solid's skin, not its volume) "
+            "or of the region inside a closed planar curve; projected_area_centroid is that of a "
+            "closed non-planar curve projected onto the world XY plane, whose height is not "
+            "meaningful; curve_midpoint is the middle of an open curve's parameter range; point is "
+            "the point itself; bbox_center is only the center of the bounding box, used for block "
+            "instances and anything else without an area, with bboxMethod as in rhino_measure_bbox."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -1687,7 +1706,11 @@ Examples:
             "angle/(count-1) so the last copy lands at the angle position. "
             "axis defaults to world [0,0,1] (no CPlane dependency). rotate=false "
             "preserves source orientation: copies orbit each source's tight "
-            "bounding-box center without re-orienting. count=1 short-circuits "
+            "bounding-box center without re-orienting. With rotate=false a source "
+            "without a bounding box is refused with bbox_unavailable before anything is "
+            "copied, one that cannot be read in full with bbox_incomplete, and "
+            "bboxInexactObjects lists sources whose center came from a larger, "
+            "inexact box. count=1 short-circuits "
             "the copy loop after source pre-flight (bogus uuids still surface "
             "as not_found at count=1)."
         ),

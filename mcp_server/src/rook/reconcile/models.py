@@ -135,6 +135,9 @@ class CanonicalSnapshotRecord:
     curved_face_ratio: float | None = None
     obb_idef_truncated: bool = False
     topo_idef_truncated: bool = False
+    # Native `bboxMethod` of `shape`. Empty if unknown: in snapshots saved before
+    # it was recorded, and in Speckle bundles.
+    bbox_method: str = ""
 
     @property
     def semantic_class_key(self) -> tuple[str, str, str]:

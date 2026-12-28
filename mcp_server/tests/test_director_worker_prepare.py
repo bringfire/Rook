@@ -128,7 +128,7 @@ def make_prepare_payload(root: Path, **overrides: Any) -> dict:
         "layer": overrides.get("member0_layer", "Default"), "name": "",
         "defBbox": overrides.get(
             "member0_bbox", {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]}),
-        "bboxMethod": "tight_object",
+        "bboxMethod": overrides.get("member0_method", "tight_object"),
         "created": [{"occurrencePath": "0", "definitionObjectId": MEMBER0_ID,
                      "createdObjectId": CREATED0_ID, "type": "Brep"}],
         "skipped": [],
@@ -398,6 +398,40 @@ async def test_verification_failure_on_bbox_mismatch(tmp_path):
         dwp.prepare_take({"package_root": str(root)}, call_native=fake),
         "prepare_verification_failed")
     assert "setA_member_0000" in str(err)
+
+
+async def test_same_box_read_another_tight_way_is_accepted(tmp_path):
+    root = make_package(tmp_path)
+    payload = make_prepare_payload(root, member0_method="tight_geometry")
+    fake = make_fake_native(root, prepare_payload=payload)
+    result = await dwp.prepare_take({"package_root": str(root)}, call_native=fake)
+    assert result["phase"] == "prepared"
+
+
+@pytest.mark.parametrize("method, hinted", [("tight_geometry", True), ("tight_object", False)])
+async def test_bbox_mismatch_says_when_the_manifest_was_measured_another_way(
+        tmp_path, method, hinted):
+    """A package made by an older Rook can hold a wireframe box for a curved
+    Brep, so a mismatch need not mean that the geometry changed."""
+    root = make_package(tmp_path)
+    payload = make_prepare_payload(
+        root, member0_method=method,
+        member0_bbox={"min": [0.0, 0.0, 0.0], "max": [1.5, 1.0, 1.0]})
+    fake = make_fake_native(root, prepare_payload=payload)
+    err = await expect_error(
+        dwp.prepare_take({"package_root": str(root)}, call_native=fake),
+        "prepare_verification_failed")
+    assert ("package the take again" in str(err)) is hinted
+
+
+async def test_loose_bbox_method_from_prepare_is_rejected(tmp_path):
+    root = make_package(tmp_path)
+    payload = make_prepare_payload(root, member0_method="loose_fallback")
+    fake = make_fake_native(root, prepare_payload=payload)
+    err = await expect_error(
+        dwp.prepare_take({"package_root": str(root)}, call_native=fake),
+        "prepare_verification_failed")
+    assert "loose_fallback" in str(err)
 
 
 async def test_verification_failure_on_layer_mismatch(tmp_path):

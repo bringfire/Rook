@@ -227,9 +227,18 @@ double CentroidOffset(const ON_BoundingBox& a, const ON_BoundingBox& b)
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-bool TryGetTightBbox(const CRhinoObject* obj, ON_BoundingBox& bbox)
+// Compared with source_state boxes from /director/object-states, so it must use
+// the same reader as DirectorObjectPoseBbox. Read before playback, at probe
+// frames and at the end, never on every frame.
+bool TryGetTightBbox(const CRhinoObject* obj, ON_BoundingBox& bbox, std::string* method = nullptr)
 {
-    return obj && !obj->IsDeleted() && obj->GetTightBoundingBox(bbox) && bbox.IsValid();
+    if (!obj || obj->IsDeleted())
+        return false;
+    const ObjectBounds bounds = ReadObjectBounds(obj);
+    bbox = bounds.box;
+    if (method)
+        *method = bounds.method;
+    return bounds.tight;
 }
 
 struct ObjectTrack
@@ -237,6 +246,7 @@ struct ObjectTrack
     std::string id;
     ON_UUID uuid = ON_nil_uuid;
     ON_BoundingBox sourceBbox = ON_BoundingBox::EmptyBoundingBox;
+    std::string sourceBboxMethod;  // How the track's box was read; empty if it does not say
     std::vector<ON_Xform> absoluteByFrame;
 };
 
@@ -455,6 +465,8 @@ WorkerTrack ParseWorkerTrack(const nlohmann::json& track)
             if (!sourceBboxSeen.count(id))
             {
                 objectIt->second.sourceBbox = sourceBbox;
+                if (sourceState.contains("bbox_method") && sourceState["bbox_method"].is_string())
+                    objectIt->second.sourceBboxMethod = sourceState["bbox_method"].get<std::string>();
                 sourceBboxSeen.insert(id);
             }
             else if (!WorkerBboxAlmostEqual(objectIt->second.sourceBbox, sourceBbox, 0.0))
@@ -757,11 +769,27 @@ void HandleDirectorWorkerPlay(const httplib::Request& req, httplib::Response& re
             : 10.0 * pDoc->AbsoluteTolerance();
 
         nlohmann::json pristineOffenders = nlohmann::json::array();
+        bool measuredDifferently = false;
+        // A track compiled before boxes were read by ReadObjectBounds can hold a
+        // wireframe box for a curved Brep, which an unchanged object fails.
+        auto addOffender = [&](nlohmann::json evidence, const ObjectTrack& objectTrack,
+                               const std::string& observedMethod)
+        {
+            if (objectTrack.sourceBboxMethod != observedMethod)
+            {
+                measuredDifferently = true;
+                evidence["trackBboxMethod"] = objectTrack.sourceBboxMethod.empty()
+                    ? nlohmann::json(nullptr) : nlohmann::json(objectTrack.sourceBboxMethod);
+                evidence["observedBboxMethod"] = observedMethod;
+            }
+            pristineOffenders.push_back(std::move(evidence));
+        };
         for (const std::string& objectId : track.objectIds)
         {
             const ObjectTrack& objectTrack = track.objects.at(objectId);
             ON_BoundingBox observed;
-            if (!TryGetTightBbox(objects[objectId], observed))
+            std::string observedMethod;
+            if (!TryGetTightBbox(objects[objectId], observed, &observedMethod))
             {
                 pristineOffenders.push_back({
                     {"objectId", objectId},
@@ -774,9 +802,10 @@ void HandleDirectorWorkerPlay(const httplib::Request& req, httplib::Response& re
             {
                 if (!WorkerBboxAlmostEqual(observed, objectTrack.sourceBbox, tolerance))
                 {
-                    pristineOffenders.push_back(
+                    addOffender(
                         MakePristineEvidence(objectId, observed, objectTrack.sourceBbox,
-                                             CentroidOffset(observed, objectTrack.sourceBbox)));
+                                             CentroidOffset(observed, objectTrack.sourceBbox)),
+                        objectTrack, observedMethod);
                 }
             }
             else
@@ -787,18 +816,25 @@ void HandleDirectorWorkerPlay(const httplib::Request& req, httplib::Response& re
                     tolerance);
                 if (!BboxContains(expectedEnvelope, observed))
                 {
-                    pristineOffenders.push_back(
+                    addOffender(
                         MakePristineEvidence(objectId, observed, expectedEnvelope,
-                                             CentroidOffset(observed, expectedEnvelope)));
+                                             CentroidOffset(observed, expectedEnvelope)),
+                        objectTrack, observedMethod);
                 }
             }
         }
         if (!pristineOffenders.empty())
         {
-            return FailureResult("worker_scene_not_pristine", {
+            nlohmann::json evidence = {
                 {"tolerance", tolerance},
                 {"objects", std::move(pristineOffenders)}
-            });
+            };
+            if (measuredDifferently)
+                evidence["hint"] =
+                    "The track does not record that its boxes were measured the way this Rook "
+                    "measures them (compare trackBboxMethod with observedBboxMethod), so the scene "
+                    "may be unchanged. Compile the take again, then play it.";
+            return FailureResult("worker_scene_not_pristine", std::move(evidence));
         }
 
         std::map<std::string, ON_Xform> prev;

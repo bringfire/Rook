@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -491,6 +492,134 @@ def test_fl016_receipt_includes_matched_details_and_moved_exact_uuid(tmp_path: P
     assert auto["moved_exact_uuid_total"] == 1
     assert auto["moved_exact_uuid"][0]["guid"] == g_ip
     assert abs(auto["moved_exact_uuid"][0]["max_bbox_delta_mm"] - 120.0) < 0.5
+
+
+def _moved_report(
+    tmp_path: Path, before_box, before_method: str, after_box, after_method: str, *, source: str = "local_snapshot"
+) -> dict:
+    """Reconcile one object, known by its GUID, against a baseline."""
+    snap_path = tmp_path / ".rook" / "last_reconcile_snapshot.json"
+    guid = str(uuid.uuid4())
+    save_local_snapshot(
+        snap_path,
+        [replace(_box_rec(guid, *before_box, cid=guid), bbox_method=before_method)],
+        epoch=1, document_serial=101, host_generation_id="gen-w7a", last_lineage_seq=100,
+        snapshot_origin="reconcile_baseline",
+    )
+    if not before_method:
+        assert "bboxMethod" not in snap_path.read_text(encoding="utf-8")  # as older versions wrote it
+    live = _make_live_snapshot(
+        [replace(_box_rec(guid, *after_box, cid=guid), bbox_method=after_method)],
+        doc_path=tmp_path / "m.3dm",
+    )
+    baseline = load_local_snapshot(snap_path)[0]
+    with (
+        patch("rook.reconcile.workflow.capture_live_rhino_snapshot", return_value=live),
+        patch("rook.reconcile.workflow.load_before_snapshot", return_value=(baseline, source)),
+    ):
+        res = asyncio.run(
+            run_reconcile_changes(
+                _fake_call_rhino_factory(live),
+                {"dry_run": True, "project_root": str(tmp_path), "use_decision_provider": False},
+            )
+        )
+    assert res["success"] is True
+    auto = res["data"]["auto_reconciled"]
+    return {
+        "moved": auto["moved_exact_uuid_total"],
+        "unverified": auto["moved_unverified_total"],
+        "items": auto["moved_unverified"],
+        "guid": guid,
+        "warnings": " ".join(res["data"].get("warnings") or []),
+    }
+
+
+_UNTRIMMED = ((-0.006, -0.012, 0.0), (0.066, 0.132, 0.1))  # a bracket's surfaces
+_VISIBLE = ((0.0, 0.0, 0.0), (0.06, 0.12, 0.1))  # the bracket itself
+
+
+def test_an_unmoved_object_is_not_reported_as_moved_after_the_box_reader_changed(tmp_path: Path) -> None:
+    got = _moved_report(tmp_path, _UNTRIMMED, "", _VISIBLE, "tight_geometry")
+    assert got["moved"] == 0
+    assert got["unverified"] == 1
+    item = got["items"][0]
+    assert item["guid"] == got["guid"]
+    assert item["baseline_bbox_method"] is None
+    assert item["bbox_method"] == "tight_geometry"
+    assert "baseline" in got["warnings"]
+
+
+def test_a_real_move_still_shows_after_the_box_reader_changed(tmp_path: Path) -> None:
+    # The old box held the whole object, so a box that leaves it has moved.
+    moved = tuple(tuple(v + (0.5 if i == 0 else 0.0) for i, v in enumerate(p)) for p in _VISIBLE)
+    got = _moved_report(tmp_path, _UNTRIMMED, "", moved, "tight_geometry")
+    assert (got["moved"], got["unverified"]) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [("tight_geometry", "tight_geometry"), ("loose_fallback", "loose_block")],
+)
+def test_boxes_read_the_same_way_are_compared_as_before(tmp_path: Path, before: str, after: str) -> None:
+    got = _moved_report(tmp_path, _UNTRIMMED, before, _VISIBLE, after)
+    assert (got["moved"], got["unverified"]) == (1, 0)
+
+
+_UNIT = ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+
+
+@pytest.mark.parametrize(
+    "before, after, method",
+    [
+        # Exported from a mesh, whose corners lie inside the surface.
+        (((0.002, 0.002, 0.002), (0.998, 0.998, 0.998)), _UNIT, "tight_geometry"),
+        (_UNIT, ((-0.1, -0.1, -0.1), (1.1, 1.1, 1.1)), "loose_block"),
+        (_UNTRIMMED, _VISIBLE, ""),
+    ],
+)
+def test_a_baseline_without_a_method_can_be_smaller_or_larger(tmp_path: Path, before, after, method: str) -> None:
+    got = _moved_report(tmp_path, before, "", after, method)
+    assert (got["moved"], got["unverified"]) == (0, 1)
+
+
+def test_a_small_move_still_shows_against_a_baseline_without_a_method(tmp_path: Path) -> None:
+    moved = ((0.005, 0.0, 0.0), (1.005, 1.0, 1.0))
+    got = _moved_report(tmp_path, _UNIT, "", moved, "tight_geometry")
+    assert (got["moved"], got["unverified"]) == (1, 0)
+
+
+def test_the_advice_fits_the_baseline_that_was_used(tmp_path: Path) -> None:
+    saved = _moved_report(tmp_path, _UNTRIMMED, "", _VISIBLE, "tight_geometry")["warnings"]
+    assert "Committing this reconcile saves a new baseline" in saved
+    # A supplied bundle wins over the saved baseline, so committing changes nothing.
+    bundle = _moved_report(tmp_path, _UNTRIMMED, "", _VISIBLE, "tight_geometry", source="speckle_parquet")["warnings"]
+    assert "Committing this reconcile saves" not in bundle
+    assert "speckle_bundle_dir" in bundle
+
+
+def test_an_unchanged_box_is_silent_whatever_the_method(tmp_path: Path) -> None:
+    got = _moved_report(tmp_path, _VISIBLE, "", _VISIBLE, "tight_geometry")
+    assert (got["moved"], got["unverified"], got["warnings"]) == (0, 0, "")
+
+
+def test_the_box_method_survives_capture_and_the_saved_baseline(tmp_path: Path) -> None:
+    from rook.reconcile.live_bridge import _record_from_wire
+
+    guid = str(uuid.uuid4())
+    rec, _ = _record_from_wire(
+        {
+            "id": guid,
+            "type": "Brep",
+            "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]},
+            "bboxMethod": "tight_geometry",
+        },
+        unit_scale=1.0,
+    )
+    assert rec.bbox_method == "tight_geometry"
+    path = tmp_path / "snap.json"
+    save_local_snapshot(path, [rec], epoch=1)
+    loaded, _ = load_local_snapshot(path)
+    assert loaded[0].bbox_method == "tight_geometry"
 
 
 # ── FL-001: scene_graph guard + _project_tool_result wire safety valve ──────

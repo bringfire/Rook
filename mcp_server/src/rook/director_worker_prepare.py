@@ -23,6 +23,7 @@ from typing import Any
 
 from .bridge import call_rhino
 from .director_worker_common import (
+    TIGHT_BBOX_METHODS,
     enforce_save_copy_evidence,
     native_call,
     norm_path,
@@ -257,19 +258,30 @@ def _verify_and_map(manifest: dict[str, Any],
             if (got.get("name") or "") != (expected.get("name") or ""):
                 verification.append(f"{mid}: name mismatch")
             evidence = member["bbox_evidence"]
-            if got.get("bboxMethod") != "tight_object":
+            got_method = got.get("bboxMethod")
+            if got_method not in TIGHT_BBOX_METHODS:
                 verification.append(
-                    f"{mid}: bboxMethod {got.get('bboxMethod')!r} is not "
-                    "tight_object")
+                    f"{mid}: bboxMethod {got_method!r} is not one of "
+                    + ", ".join(TIGHT_BBOX_METHODS))
             else:
                 bbox = got.get("defBbox") or {}
                 got_min = [round(v, 4) for v in bbox.get("min") or []]
                 got_max = [round(v, 4) for v in bbox.get("max") or []]
                 if got_min != evidence["min"] or got_max != evidence["max"]:
-                    verification.append(
+                    problem = (
                         f"{mid}: definition-space tight bbox mismatch "
                         f"({got_min}/{got_max} != "
                         f"{evidence['min']}/{evidence['max']})")
+                    manifest_method = evidence.get("bbox_method")
+                    if manifest_method != got_method:
+                        # Packages made before native reported tight_geometry
+                        # can hold a wireframe box for a curved Brep.
+                        problem += (
+                            f" - the manifest was measured with "
+                            f"{manifest_method!r} and this Rook measures with "
+                            f"{got_method!r}, so the geometry may be unchanged; "
+                            "package the take again")
+                    verification.append(problem)
 
             occurrences: list[dict[str, Any]] = []
             for c in created:

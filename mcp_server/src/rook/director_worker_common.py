@@ -5,6 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+# The bboxMethod values that count as evidence (DEC-021): the box fits the
+# object's visible geometry. Native reports tight_geometry for Breps and block
+# instances and tight_object for everything else; see ReadObjectBounds in
+# src/RookNative/Models/ObjectBounds.h. A tuple, so that any JSON value can be
+# tested against it.
+TIGHT_BBOX_METHODS = ("tight_geometry", "tight_object")
+
 
 class DirectorWorkerError(Exception):
     def __init__(self, code: str, message: str) -> None:

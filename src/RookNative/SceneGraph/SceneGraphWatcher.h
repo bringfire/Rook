@@ -23,7 +23,11 @@ public:
     void OnAddObject(CRhinoDoc& doc, CRhinoObject& object) override;
     void OnDeleteObject(CRhinoDoc& doc, CRhinoObject& object) override;
     void OnUnDeleteObject(CRhinoDoc& doc, CRhinoObject& object) override;
-    void OnReplaceObject(CRhinoDoc& doc, CRhinoObject& oldObject, CRhinoObject& newObject) override;
+    // OnReplaceObject is left out on purpose. Rhino always follows it with
+    // OnDeleteObject for the old object and OnAddObject (OnUnDeleteObject during
+    // undo and redo) for the new one, so capturing there measures every moved
+    // object twice. When geometry is swapped in place the new object also has no
+    // id yet at that point, which left a stray node under the nil id.
     void OnModifyObjectAttributes(CRhinoDoc& doc, CRhinoObject& object, const CRhinoObjectAttributes& oldAtts) override;
 
     // CRhinoEventWatcher overrides — document lifecycle

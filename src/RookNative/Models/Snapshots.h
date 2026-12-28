@@ -27,8 +27,13 @@ struct ColorSnapshot {
 };
 
 struct BBoxSnapshot {
+    bool valid = false;  // Some objects have no box, an empty block instance for one
     std::array<double, 3> min{};
     std::array<double, 3> max{};
+    // How the box was read; see ObjectBounds. Empty method = not captured.
+    std::string method;
+    bool sampled = false;
+    std::string issue;
 };
 
 // --- Base object (for GET /objects listing) ---
@@ -45,7 +50,6 @@ struct ObjectSnapshot {
     bool layerVisible = true;  // false when the object's layer is turned off
     bool layerLocked = false;  // true when the object's layer is locked
     BBoxSnapshot bbox;
-    std::string bboxMethod;    // How bbox was read; see ReadObjectBounds
     std::optional<ColorSnapshot> color;  // Only set when ColorSource == FromObject
     std::string blockName;           // Non-empty only for InstanceReference
     std::string blockDefinitionId;   // Non-empty only for InstanceReference
@@ -189,7 +193,6 @@ struct GeometrySnapshot {
     bool layerVisible = true;
     bool layerLocked = false;
     BBoxSnapshot bbox;
-    std::string bboxMethod;    // How bbox was read; see ReadObjectBounds
     std::optional<ColorSnapshot> color;
 
     // Geometry-specific

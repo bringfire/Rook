@@ -81,3 +81,93 @@ async def test_box_fits_visible_geometry(
         assert box["min"] == pytest.approx(expected_min, abs=0.01), source
         assert box["max"] == pytest.approx(expected_max, abs=0.01), source
         assert method == "tight_geometry", source
+
+
+async def test_box_does_not_change_after_display_and_a_move(fresh_document) -> None:  # noqa: F811
+    made = await _ok("rhino_execute", {"code": _PRELUDE + _DRILLED_SPHERE + """
+object_id = doc.Objects.AddBrep(g)
+move = rg.Transform.Rotation(1.1, rg.Vector3d(0.3, 0.7, 1), rg.Point3d(12, 0, 0))
+_, back = move.TryGetInverse()
+assert doc.Objects.Transform(object_id, move, True) == object_id
+made = doc.Objects.FindId(object_id).CreateMeshes(
+    rg.MeshType.Render, rg.MeshingParameters.FastRenderMesh, False)
+assert made > 0, "no render meshes, so this would prove nothing"
+assert doc.Objects.Transform(object_id, back, True) == object_id
+assert len(doc.Objects.FindId(object_id).GetMeshes(rg.MeshType.Render)) > 0
+print(object_id)
+"""})
+    object_id = str(made["output"]).strip().splitlines()[-1]
+    measured = await _ok("rhino_measure_bbox", {"id": object_id})
+    assert measured["min"] == pytest.approx((-10, -10, -_Z), abs=1e-4)
+    assert measured["max"] == pytest.approx((10, 10, _Z), abs=1e-4)
+
+
+async def test_block_box_counts_members_on_a_turned_off_layer(fresh_document) -> None:  # noqa: F811
+    """Rhino does not draw these members but bounds them. The descriptions say so."""
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+import System.Drawing
+layer = doc.Layers.Add("BoundsOff", System.Drawing.Color.Black)
+far = Rhino.DocObjects.ObjectAttributes()
+far.LayerIndex = layer
+index = doc.InstanceDefinitions.Add("PartlyOff", "", rg.Point3d.Origin,
+    [solid_box(0, 1, 0, 1, 0, 1), solid_box(100, 101, 0, 1, 0, 1)],
+    [Rhino.DocObjects.ObjectAttributes(), far])
+object_id = doc.Objects.AddInstanceObject(index, rg.Transform.Identity)
+doc.Layers[layer].IsVisible = False
+print(object_id)
+"""})
+    object_id = str(made["output"]).strip().splitlines()[-1]
+    measured = await _ok("rhino_measure_bbox", {"id": object_id})
+    assert measured["max"] == pytest.approx((101, 1, 1), abs=1e-6)
+
+
+async def test_an_empty_block_has_no_box_and_no_distance(fresh_document) -> None:  # noqa: F811
+    from rook.server import _mcp_tool_executor
+
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+index = doc.InstanceDefinitions.Add("Empty", "", rg.Point3d.Origin, [rg.TextEntity()])
+print(doc.Objects.AddInstanceObject(index, rg.Transform.Translation(100, 0, 0)))
+print(doc.Objects.AddBrep(solid_box(0, 1, 0, 1, 0, 1)))
+"""})
+    empty_id, box_id = str(made["output"]).strip().splitlines()[-2:]
+
+    detail = await _ok("rhino_geometry", {"id": empty_id})
+    assert detail["bbox"] is None
+    assert detail["bboxMethod"] == "unavailable"
+
+    for pair in ((empty_id, box_id), (box_id, empty_id)):
+        res = await _mcp_tool_executor("rhino_measure_distance", {"fromId": pair[0], "toId": pair[1]})
+        assert _is_error(res), res
+        assert empty_id in str(res)
+
+
+async def test_distance_and_centroid_say_what_they_measured(fresh_document) -> None:  # noqa: F811
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+print(doc.Objects.AddBrep(solid_box(0, 100, 0, 10, 0, 10)))
+print(doc.Objects.AddBrep(solid_box(1, 3, 0, 10, 0, 10)))
+index = doc.InstanceDefinitions.Add("Lopsided", "", rg.Point3d.Origin,
+    [solid_box(0, 10, 0, 10, 0, 10), solid_box(99, 100, 0, 1, 0, 1)])
+print(doc.Objects.AddInstanceObject(index, rg.Transform.Identity))
+"""})
+    long_id, inside_id, block_id = str(made["output"]).strip().splitlines()[-3:]
+
+    apart = await _ok("rhino_measure_distance", {"fromId": long_id, "toId": inside_id})
+    assert apart["distance"] == pytest.approx(0, abs=1e-6)  # The boxes overlap
+    assert apart["fromBox"]["bboxMethod"] == apart["toBox"]["bboxMethod"] == "tight_geometry"
+
+    solid = await _ok("rhino_measure_centroid", {"id": long_id})
+    assert solid["centroidMethod"] == "area_centroid"
+    block = await _ok("rhino_measure_centroid", {"id": block_id})
+    assert block["centroidMethod"] == "bbox_center"
+    assert block["bboxMethod"] == "tight_geometry"
+
+
+async def test_a_window_selection_lists_a_block_it_could_not_test(fresh_document) -> None:  # noqa: F811
+    made = await _ok("rhino_execute", {"code": _PRELUDE + """
+index = doc.InstanceDefinitions.Add("Empty", "", rg.Point3d.Origin, [rg.TextEntity()])
+print(doc.Objects.AddInstanceObject(index, rg.Transform.Identity))
+"""})
+    empty_id = str(made["output"]).strip().splitlines()[-1]
+    got = await _ok("rhino_select", {"bbox": {"min": [-10, -10, -10], "max": [10, 10, 10]}})
+    assert got["selectedCount"] == 0
+    assert [entry["id"] for entry in got["bboxInexactObjects"]] == [empty_id]

@@ -993,8 +993,22 @@ inline void CaptureObjectSceneFeatures(CRhinoDoc& doc, const CRhinoObject& obj, 
     const bool allowTight = SceneCaptureDetail::CanUseTightBboxFast(obj);
     ON_BoundingBox bb;
     bool bbValid = false;
-    if (allowTight)
+    if (allowTight && CRhinoInstanceObject::Cast(&obj))
+    {
+        // Block instances keep the SDK's box. It is not the wireframe box that
+        // unshaded Breps get, and it was within 0.3% of the shared reader's,
+        // which visits every member and took 2 to 10 times as long. This runs
+        // for every instance in the document on Rhino's UI thread.
         bbValid = obj.GetTightBoundingBox(bb) && bb.IsValid();
+    }
+    else if (allowTight)
+    {
+        // New objects are captured before they are shaded, when the SDK's box
+        // bounds only a Brep's wireframe.
+        const ObjectBounds bounds = ReadObjectBounds(&obj);
+        bb = bounds.box;
+        bbValid = bounds.tight;
+    }
     if (!bbValid)
     {
         bb = obj.BoundingBox();

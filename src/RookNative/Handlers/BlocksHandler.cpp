@@ -15,6 +15,7 @@
 #include "Infrastructure/PathValidation.h"
 #include "Infrastructure/ShapeMetrics.h"
 #include "Models/DocumentHelpers.h"
+#include "Models/CombinedBounds.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
@@ -903,36 +904,29 @@ static nlohmann::json RebaseAxesToJson(const RebaseAxes& axes)
     return values;
 }
 
-static ON_BoundingBox GetBlockDefinitionBoundingBox(const CRhinoInstanceDefinition* pDef)
+static CombinedBounds ReadDefinitionBounds(const CRhinoInstanceDefinition* pDef)
 {
-    ON_BoundingBox bbox = ON_BoundingBox::EmptyBoundingBox;
+    CombinedBounds bounds;
     if (!pDef)
-        return bbox;
+        return bounds;
 
     for (int i = 0; i < pDef->ObjectCount(); ++i)
     {
         const CRhinoObject* obj = pDef->Object(i);
         if (!obj || !obj->Geometry())
-            continue;
-
-        // Use CRhinoObject::GetTightBoundingBox for representation-independent bounds.
-        // BoundingBox() returns the control-polygon hull for NURBS Breps, which can
-        // change when geometry is deep-copied through AddBrepObject. GetTightBoundingBox
-        // computes from the evaluated surface, giving stable results regardless of
-        // representation history. Using the object-level (not geometry-level) method
-        // ensures nested CRhinoInstanceObjects include their instance transforms.
-        ON_BoundingBox objBbox;
-        if (obj->GetTightBoundingBox(objBbox) && objBbox.IsValid())
-            bbox.Union(objBbox);
-        else
         {
-            objBbox = obj->BoundingBox();
-            if (objBbox.IsValid())
-                bbox.Union(objBbox);
+            bounds.AddMissing(i, obj);
+            continue;
         }
+
+        // BoundingBox() returns the control-polygon hull for NURBS Breps, which can
+        // change when geometry is deep-copied through AddBrepObject. The shared
+        // reader measures the evaluated surface, so the result does not depend on
+        // representation history, and it applies the transforms of nested instances.
+        bounds.Add(*obj);
     }
 
-    return bbox;
+    return bounds;
 }
 
 static int CountNullDefinitionObjects(const CRhinoInstanceDefinition* pDef)
@@ -1003,6 +997,9 @@ static nlohmann::json Vector3dToJsonRounded(const ON_3dVector& vector)
 
 static nlohmann::json BoundingBoxToJsonRounded(const ON_BoundingBox& bbox)
 {
+    // An unset box has min 1 and max -1, which would read as a real one.
+    if (!bbox.IsValid())
+        return nullptr;
     const ON_3dVector size = bbox.Max() - bbox.Min();
     return {
         {"min", Point3dToJsonRounded(bbox.Min())},
@@ -1042,6 +1039,7 @@ static std::string GeometryTypeName(const ON_Geometry* geom)
     if (ON_Point::Cast(geom))     return "Point";
     if (ON_Surface::Cast(geom))   return "Surface";
     if (ON_SubD::Cast(geom))      return "SubD";
+    if (ON_InstanceRef::Cast(geom)) return "nested block";
     return "Unknown";
 }
 
@@ -3475,11 +3473,15 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
             throw std::runtime_error("Block lookup failed");
 
         nlohmann::json objects = nlohmann::json::array();
-        ON_BoundingBox defBbox = ON_BoundingBox::EmptyBoundingBox;
+        CombinedBounds combined;
         for (int i = 0; i < def->ObjectCount(); ++i)
         {
             const CRhinoObject* obj = def->Object(i);
-            if (!obj || !obj->Geometry()) continue;
+            if (!obj || !obj->Geometry())
+            {
+                combined.AddMissing(i, obj);
+                continue;
+            }
 
             const ON_3dmObjectAttributes& attrs = obj->Attributes();
             nlohmann::json info;
@@ -3533,20 +3535,19 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
                     info["userStrings"] = std::move(userStrings);
             }
 
-            ON_BoundingBox bbox;
-            const bool tight = obj->GetTightBoundingBox(bbox) && bbox.IsValid();
-            if (!tight)
-                bbox = obj->BoundingBox();
+            // Director manifests record this box as evidence, and /director/prepare
+            // must read the same one: both use the shared reader.
+            const ObjectBounds bounds = combined.Add(*obj);
+            const ON_BoundingBox& bbox = bounds.box;
+            WriteBoundsQuality(info, bounds);
             if (bbox.IsValid())
             {
                 info["bbox"]["min"] = { bbox.Min().x, bbox.Min().y, bbox.Min().z };
                 info["bbox"]["max"] = { bbox.Max().x, bbox.Max().y, bbox.Max().z };
-                info["bboxMethod"] = tight ? "tight_object" : "loose_fallback";
-                defBbox.Union(bbox);
             }
             else
             {
-                info["bboxMethod"] = "unavailable";
+                info["bbox"] = nullptr;
             }
 
             if (includeGeometry)
@@ -3564,6 +3565,7 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
         wr.success = true;
         wr.data["blockName"] = blockName;
         wr.data["objectCount"] = static_cast<int>(objects.size());
+        const ON_BoundingBox& defBbox = combined.Box();
         if (defBbox.IsValid())
         {
             wr.data["bbox"]["min"] = { defBbox.Min().x, defBbox.Min().y, defBbox.Min().z };
@@ -3573,6 +3575,7 @@ void HandleBlockObjectsDetailed(const httplib::Request& req, httplib::Response& 
         {
             wr.data["bbox"] = nullptr;
         }
+        combined.WriteTo(wr.data);
         wr.data["objects"] = std::move(objects);
         return wr;
     });
@@ -4638,14 +4641,6 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         if (!pDef)
             throw std::runtime_error("Block definition lookup failed");
 
-        const int nullObjectCount = CountNullDefinitionObjects(pDef);
-        if (nullObjectCount > 0)
-        {
-            throw std::runtime_error(
-                "Block definition '" + name + "' contains " + std::to_string(nullObjectCount) +
-                " null object slot(s) and cannot be rebased safely");
-        }
-
         const ON_InstanceDefinition::IDEF_UPDATE_TYPE updateType = pDef->InstanceDefinitionType();
         if (updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
             updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
@@ -4654,7 +4649,13 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
                 "Block definition '" + name + "' is linked. Rebase only supports embedded definitions");
         }
 
-        const ON_BoundingBox bboxBefore = GetBlockDefinitionBoundingBox(pDef);
+        const CombinedBounds before = ReadDefinitionBounds(pDef);
+        if (before.Inexact())
+            throw std::invalid_argument(
+                "Block definition '" + name + "' cannot be rebased, because " + before.Describe() +
+                ". The anchor would be a guess. Nothing was changed. rhino_block_objects_detailed "
+                "shows these objects; fix or remove them, then retry");
+        const ON_BoundingBox& bboxBefore = before.Box();
         if (!bboxBefore.IsValid())
             throw std::invalid_argument(
                 "Block definition '" + name + "' has no valid geometry bounding box to rebase");
@@ -4693,6 +4694,13 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
             return wr;
         }
 
+        // Refuse geometry types we can't safely materialize into the document
+        // (nested blocks, SubD, text, etc.) in a dry run too: it must not
+        // promise what execute then refuses.
+        const std::string materializeCheck = CheckDefinitionMaterializability(pDef);
+        if (!materializeCheck.empty())
+            throw std::invalid_argument(materializeCheck);
+
         const ON_BoundingBox bboxAfter = TranslateBoundingBox(bboxBefore, definitionDelta);
         const ON_3dVector instanceCompensation = -definitionDelta;
 
@@ -4713,15 +4721,10 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         wr.data["bboxBefore"] = BoundingBoxToJsonRounded(bboxBefore);
         wr.data["bboxAfter"] = BoundingBoxToJsonRounded(bboxAfter);
         wr.data["preservesWorldGeometry"] = (nestedUseCount == 0);
+        before.WriteTo(wr.data);
 
         if (dryRun)
             return wr;
-
-        // Pre-flight: reject definitions containing geometry types we can't
-        // safely materialize into the document (ON_InstanceRef, SubD, text, etc.)
-        const std::string materializeCheck = CheckDefinitionMaterializability(pDef);
-        if (!materializeCheck.empty())
-            throw std::invalid_argument(materializeCheck);
 
         // Everything from here is wrapped in a single undo record so that
         // all of the helper's mutations — geometry rewrite, basePoint
@@ -4738,8 +4741,9 @@ void HandleBlockRebase(const httplib::Request& req, httplib::Response& res)
         const CRhinoInstanceDefinition* pUpdatedDef =
             pDoc->m_instance_definition_table[idefIndex];
         wr.data["recreatedInstanceCount"] = shift.directInstancesCompensated;
-        wr.data["bboxAfter"] = BoundingBoxToJsonRounded(
-            GetBlockDefinitionBoundingBox(pUpdatedDef));
+        const CombinedBounds after = ReadDefinitionBounds(pUpdatedDef);
+        wr.data["bboxAfter"] = BoundingBoxToJsonRounded(after.Box());
+        after.WriteTo(wr.data);
 
         if (verbose)
         {
@@ -5009,7 +5013,13 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
         ON_SimpleArray<const CRhinoInstanceObject*> leafDocRefs;
         pLeafDef->GetReferences(leafDocRefs);
 
-        const ON_BoundingBox leafBbox = GetBlockDefinitionBoundingBox(pLeafDef);
+        const CombinedBounds leafBounds = ReadDefinitionBounds(pLeafDef);
+        if (leafBounds.Inexact())
+            throw std::invalid_argument(
+                "Block definition '" + name + "' cannot be rebased, because " + leafBounds.Describe() +
+                ". The anchor would be a guess. Nothing was changed. rhino_block_objects_detailed "
+                "shows these objects; fix or remove them, then retry");
+        const ON_BoundingBox& leafBbox = leafBounds.Box();
         if (!leafBbox.IsValid())
             throw std::invalid_argument(
                 "Block definition '" + name + "' has no valid geometry bounding box");
@@ -5128,6 +5138,7 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
             WriteResult wr;
             wr.success = true;
             wr.data = PlanToJson(plan, verbose);
+            leafBounds.WriteTo(wr.data);
             wr.data["dryRun"] = true;
             wr.data["executed"] = false;
             return wr;
@@ -5210,12 +5221,13 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
 
         // Re-read leaf bbox after mutation
         const CRhinoInstanceDefinition* pLeafAfter = pDoc->m_instance_definition_table[leafDefIndex];
-        if (pLeafAfter)
-            plan.leafBboxAfter = GetBlockDefinitionBoundingBox(pLeafAfter);
+        const CombinedBounds after = ReadDefinitionBounds(pLeafAfter);
+        plan.leafBboxAfter = after.Box();
 
         WriteResult wr;
         wr.success = true;
         wr.data = PlanToJson(plan, verbose);
+        after.WriteTo(wr.data);
         wr.data["dryRun"] = false;
         wr.data["executed"] = true;
         wr.data["summary"]["totalNestedRefsCompensated"] = totalNestedRefsCompensated;
@@ -5613,7 +5625,7 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             // Iterate constituent objects
             int objectCount = pDef->ObjectCount();
             std::map<std::string, int> typeHistogram;
-            ON_BoundingBox aggBbox = ON_BoundingBox::EmptyBoundingBox;
+            CombinedBounds combined;
             double totalArea = 0;
             double totalVolume = 0;
             int areaMeasuredCount = 0;
@@ -5626,23 +5638,21 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             for (int i = 0; i < objectCount; ++i)
             {
                 const CRhinoObject* obj = pDef->Object(i);
-                if (!obj) continue;
 
                 // Type histogram
-                std::string typeName = GetObjectTypeName(obj);
-                typeHistogram[typeName]++;
+                if (obj)
+                    typeHistogram[GetObjectTypeName(obj)]++;
 
+                if (!obj || !obj->Geometry())
+                {
+                    combined.AddMissing(i, obj);
+                    continue;
+                }
                 const ON_Geometry* geom = obj->Geometry();
-                if (!geom) continue;
 
-                // Bbox union — use tight bounds for representation-independent comparison.
-                // Object-level GetTightBoundingBox includes instance transforms for
-                // nested block refs; geometry-level would miss them.
-                ON_BoundingBox objBbox;
-                if (!obj->GetTightBoundingBox(objBbox) || !objBbox.IsValid())
-                    objBbox = obj->BoundingBox();
-                if (objBbox.IsValid())
-                    aggBbox.Union(objBbox);
+                // Bbox union — the visible geometry, so that definitions compare equal
+                // whatever their representation. Nested block refs are included.
+                combined.Add(*obj);
 
                 // Brep area/volume (matching GeometryHandler.cpp pattern)
                 if (const ON_Brep* brep = ON_Brep::Cast(geom))
@@ -5697,6 +5707,7 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             // Shape metrics from aggregate bbox
             nlohmann::json metricsJson = nullptr;
             std::string shapeClass = "unknown";
+            const ON_BoundingBox& aggBbox = combined.Box();
             if (aggBbox.IsValid())
             {
                 std::array<double, 3> bmin = {
@@ -5756,6 +5767,7 @@ void HandleBlockCompare(const httplib::Request& req, httplib::Response& res)
             {
                 defJson["bbox"] = nullptr;
             }
+            combined.WriteTo(defJson);
 
             defJson["typeHistogram"] = typeHistogram;
             defJson["totalArea"] = hasAnyArea ? nlohmann::json(RoundTo(totalArea, 4)) : nlohmann::json(nullptr);

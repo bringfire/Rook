@@ -327,6 +327,8 @@ def save_local_snapshot(
             item["area"] = rec.shape.area
             item["volume"] = rec.shape.volume
             item["edgeLength"] = rec.shape.edge_length
+            if rec.bbox_method:
+                item["bboxMethod"] = rec.bbox_method
         if rec.block_name:
             item["blockName"] = rec.block_name
         obb_ext = _parse_obb_extents(rec.obb_extents)
@@ -448,6 +450,7 @@ def load_local_snapshot(path: Path) -> tuple[list[CanonicalSnapshotRecord], dict
                 geometry_hash=item.get("geometryHash"),
                 bake_object_guid=normalize_uuid_str(item.get("bakeObjectGuid")),
                 user_strings=dict(item.get("userStrings") or {}),
+                bbox_method=str(item.get("bboxMethod") or ""),
                 **topo_fields,
             )
         )
