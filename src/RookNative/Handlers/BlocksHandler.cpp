@@ -882,6 +882,9 @@ struct StagedDefinition
     int                                        index = -1;
     std::string                                name;
     std::vector<std::unique_ptr<CRhinoObject>> members;
+
+    // For a parent: where its references to the leaf have to end up.
+    std::vector<std::pair<int, ON_Xform>>      references;
 };
 
 struct StagedInstance
@@ -889,6 +892,11 @@ struct StagedInstance
     ON_UUID     id = ON_nil_uuid;
     ON_Xform    xformAfter;
     ON_3dVector move;  // In the model's coordinates
+
+    // What to keep, read before the first change
+    bool hasHistory = false;
+    bool copiedHistory = false;
+    int  selected = 0;
 };
 
 struct StagedRebase
@@ -978,8 +986,12 @@ static StagedDefinition StageDefinition(
                 std::to_string(i) + ". Nothing was changed");
         // What the reference shows stays where it is, so its mapping does too.
         if (isLeafRef)
+        {
             copy->Attributes().m_rendering_attributes.m_mappings =
                 member->Attributes().m_rendering_attributes.m_mappings;
+            staged.references.push_back({ i,
+                nested->InstanceXform() * ON_Xform::TranslationTransformation(compensation) });
+        }
         staged.members.push_back(std::move(copy));
     }
     return staged;
@@ -989,17 +1001,57 @@ static StagedDefinition StageDefinition(
 static void CommitDefinition(CRhinoDoc* pDoc, StagedDefinition& staged)
 {
     ON_SimpleArray<const CRhinoObject*> members;
+    std::vector<unsigned int> serials;
     for (const auto& member : staged.members)
+    {
         members.Append(member.get());
+        serials.push_back(member->RuntimeSerialNumber());
+    }
+    // In spite of its name, bQuiet = true lets message boxes pop up, says the SDK.
     const bool ok = pDoc->m_instance_definition_table.ModifyInstanceDefinitionGeometry(
-        staged.index, members, /*bQuiet*/ true);
-    // Rhino takes over objects that were in no document; they are in this one
-    // from then on, and freeing them here would free them twice.
-    for (auto& member : staged.members)
-        if (member->Document()) member.release();
+        staged.index, members, /*bQuiet*/ false);
+    // Rhino takes over objects that were in no document, and freeing them here
+    // would free them twice. It finds an object by its serial number only once
+    // it is in a document. Those of a call it refuses stay ours (tried with a
+    // block that would contain itself and with a definition that is not there).
+    for (size_t i = 0; i < serials.size(); ++i)
+        if (CRhinoObject::FromRuntimeSerialNumber(pDoc->RuntimeSerialNumber(), serials[i]))
+            staged.members[i].release();
     staged.members.clear();
     if (!ok)
         throw std::runtime_error("Rhino did not accept the new geometry of definition '" + staged.name + "'");
+}
+
+static bool IsSameTransform(const ON_Xform& actual, const ON_Xform& expected)
+{
+    for (int i = 0; i < 16; ++i)
+    {
+        const double value = expected[i / 4][i % 4];
+        if (!(std::abs(actual[i / 4][i % 4] - value) <= 1e-9 * (std::max)(1.0, std::abs(value))))
+            return false;
+    }
+    return true;
+}
+
+// Read back that a parent holds its references to the leaf, each where it has
+// to be.
+static void RequireReferences(CRhinoDoc* pDoc, const StagedDefinition& parent, int leafIndex)
+{
+    const CRhinoInstanceDefinition* pDef = pDoc->m_instance_definition_table[parent.index];
+    size_t found = 0;
+    bool same = pDef != nullptr;
+    for (int i = 0; same && i < pDef->ObjectCount(); ++i)
+    {
+        const CRhinoInstanceObject* nested = CRhinoInstanceObject::Cast(pDef->Object(i));
+        if (!nested || !nested->InstanceDefinition() || nested->InstanceDefinition()->Index() != leafIndex)
+            continue;
+        same = found < parent.references.size() && parent.references[found].first == i &&
+            IsSameTransform(nested->InstanceXform(), parent.references[found].second);
+        ++found;
+    }
+    if (!same || found != parent.references.size())
+        throw std::runtime_error("the nested blocks of definition '" + parent.name +
+            "' are not where they should be after the change");
 }
 
 // Move an instance and keep its id, selection, groups, mapping and history.
@@ -1010,18 +1062,15 @@ static void MoveInstance(CRhinoDoc* pDoc, const StagedInstance& staged)
     if (!old)
         throw std::runtime_error(label + " is no longer in the document");
     const CRhinoObjectAttributes attributes = old->Attributes();
-    const bool hasHistory = old->HistoryRecord() != nullptr;
-    const bool copiedHistory = old->CopyHistoryOnReplace();
-    const int selected = old->IsSelected();
 
-    if (hasHistory)
+    if (staged.hasHistory)
         old->SetCopyHistoryOnReplace(true);
     CRhinoObjRef ref(pDoc->RuntimeSerialNumber(), staged.id);
     const CRhinoObject* moved = pDoc->TransformObject(
         ref, ON_Xform::TranslationTransformation(staged.move),
         /*bDeleteOriginal*/ true, /*bIgnoreModes*/ true, /*bAddTransformHistory*/ false);
-    if (hasHistory)
-        old->SetCopyHistoryOnReplace(copiedHistory);
+    if (staged.hasHistory)
+        old->SetCopyHistoryOnReplace(staged.copiedHistory);
     if (!moved)
         throw std::runtime_error("Rhino could not move " + label);
 
@@ -1039,18 +1088,13 @@ static void MoveInstance(CRhinoDoc* pDoc, const StagedInstance& staged)
     if (!now || now->Attributes().m_uuid != staged.id)
         throw std::runtime_error(label + " lost its id");
     if (now->HistoryRecord())
-        now->SetCopyHistoryOnReplace(copiedHistory);
-    if ((now->HistoryRecord() != nullptr) != hasHistory)
+        now->SetCopyHistoryOnReplace(staged.copiedHistory);
+    if ((now->HistoryRecord() != nullptr) != staged.hasHistory)
         throw std::runtime_error(label + " lost its history");
-    if (now->IsSelected() != selected)
-        const_cast<CRhinoInstanceObject*>(now)->Select(selected != 0, true, selected == 2);
-    const ON_Xform& xform = now->InstanceXform();
-    for (int i = 0; i < 16; ++i)
-    {
-        const double expected = staged.xformAfter[i / 4][i % 4];
-        if (std::abs(xform[i / 4][i % 4] - expected) > 1e-9 * (std::max)(1.0, std::abs(expected)))
-            throw std::runtime_error(label + " did not get the transform it needs");
-    }
+    if (now->IsSelected() != staged.selected)
+        const_cast<CRhinoInstanceObject*>(now)->Select(staged.selected != 0, true, staged.selected == 2);
+    if (!IsSameTransform(now->InstanceXform(), staged.xformAfter))
+        throw std::runtime_error(label + " did not get the transform it needs");
 }
 
 static StagedRebase StageRebase(
@@ -1094,21 +1138,44 @@ static StagedRebase StageRebase(
         entry.id = inst->Attributes().m_uuid;
         entry.move = inst->InstanceXform() * compensation;
         entry.xformAfter = inst->InstanceXform() * ON_Xform::TranslationTransformation(compensation);
+        entry.hasHistory = inst->HistoryRecord() != nullptr;
+        entry.copiedHistory = inst->CopyHistoryOnReplace();
+        entry.selected = inst->IsSelected();
         staged.instances.push_back(entry);
     }
     return staged;
 }
 
 // Everything a rebase changes, in a form that is equal only if it is unchanged.
-static std::string DescribeRebaseState(
+struct RebaseState
+{
+    std::string                        text;
+    std::vector<ON_3dmObjectAttributes> attributes;
+
+    bool operator==(const RebaseState& other) const
+    {
+        return text == other.text && attributes == other.attributes;
+    }
+};
+
+static RebaseState ReadRebaseState(
     CRhinoDoc* pDoc, const std::vector<int>& definitions, const std::vector<StagedInstance>& instances)
 {
+    RebaseState state;
     std::ostringstream out;
     out << std::hexfloat;
     auto writeXform = [&out](const ON_Xform& xform)
     {
         for (int i = 0; i < 16; ++i)
             out << ' ' << xform[i / 4][i % 4];
+    };
+    // Attributes compare by layer, groups, name, mapping, page and so on, but
+    // not by user strings.
+    auto writeAttributes = [&out, &state](const ON_3dmObjectAttributes& attributes)
+    {
+        state.attributes.push_back(attributes);
+        out << ' ' << SerializeAttributeUserStrings(attributes).dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
     };
     for (const int index : definitions)
     {
@@ -1123,9 +1190,14 @@ static std::string DescribeRebaseState(
             if (!member || !member->Geometry()) { out << " none\n"; continue; }
             out << ' ' << UuidToString(member->Attributes().m_uuid);
             if (const CRhinoInstanceObject* nested = CRhinoInstanceObject::Cast(member))
+            {
                 writeXform(nested->InstanceXform());
+                const CRhinoInstanceDefinition* shown = nested->InstanceDefinition();
+                out << ' ' << (shown ? shown->Index() : -1);
+            }
             else
                 out << ' ' << member->Geometry()->DataCRC(0);
+            writeAttributes(member->Attributes());
             out << '\n';
         }
     }
@@ -1135,8 +1207,9 @@ static std::string DescribeRebaseState(
         out << "instance " << UuidToString(entry.id);
         if (!inst || inst->IsDeleted()) { out << " missing\n"; continue; }
         writeXform(inst->InstanceXform());
-        out << ' ' << inst->Attributes().Mode() << ' ' << inst->IsSelected()
-            << ' ' << (inst->HistoryRecord() != nullptr) << '\n';
+        out << ' ' << inst->IsSelected() << ' ' << (inst->HistoryRecord() != nullptr);
+        writeAttributes(inst->Attributes());
+        out << '\n';
     }
     int objects = 0;
     CRhinoObjectIterator it(*pDoc, CRhinoObjectIterator::undeleted_objects,
@@ -1144,7 +1217,8 @@ static std::string DescribeRebaseState(
     for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
         ++objects;
     out << "objects " << objects;
-    return out.str();
+    state.text = out.str();
+    return state;
 }
 
 // Returns the box of the rebased definition, read back. Throws RebaseFailed
@@ -1154,7 +1228,11 @@ static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const
     std::vector<int> definitions{ rebase.leaf.index };
     for (const auto& parent : rebase.parents)
         definitions.push_back(parent.index);
-    const std::string before = DescribeRebaseState(pDoc, definitions, rebase.instances);
+
+    // Rhino can handle window messages during a change. A request let in by one
+    // would write into this undo record, and be undone with it.
+    DispatchDrainSuspension noOtherRequests;
+    const RebaseState before = ReadRebaseState(pDoc, definitions, rebase.instances);
 
     UndoTransaction transaction(pDoc, undoName);
     try
@@ -1169,6 +1247,8 @@ static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const
             MoveInstance(pDoc, instance);
         for (auto& parent : rebase.parents)
             CommitDefinition(pDoc, parent);
+        for (const auto& parent : rebase.parents)
+            RequireReferences(pDoc, parent, rebase.leaf.index);
 
         const CombinedBounds after = ReadDefinitionBounds(
             pDoc->m_instance_definition_table[rebase.leaf.index]);
@@ -1185,11 +1265,12 @@ static CombinedBounds ExecuteRebase(CRhinoDoc* pDoc, StagedRebase& rebase, const
     }
     catch (const std::exception& ex)
     {
-        const bool restored = transaction.RollBack() && DescribeRebaseState(
+        const bool restored = transaction.RollBack() && ReadRebaseState(
             pDoc, definitions, rebase.instances) == before;
         pDoc->Redraw();
         throw RebaseFailed(std::string("The rebase failed: ") + ex.what() + (restored
-            ? ". Everything was restored to how it was before the rebase"
+            ? ". Everything was restored to how it was before the rebase, but what was undone before "
+              "it can no longer be redone"
             : ". The document could NOT be fully restored. Check this block, its parents and its "
               "instances, or reopen the file, before going on"), restored);
     }
@@ -4843,24 +4924,41 @@ static std::vector<ParentRefEntry> FindDirectParentDefinitions(
 
 // Compute a stable hash over the plan for dry-run / execute verification.
 static std::string ComputeRecursivePlanHash(
+    CRhinoDoc* pDoc,
     const std::string& leafName,
     const std::vector<ParentRefEntry>& parents,
     const ON_3dVector& translation,
-    int directDocumentInstanceCount)
+    const ON_SimpleArray<const CRhinoInstanceObject*>& directInstances)
 {
-    // Build a deterministic string: leaf + sorted parents with counts + direct instances + translation
+    // Build a deterministic string: leaf + sorted parents with their members +
+    // direct instances + translation. Ids, because counts stay equal when one
+    // object replaces another.
     std::string input = leafName + "|";
 
     std::vector<std::string> parentKeys;
     parentKeys.reserve(parents.size());
     for (const auto& p : parents)
-        parentKeys.push_back(p.parentDefName + ":" + std::to_string(p.nestedRefsToLeaf));
+    {
+        std::string key = p.parentDefName + ":" + std::to_string(p.nestedRefsToLeaf);
+        const CRhinoInstanceDefinition* pParent = pDoc->m_instance_definition_table[p.parentDefIndex];
+        for (int i = 0; pParent && i < pParent->ObjectCount(); ++i)
+            if (const CRhinoObject* member = pParent->Object(i))
+                key += "," + UuidToString(member->Attributes().m_uuid);
+        parentKeys.push_back(std::move(key));
+    }
     std::sort(parentKeys.begin(), parentKeys.end());
 
     for (const auto& k : parentKeys)
         input += k + ";";
 
-    input += "|di=" + std::to_string(directDocumentInstanceCount);
+    std::vector<std::string> instanceIds;
+    for (int i = 0; i < directInstances.Count(); ++i)
+        if (const CRhinoInstanceObject* instance = directInstances[i])
+            instanceIds.push_back(UuidToString(instance->Attributes().m_uuid));
+    std::sort(instanceIds.begin(), instanceIds.end());
+    input += "|di=" + std::to_string(directInstances.Count());
+    for (const auto& id : instanceIds)
+        input += "," + id;
 
     input += "|" + std::to_string(translation.x) + ","
                  + std::to_string(translation.y) + ","
@@ -5012,7 +5110,8 @@ void HandleBlockRebaseRecursive(const httplib::Request& req, httplib::Response& 
         plan.leafObjectCount = pLeafDef->ObjectCount();
         plan.parentDefinitions = std::move(parentDefs);
         plan.directDocumentInstances = leafDocRefs.Count();
-        plan.planHash = ComputeRecursivePlanHash(name, plan.parentDefinitions, definitionDelta, leafDocRefs.Count());
+        plan.planHash = ComputeRecursivePlanHash(
+            pDoc, name, plan.parentDefinitions, definitionDelta, leafDocRefs);
 
         // ─── Preflight validation ────────────────────────────────
 

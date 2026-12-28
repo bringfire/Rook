@@ -68,6 +68,9 @@ inline bool SafeDocRedo(CRhinoDoc* pDoc)
 // An undo record that is taken back unless it is committed. UndoScope only
 // closes its record, so a change that fails halfway stays in the document.
 //
+// Closing a record that holds something clears the user's list of steps to
+// redo, as every edit does. So a change that is taken back costs them too.
+//
 //     UndoTransaction transaction(pDoc, L"...");   // throws if undo is unavailable
 //     try { ...change the document...; transaction.Commit(); }
 //     catch (...) { const bool restored = transaction.RollBack(); ... }

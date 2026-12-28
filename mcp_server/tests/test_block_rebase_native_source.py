@@ -60,7 +60,19 @@ def test_the_definition_takes_over_the_staged_objects() -> None:
     # ModifyInstanceDefinitionGeometry adopts objects that are in no document.
     # Freeing one afterwards is a double free, which crashed Rhino.
     body = _body("static void CommitDefinition(")
-    _in_order(body, "ModifyInstanceDefinitionGeometry(", "if (member->Document()) member.release();", "if (!ok) throw")
+    # Rhino does not say what happens to them when it refuses, so they are
+    # looked up by a number taken before the call, never through the pointer.
+    _in_order(
+        body,
+        "serials.push_back(member->RuntimeSerialNumber());",
+        "ModifyInstanceDefinitionGeometry(",
+        "CRhinoObject::FromRuntimeSerialNumber(",
+        ".release();",
+        "if (!ok) throw",
+    )
+    assert "member->Document()" not in body
+    # The SDK header: with TRUE, message boxes pop up.
+    assert "/*bQuiet*/ false" in body and "/*bQuiet*/ true" not in body
 
 
 @pytest.mark.parametrize("signature", ROUTES)
@@ -92,17 +104,20 @@ def test_a_failed_rebase_is_undone_and_checked() -> None:
     body = _body("static CombinedBounds ExecuteRebase(")
     _in_order(
         body,
-        "const std::string before = DescribeRebaseState(",
+        # Nothing else may write into the record, or be undone with it.
+        "DispatchDrainSuspension",
+        "const RebaseState before = ReadRebaseState(",
         "UndoTransaction transaction(",
         "try {",
         "CommitDefinition(pDoc, rebase.leaf);",
         "UpdateDefinitionBasePoint(",
         "MoveInstance(",
         "CommitDefinition(pDoc, parent);",
+        "RequireReferences(pDoc, parent,",
         "ReadDefinitionBounds(",
         "transaction.Commit();",
         "catch (const std::exception& ex)",
-        "transaction.RollBack() && DescribeRebaseState(",
+        "transaction.RollBack() && ReadRebaseState(",
         "== before",
         "throw RebaseFailed(",
     )
@@ -111,6 +126,33 @@ def test_a_failed_rebase_is_undone_and_checked() -> None:
         assert "catch (const RebaseFailed& ex)" in handler, signature
     report = _body("static WriteResult RebaseFailure(")
     assert 'wr.data["restored"] = ex.restored;' in report
+
+
+def test_restored_covers_the_attributes_too() -> None:
+    state = _body("static RebaseState ReadRebaseState(")
+    # Of the members and of the instances: layer, groups, name, mapping, page
+    # and the rest. The comparison of attributes leaves out user strings.
+    assert state.count("attributes.push_back(") == 1
+    assert state.count("writeAttributes(") == 2
+    assert "SerializeAttributeUserStrings(" in state
+    # A member can hold the right transform and show another definition.
+    assert "nested->InstanceDefinition()" in state
+
+
+def test_the_references_in_the_parents_are_read_back() -> None:
+    stage = _body("static StagedDefinition StageDefinition(")
+    assert "staged.references.push_back(" in stage
+    check = _body("static void RequireReferences(")
+    for part in ("ObjectCount()", "InstanceDefinition()->Index()", "InstanceXform()"):
+        assert part in check, part
+
+
+def test_the_plan_hash_names_what_the_plan_changes() -> None:
+    # Counts alone stay equal when one member or instance replaces another.
+    body = _body("static std::string ComputeRecursivePlanHash(")
+    assert "->Object(i)->Attributes().m_uuid" in body or "member->Attributes().m_uuid" in body
+    assert "instance->Attributes().m_uuid" in body
+    assert "std::sort(instanceIds.begin(), instanceIds.end());" in body
 
 
 def test_a_rollback_can_only_undo_its_own_record() -> None:
@@ -135,6 +177,11 @@ def test_instances_keep_their_identity_and_state() -> None:
     assert "ModifyObjectAttributes(" in body
     for kept in ("m_uuid", "HistoryRecord()", "IsSelected()", "InstanceXform()"):
         assert kept in body, kept
+    # What to keep is read before the first change, which may already alter it.
+    stage = _body("static StagedRebase StageRebase(")
+    for state in ("entry.hasHistory =", "entry.copiedHistory =", "entry.selected ="):
+        assert state in stage, state
+    assert "old->IsSelected()" not in body and "old->CopyHistoryOnReplace()" not in body
 
 
 @pytest.mark.asyncio
