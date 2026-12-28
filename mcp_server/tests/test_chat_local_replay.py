@@ -388,6 +388,27 @@ def test_a_busy_lock_asks_the_user_to_try_again(tmp_path, monkeypatch):
     assert "secret-value" not in str(refused.value) and kept.exists()
 
 
+def test_a_lock_that_cannot_be_cleared_is_named(tmp_path, monkeypatch):
+    """It is old enough to be removed, but may not be: then trying again never helps."""
+    config, locks, kept = _set_aside(tmp_path, monkeypatch)
+    held, rename = config_lock_path(config / "models.json", locks), os.rename
+    held.mkdir(parents=True, exist_ok=True)
+    old = time.time() - 60
+    os.utime(held, (old, old))
+
+    def denied(source, target):
+        if Path(source) == held:
+            raise PermissionError(13, "denied", str(source))
+        return rename(source, target)
+
+    monkeypatch.setattr(os, "rename", denied)
+    with pytest.raises(local_replay.SettingsNotChecked) as refused:
+        local_replay.refuse_set_aside_settings(config, locks, wait_seconds=0.1)
+    message = str(refused.value)
+    assert str(held) in message and "If that does not help" in message and "access" in message
+    assert "delete" not in message and held.is_dir() and kept.exists()
+
+
 def test_nothing_is_deleted_without_the_lock(tmp_path):
     config, locks = _config(tmp_path, {})
     kept = config / f".models-{'a' * 32}.0.old"

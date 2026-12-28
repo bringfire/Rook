@@ -310,7 +310,11 @@ def refuse_set_aside_settings(config_dir: Path, lock_dir: Path, *, wait_seconds:
             exc.filename or config_dir,
         ) from None
     if not finished:
-        raise SettingsNotChecked("They may be in use right now. Try again in a moment.", config_dir)
+        raise SettingsNotChecked(
+            "They may be in use right now. Try again in a moment. If that does not help, check that you have access "
+            "to this lock folder.",
+            config_lock_path(config_dir / "models.json", lock_dir),
+        )
     if conflicts:
         raise SettingsSetAside(config_dir, conflicts, missing=current is None)
 
