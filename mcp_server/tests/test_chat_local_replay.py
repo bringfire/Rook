@@ -314,7 +314,7 @@ def test_newer_settings_that_were_set_aside_are_reported_until_the_user_decides(
         with pytest.raises(local_replay.SettingsSetAside) as refused:
             local_replay.refuse_set_aside_settings(config, locks)
         assert kept.name in str(refused.value) and str(config) in str(refused.value)
-        assert "secret-value" not in str(refused.value) and "1234" not in str(refused.value)
+        assert "secret-value" not in str(refused.value) and "127.0.0.1:1234" not in str(refused.value)
         assert len(str(refused.value).encode("utf-8")) <= 1024  # longer messages lose their end in the panel
     assert "secret-value" in kept.read_text(encoding="utf-8")
 
@@ -429,18 +429,87 @@ def test_the_kept_version_can_be_the_older_one(tmp_path, monkeypatch):
     message = str(refused.value)
     assert "cannot tell which is newer" in message and "newer version" not in message
     assert "ompare" in message and "copy" in message and kept.name in message
+    assert "delete these .models-*.old files" in message  # and no other .old file, such as models.json.old
 
 
-@pytest.mark.parametrize("count", [2, 5, 8])
-def test_no_kept_version_is_left_out_silently(tmp_path, count):
-    config = tmp_path / ("x" * 150)
+@pytest.mark.parametrize("folder", ["plain", "\u8a2d" * 60])
+@pytest.mark.parametrize("count", [2, 8, 30])
+def test_no_kept_version_is_left_out_silently(tmp_path, count, folder):
+    (tmp_path / folder).mkdir()
+    config, locks = _config(tmp_path / folder, {})
     names = [f".models-{number:032x}.0.old" for number in range(count)]
-    message = str(local_replay.SettingsSetAside(config, names))
+    for number, name in enumerate(names):
+        (config / name).write_text(json.dumps({"providers": {"p": number}}), encoding="utf-8")
+    with pytest.raises(local_replay.SettingsSetAside) as refused:
+        local_replay.refuse_set_aside_settings(config, locks)
+    message = str(refused.value)
     named = [name for name in names if name in message]
-    assert len(named) == min(count, 5)
-    assert ("3 more" in message) == (count == 8)
-    assert "last saved first" not in message
+    assert named and (len(named) == count or f"{count - len(named)} more" in message)
     assert len(message.encode("utf-8")) <= 1024
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_long_folder_name_does_not_cut_off_the_instructions(missing):
+    from rook.agent.chat.server import _bounded_text
+
+    names = [f".models-{number:032x}.0.old" for number in range(5)]
+    for length in (170, 400):  # the second does not fit at all
+        config = Path("C:/Users") / ("\u8a2d" * length) / "prime-config"
+        shown = _bounded_text(local_replay.SettingsSetAside(config, names, missing=missing))
+        assert "open the conversation again" in shown
+        assert ("truncated" in shown) == (length == 400)
+
+
+def test_a_version_set_aside_during_a_check_without_the_lock_stops_the_conversation(tmp_path, monkeypatch):
+    config, locks = _config(tmp_path, {})
+    harmless, conflict = (config / f".models-{letter * 32}.0.old" for letter in "ab")
+    harmless.write_bytes((config / "models.json").read_bytes())
+    config_lock_path(config / "models.json", locks).mkdir(parents=True)
+    compare = local_replay._nothing_lost
+
+    def meanwhile(*args):
+        result = compare(*args)
+        conflict.write_text('{"providers": {"p": {}}}', encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(local_replay, "_nothing_lost", meanwhile)
+    with pytest.raises(local_replay.SettingsNotChecked, match="[Tt]ry again"):
+        local_replay.refuse_set_aside_settings(config, locks, wait_seconds=0.1)
+
+
+@pytest.mark.parametrize("name", ["models.json", f".models-{'a' * 32}.0.old"])
+@pytest.mark.parametrize("looks_gone", [False, True])
+def test_a_file_that_cannot_be_read_is_not_a_different_version(tmp_path, monkeypatch, name, looks_gone):
+    config, locks = _config(tmp_path, {})
+    kept = config / f".models-{'a' * 32}.0.old"
+    kept.write_bytes((config / "models.json").read_bytes())
+    read = Path.read_bytes
+
+    def denied(self):
+        if self.name == name:
+            raise PermissionError(13, "denied", str(self))
+        return read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    if looks_gone:  # what this answers when it has no access either
+        monkeypatch.setattr(os.path, "lexists", lambda _path: False)
+    with pytest.raises(local_replay.SettingsNotChecked) as refused:
+        local_replay.refuse_set_aside_settings(config, locks)
+    assert str(config / name) in str(refused.value) and "delete" not in str(refused.value)
+    assert kept.exists()
+
+
+def test_the_only_copy_is_never_offered_for_deletion(tmp_path):
+    config, locks = _config(tmp_path, {})
+    kept = config / f".models-{'a' * 32}.0.old"
+    os.replace(config / "models.json", kept)
+    with pytest.raises(local_replay.SettingsSetAside) as refused:
+        local_replay.refuse_set_aside_settings(config, locks)
+    message = str(refused.value)
+    assert "models.json is missing" in message and "Do not delete" in message
+    assert message.count("delete") == 1 and kept.name in message
+    (config / "models.json").write_bytes(kept.read_bytes())  # as the message says
+    local_replay.refuse_set_aside_settings(config, locks)
 
 
 def test_a_version_set_aside_while_waiting_for_the_lock_is_reported(tmp_path):
@@ -525,7 +594,9 @@ def test_a_check_that_fails_does_not_count_as_nothing_kept(tmp_path, monkeypatch
         locks.write_text("not a folder", encoding="utf-8")
     with pytest.raises(local_replay.SettingsNotChecked) as refused:
         local_replay.refuse_set_aside_settings(config, locks)
-    assert str(config) in str(refused.value) and "secret-value" not in str(refused.value)
+    message = str(refused.value)
+    assert str(config if problem == "listing" else locks) in message and "secret-value" not in message
+    assert "Try again" in message and "If that does not help" in message
 
 
 def test_a_link_with_the_name_of_a_kept_version_is_neither_followed_nor_deleted(tmp_path):

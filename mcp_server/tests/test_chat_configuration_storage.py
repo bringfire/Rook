@@ -304,6 +304,13 @@ def test_repair_still_refuses_names_rookchat_never_makes(exposed_store, name):
     assert {p: descriptor(p) for p in before} == before
 
 
+def test_the_file_can_be_run_directly():
+    file = storage().__file__
+    env = dict(os.environ, PYTHONPATH=str(Path(file).parents[3]))
+    result = subprocess.run([sys.executable, file, '--help'], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 and '--repair-permissions' in result.stdout, result.stderr
+
+
 def test_repair_does_not_list_the_folder_behind_a_link(private_parent, tmp_path):
     import _winapi
     s, parent, _ = private_parent

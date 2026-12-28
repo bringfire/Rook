@@ -13,7 +13,7 @@ import os
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from .local_replay import is_set_aside
+from rook.agent.chat.local_replay import is_set_aside  # absolute: this file is also run directly
 
 
 class ConfigurationStorageRefused(RuntimeError):

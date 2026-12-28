@@ -46,7 +46,7 @@ _STALE_LOCK_SECONDS = 10.0  # Prime's own threshold for models.json
 _OWN_LOCK_SECONDS = 8.0  # stop relying on our lock well before Prime may take it over
 _ATTEMPTS = 3
 _SET_ASIDE = re.compile(rf"\.models-[0-9a-f]{{32}}\.[0-{_ATTEMPTS - 1}]\.old")
-_NAMES_SHOWN = 5  # the chat shows 1024 bytes of a message
+_MESSAGE_BYTES = 1024  # the chat server cuts off the rest
 
 
 class SettingsSetAside(RuntimeError):
@@ -54,18 +54,30 @@ class SettingsSetAside(RuntimeError):
 
     code = "settings_set_aside"
 
-    def __init__(self, config_dir: Path, names: list[str]) -> None:
-        kept = ", ".join(names[:_NAMES_SHOWN])
-        if len(names) > _NAMES_SHOWN:
-            kept += f" and {len(names) - _NAMES_SHOWN} more .models-*.old files"
-        super().__init__(
-            "Conversation not started: there are different versions of the model settings, and RookChat "
-            f"cannot tell which is newer. In {config_dir}, compare models.json with {kept}. "
-            "First copy all of them to a private folder outside this one; they can hold keys. "
-            "To use models.json as it is, delete the .old files. "
-            "To use an .old file, copy it over models.json, then delete the .old files. "
-            "Then open the conversation again."
-        )
+    def __init__(self, config_dir: Path, names: list[str], *, missing: bool = False) -> None:
+        if missing:
+            advice = (
+                "models.json is missing, but other versions of it were kept. Do not delete these .models-*.old files: "
+                "one of them can be the only copy of your settings. Compare them if there are several, and copy the "
+                "one you want to models.json in the same folder."
+            )
+        else:
+            advice = (
+                "there are different versions of the model settings, and RookChat cannot tell which is newer. "
+                "First copy models.json and these .models-*.old files to a private folder elsewhere; they can hold "
+                "keys. Then compare them. To use models.json as it is, delete these .models-*.old files. To use one "
+                "of them, copy it over models.json first."
+            )
+        # The names come last and are fitted to the space, so that no advice is ever cut off.
+        for shown in range(len(names), -1, -1):
+            rest = [f"{len(names) - shown} more"] if shown < len(names) else []
+            message = (
+                f"Conversation not started: {advice} Then open the conversation again. "
+                f"Folder: {config_dir}. Files: {', '.join(names[:shown] + rest)}."
+            )
+            if len(message.encode("utf-8", errors="replace")) <= _MESSAGE_BYTES:
+                break
+        super().__init__(message)
 
 
 class SettingsNotChecked(RuntimeError):
@@ -73,9 +85,9 @@ class SettingsNotChecked(RuntimeError):
 
     code = "settings_not_checked"
 
-    def __init__(self, config_dir: Path, reason: str) -> None:
+    def __init__(self, reason: str, path: object) -> None:
         super().__init__(
-            f"Conversation not started, because RookChat could not check the model settings in {config_dir}. {reason}"
+            f"Conversation not started, because RookChat could not check the model settings. {reason} Location: {path}"
         )
 
 
@@ -232,19 +244,26 @@ def _add_flag(document: object) -> bool:
     return changed
 
 
-def _nothing_lost(kept: Path, current: Path) -> bool:
+def _nothing_lost(kept: bytes, current: bytes) -> bool:
     """Whether current holds all that kept does: the same settings, or those with our flag added."""
+    if kept == current:
+        return True
     try:
-        old, new = kept.read_bytes(), current.read_bytes()
-        if old == new:
-            return True
         # Compared as text: in Python 1 == True.
-        document, wanted = _parsed(old), json.dumps(_parsed(new), sort_keys=True)
+        document, wanted = _parsed(kept), json.dumps(_parsed(current), sort_keys=True)
         if json.dumps(document, sort_keys=True) == wanted:
             return True
         return _add_flag(document) and json.dumps(document, sort_keys=True) == wanted
-    except (OSError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return False
+
+
+def _read(path: Path) -> bytes | None:
+    """None only if there is no such file. Any other failure is not an answer, and raises."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def _set_aside(config_dir: Path) -> list[Path]:
@@ -257,41 +276,43 @@ def _set_aside(config_dir: Path) -> list[Path]:
 def refuse_set_aside_settings(config_dir: Path, lock_dir: Path, *, wait_seconds: float = 1.0) -> None:
     """Raise SettingsSetAside while a kept version holds settings that models.json does not.
 
-    Raise SettingsNotChecked if that cannot be found out now.
+    Return only if the check was finished: with the lock, or, if that is busy, when the kept
+    versions stayed the same and all are harmless. Otherwise raise SettingsNotChecked.
     """
-    current = config_dir / "models.json"
     conflicts = []
     try:
         if not _set_aside(config_dir):
             return
         # Another conversation may be replacing the file right now, and its .old then exists for
         # an instant only. With the lock, whatever is there was left behind.
-        with _config_lock(current, lock_dir, wait_seconds) as held:
-            for path in _set_aside(config_dir):
-                try:
-                    regular = stat.S_ISREG(path.lstat().st_mode)
-                except FileNotFoundError:
+        with _config_lock(config_dir / "models.json", lock_dir, wait_seconds) as held:
+            found = _set_aside(config_dir)
+            current = _read(config_dir / "models.json")
+            for path in found:
+                with contextlib.suppress(FileNotFoundError):
+                    if not stat.S_ISREG(path.lstat().st_mode):  # not made by RookChat: neither follow nor delete it
+                        raise SettingsNotChecked(
+                            "This is not a regular file. Move it elsewhere, then open the conversation again.", path
+                        )
+                kept = _read(path)
+                if kept is None:  # gone meanwhile
                     continue
-                if not regular:  # never made by RookChat, so neither followed nor deleted
-                    raise SettingsNotChecked(
-                        config_dir,
-                        f"{path.name} is not a regular file. Move it out of that folder, then open the conversation again.",
-                    )
-                if _nothing_lost(path, current):
-                    if held():
-                        with contextlib.suppress(OSError):  # nothing is wrong if it stays
-                            path.unlink()
-                elif os.path.lexists(path):
+                if current is None or not _nothing_lost(kept, current):
                     conflicts.append(path.name)
-            certain = held()
+                elif held():
+                    with contextlib.suppress(OSError):  # nothing is wrong if it stays
+                        path.unlink()
+            finished = held() or (not conflicts and _set_aside(config_dir) == found)
     except OSError as exc:
         raise SettingsNotChecked(
-            config_dir, f"A file or folder could not be accessed ({type(exc).__name__}). Try again in a moment."
+            f"A file or folder could not be accessed ({type(exc).__name__}). Try again in a moment. If that does not "
+            "help, check that you have access to it, and that no file is in the place of a folder.",
+            exc.filename or config_dir,
         ) from None
-    if conflicts and not certain:
-        raise SettingsNotChecked(config_dir, "They may be in use right now. Try again in a moment.")
+    if not finished:
+        raise SettingsNotChecked("They may be in use right now. Try again in a moment.", config_dir)
     if conflicts:
-        raise SettingsSetAside(config_dir, conflicts)
+        raise SettingsSetAside(config_dir, conflicts, missing=current is None)
 
 
 def _apply_once(config_dir: Path, lock_dir: Path, wait_seconds: float) -> bool | None:

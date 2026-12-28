@@ -141,7 +141,7 @@ def test_settings_that_could_not_be_checked_are_explained_in_the_chat(tmp_path):
     from rook.agent.chat import server
     from rook.agent.chat.local_replay import SettingsNotChecked
 
-    response = server._exception_response(SettingsNotChecked(tmp_path, "The folder could not be read."))
+    response = server._exception_response(SettingsNotChecked("It is in use.", tmp_path))
     error = json.loads(response.text)["error"]
     assert (response.status, error["code"]) == (409, "settings_not_checked")
     assert str(tmp_path) in error["message"]
