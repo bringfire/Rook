@@ -25,8 +25,8 @@ from .acp_presentation import (
     map_stop_reason,
 )
 from .acp_process import OwnedAcpProcess, PrimeLaunch
-from .configuration_storage import ConfigurationStorageRefused, admit_configuration_storage
-from .local_replay import ensure_local_replay
+from .configuration_storage import admit_configuration_storage
+from .local_replay import ensure_local_replay, refuse_set_aside_settings
 from .acp_storage import (
     AssociationStore,
     ConversationAssociation,
@@ -54,6 +54,7 @@ from .prime_runtime import (
 
 PROMPT_SETTLEMENT_AFTER_CANCEL_SECONDS = 10.0
 PRESENTATION_DRAIN_SECONDS = 5.0
+_CONFIG_LOCKS = "rookchat/acp/v1/prime-auth-locks"
 
 
 class ConversationError(RuntimeError):
@@ -224,7 +225,12 @@ class PreparedDirectAcpLaunch:
         if self.configuration_directory is not None:
             try:
                 admit_configuration_storage(self.configuration_directory)
-            except ConfigurationStorageRefused:
+                await asyncio.to_thread(
+                    refuse_set_aside_settings,
+                    self.configuration_directory,
+                    self.configuration_directory.parent / _CONFIG_LOCKS,
+                )
+            except BaseException:
                 claim.release_no_child_created()
                 raise
         return await OwnedAcpProcess.start(
@@ -252,12 +258,10 @@ class PreparedV2AcpLaunch:
             if self.daemon_manager is None:
                 raise RuntimeUnavailable("private daemon manager is unavailable")
             data_root = self.daemon_manager.data_root
-            admit_configuration_storage(data_root / "prime-config")
-            await asyncio.to_thread(
-                ensure_local_replay,
-                data_root / "prime-config",
-                data_root / "rookchat/acp/v1/prime-auth-locks",
-            )
+            configuration = data_root / "prime-config", data_root / _CONFIG_LOCKS
+            admit_configuration_storage(configuration[0])
+            await asyncio.to_thread(ensure_local_replay, *configuration)
+            await asyncio.to_thread(refuse_set_aside_settings, *configuration)
             daemon_gen = await self.daemon_manager.ensure_running(self.contract)
             argv = build_prime_argv(
                 self.contract,
