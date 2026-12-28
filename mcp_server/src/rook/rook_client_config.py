@@ -33,7 +33,7 @@ MANAGED_ENV = (
 )
 
 # Files Rook once shipped inside a skill it still ships, with the SHA-256 of every
-# version (line endings as LF). An upgrade copies over the old skill folder, so these
+# version on main (line endings as LF). An upgrade copies over the old skill folder, so these
 # must be named to be removed, and only an unedited copy is. Add a file here when it is
 # deleted from installer/agent-assets/codex-skills/<skill>.
 RETIRED_SKILL_FILES = {
@@ -44,19 +44,16 @@ RETIRED_SKILL_FILES = {
         ),
         "references/wasp-rhino-scaffold.md": (
             "9c161c6edaa63128585a393599783e1418c48df67d29d78c723a266179f38300",
-            "0496632822763384108d59736c39ef4258a02a8468e781309fc2cde4c44d2d6f",
             "5dc98e1b67d2cd753d6279c3c5403488ecb89a44173124733674f2cf812d12b2",
         ),
     },
     "plan-grasshopper": {
         "references/wasp/wasp-aggregate.md": (
             "2758ff1ceeda686092d2f23dea569198fcf47732ab53a68df61a52bd1fa2ce6e",
-            "354d365dd52a978aa3294c3939f3d5d21fea736650b7b8468c784615224ecf40",
             "88a68fdcfbf6b028df240db747ebfa49478515549e0c6988d773bef75e605bf2",
         ),
         "references/wasp/wasp-catalog.md": (
             "92898674dcf61f7d45b1e572ed999ca7c01884a413592c3ea6534a739a3b3307",
-            "f736769e96114a54af910c2117ccdcebe83a1ec18042e29ecdff1536001dbc7c",
             "7f2c09210549500e046e3c787d6434731afc3d857713d26694b957d823851bca",
         ),
         "references/wasp/wasp-constraints.md": (
@@ -65,7 +62,6 @@ RETIRED_SKILL_FILES = {
         ),
         "references/wasp/wasp-disco-export.md": (
             "8b5e95fc3504d358562e6ddf64ce5802eed154552394e5d82adecb6b4f2a5267",
-            "74a66df2b902409c9ccd9ceffc325efc6151343aff7e5a1e7f2ebcd38d56eef7",
             "254f9af34a34dec789ed261e670e77d220be5f0529512edfd43ed75b6da0be54",
         ),
         "references/wasp/wasp-field.md": (
@@ -74,27 +70,22 @@ RETIRED_SKILL_FILES = {
         ),
         "references/wasp/wasp-grammar-aggregate.md": (
             "8dd487c30a439f867933643e00907f43a5f1032c2a1cb3740a390a31c0f3fb4a",
-            "1e3cd7f8bb7a54cda08378870898470895a4954bb485e28b60d2ec38de3a76e2",
             "2ad212f344932dfabf312e142a2e75c035b8326658b9b4ab48635cc6e532ba6d",
         ),
         "references/wasp/wasp-hierarchy.md": (
             "0b58e3215803c49c8cd8e368e0aa0a6729bf31a920ee1135aef3723cff3c0984",
-            "7fe1f3b24095f498eadb0252a104689156834105cd36a643726251f38469007c",
             "5bf65774fe0a6b236f8351ac3522912f890f090c6050361fb006e9055cac8d3b",
         ),
         "references/wasp/wasp-learn.md": (
             "f4969390829d4a0f8092fa7824c59e77fde22b4e392079f540d7b737ebbd3cb4",
-            "bf28f0b19eebef1bddb728e3e0af25b01f39332ce1254e3880a2c68f35aa1cbd",
             "7bcf2685a5f1a6a380d6a3860a49c9d2ff030864fb87fa3fe067433accca4a84",
         ),
         "references/wasp/wasp-parts.md": (
             "44ec5886ced334c5e1ff0f0d8b2806cbec3b8c81feac4bc292d2453443919234",
-            "300582d42518e92d3a231d16a32a60740795a679fa2cfb31bfa16c110f17269f",
             "e6f2d4b0bc8151630a26ac3239e020d5786129b6b1e788bd9926dcdddfc75317",
         ),
         "references/wasp/wasp-rules.md": (
             "f13dee4eacac1aa594e14d5a494900cd7db9270b86126fed4ac37053dcaa5caa",
-            "a1b9077bf605cc3da96bf1c628350734c668f200575c8baeaf9f8afd59211283",
             "361d51e872b58043d94eaccd5ea44ba90a758eecc14dce41d5adeb7cc6fb4084",
         ),
         "references/wasp/wasp-save-load.md": (
@@ -345,6 +336,17 @@ def _dir_has_extra_entries(src_dir: Path, dst_dir: Path) -> bool:
     return False
 
 
+def _has_edited_files(src_dir: Path, dst_dir: Path) -> bool:
+    for entry in dst_dir.iterdir():
+        src_child = src_dir / entry.name
+        if entry.is_dir():
+            if _has_edited_files(src_child, entry):
+                return True
+        elif not filecmp.cmp(src_child, entry, shallow=False):
+            return True
+    return False
+
+
 def can_remove_skill(source: Path, target: Path) -> bool:
     """Ownership at installation cannot account for files added or edited afterwards."""
     try:
@@ -354,11 +356,7 @@ def can_remove_skill(source: Path, target: Path) -> bool:
             and not _is_reparse_or_symlink(target.parent)
             and not _is_reparse_or_symlink(target)
             and not _dir_has_extra_entries(source, target)
-            and all(
-                filecmp.cmp(source / item.relative_to(target), item, shallow=False)
-                for item in target.rglob("*")
-                if item.is_file()
-            )
+            and not _has_edited_files(source, target)
         )
     except OSError:
         return False
@@ -386,6 +384,15 @@ def _is_link(path: Path) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
 
 
+def _is_absent(path: Path) -> bool:
+    """True only when the path is known to be missing; one that cannot be inspected raises."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def _remove_retired_skill_files(source: Path, destination: Path) -> None:
     """Remove unedited files Rook no longer ships in this skill, and folders left empty.
 
@@ -396,8 +403,14 @@ def _remove_retired_skill_files(source: Path, destination: Path) -> None:
         target = destination / relative
         folders = [parent for parent in target.parents if destination in parent.parents]
         try:
+            # An older source, as doctor may repair from, can still have the file.
+            if not _is_absent(source / relative):
+                continue
             # Outermost first, so nothing behind a link is ever looked at.
-            if any(_is_link(path) for path in (destination, *reversed(folders), target)):
+            if any(
+                _is_link(path)
+                for path in (destination.parent, destination, *reversed(folders), target)
+            ):
                 continue
             content = target.read_bytes().replace(b"\r\n", b"\n")
             if hashlib.sha256(content).hexdigest() not in shipped:

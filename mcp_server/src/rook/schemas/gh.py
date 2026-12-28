@@ -3144,7 +3144,7 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                     },
                     "bake_key": {
                         "type": "string",
-                        "description": "Stable replacement key scoped per (RhinoDoc, GH2 doc, output param, bake_key).",
+                        "description": "Stable replacement key scoped per (RhinoDoc, output param, bake_key), not per GH2 document: use a different key in an independent copy of a definition, or it replaces the original's baked objects.",
                     },
                     "update_mode": {
                         "type": "string",

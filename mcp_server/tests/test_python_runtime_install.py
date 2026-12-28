@@ -1503,6 +1503,44 @@ def test_retired_skill_table_names_every_file_and_none_is_still_packaged() -> No
             assert not (packaged / name / relative).exists(), f"{name}/{relative}"
 
 
+def test_retired_skill_table_holds_exactly_the_versions_in_this_branch_history() -> None:
+    root = Path(__file__).resolve().parents[2]
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+
+    if not (root / ".git").exists() or git("rev-parse", "--is-shallow-repository").strip() != b"false":
+        pytest.skip("needs the full git history")
+    sources = (".agents/skills", "installer/agent-assets/codex-skills")
+    paths = {
+        f"{source}/{name}/{relative}": (name, relative)
+        for source in sources
+        for name, relatives in RETIRED_SKILL_PATHS.items()
+        for relative in relatives
+    }
+    history: dict[tuple[str, str], set[str]] = {}
+    log = git(
+        "log", "HEAD", "--no-renames", "--full-history", "-m", "--format=", "--raw", "--no-abbrev",
+        "--", *paths,
+    ).decode()
+    for line in filter(None, log.splitlines()):
+        fields, path = line.split("\t")
+        for blob in fields.split()[2:4]:
+            if blob.strip("0"):
+                history.setdefault(paths[path], set()).add(blob)
+    digests = {
+        blob: hashlib.sha256(git("cat-file", "blob", blob).replace(b"\r\n", b"\n")).hexdigest()
+        for blob in set().union(*history.values())
+    }
+
+    table = load_post_install().client_config.RETIRED_SKILL_FILES
+    assert {
+        (name, relative): sorted(known)
+        for name, files in table.items()
+        for relative, known in files.items()
+    } == {key: sorted({digests[blob] for blob in blobs}) for key, blobs in history.items()}
+
+
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
 def test_skill_upgrade_removes_every_retired_file_and_records_the_folder(
     tmp_path: Path, monkeypatch, newline: bytes
@@ -1579,6 +1617,46 @@ def test_skill_upgrade_never_looks_behind_a_link_for_retired_files(
     assert not [path for path in inspected if link in path.parents]
 
 
+def test_skill_upgrade_keeps_a_retired_file_its_source_still_has(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client_config = _client_config_shipping(monkeypatch)
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    (packaged / "references" / "wasp").mkdir(parents=True)
+    (packaged / "references" / "wasp" / "wasp-learn.md").write_bytes(SHIPPED_TEXT)
+    installed = tmp_path / "skills" / "plan-grasshopper"
+
+    ok, owned = client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
+
+    assert ok
+    assert owned == ["plan-grasshopper"]
+    assert (installed / "references" / "wasp" / "wasp-learn.md").read_bytes() == SHIPPED_TEXT
+
+
+def test_skill_upgrade_removes_nothing_when_the_skills_root_cannot_be_inspected(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client_config = _client_config_shipping(monkeypatch)
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    installed = tmp_path / "skills" / "plan-grasshopper"
+    stale = installed / "references" / "wasp" / "wasp-learn.md"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(SHIPPED_TEXT)
+    real_lstat = os.lstat
+
+    def lstat(path):
+        if Path(path) == installed.parent:
+            raise PermissionError("root denied")
+        return real_lstat(path)
+
+    monkeypatch.setattr(client_config.os, "lstat", lstat)
+
+    _, owned = client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
+
+    assert owned == []
+    assert stale.read_bytes() == SHIPPED_TEXT
+
+
 def test_skill_folder_that_cannot_be_inspected_is_not_claimed(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1602,7 +1680,37 @@ def test_uninstall_keeps_a_skill_the_user_edited(tmp_path: Path) -> None:
     client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
     assert client_config.can_remove_skill(packaged, installed)
 
-    (installed / "SKILL.md").write_text("current, plus mine", encoding="utf-8")
+    (packaged / "references").mkdir()
+    (packaged / "references" / "notes.md").write_text("current", encoding="utf-8")
+    (installed / "references").mkdir()
+    (installed / "references" / "notes.md").write_text("edited", encoding="utf-8")
+
+    assert not client_config.can_remove_skill(packaged, installed)
+
+
+def test_uninstall_keeps_a_skill_whose_contents_cannot_be_listed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client_config = load_post_install().client_config
+    packaged = _packaged_skill(tmp_path / "install", "plan-grasshopper")
+    installed = tmp_path / "skills" / "plan-grasshopper"
+    client_config.copy_skill_tree_with_names(packaged.parent, installed.parent)
+    (installed / "SKILL.md").write_text("edited", encoding="utf-8")
+    listings: list[Path] = []
+    real_scandir = os.scandir
+    real_listdir = os.listdir
+
+    def denied_second_time(real):
+        def listing(path="."):
+            if Path(path) == installed:
+                listings.append(installed)
+                if len(listings) > 1:
+                    raise PermissionError("listing denied")
+            return real(path)
+        return listing
+
+    monkeypatch.setattr(os, "scandir", denied_second_time(real_scandir))
+    monkeypatch.setattr(os, "listdir", denied_second_time(real_listdir))
 
     assert not client_config.can_remove_skill(packaged, installed)
 
