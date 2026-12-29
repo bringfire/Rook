@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import shutil
 import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import stat
 import tarfile
 import subprocess
@@ -320,6 +322,67 @@ def test_packager_v2_needs_the_grasshopper_skill(tmp_path, monkeypatch, capsys, 
     assert packager.main(argv) == 1
     assert "Grasshopper skill" in capsys.readouterr().err
     assert not runtime_dirs(tmp_path)
+
+
+def _verify_skills(tmp_path: Path) -> int:
+    from rook.agent.chat import prime_runtime_artifact
+
+    root = runtime_dirs(tmp_path)[0]
+    return prime_runtime_artifact.main([
+        "verify", "--runtime-root", str(root), "--expected-runtime-id", root.name, "--skills-source", str(tmp_path),
+    ])
+
+
+def test_verify_accepts_a_runtime_packed_with_the_current_skills(tmp_path, monkeypatch):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    cache = tmp_path / "gh/src/gh/__pycache__"
+    cache.mkdir()
+    (cache / "inrhino.pyc").write_bytes(b"cache")
+    assert packager.main(argv) == 0
+    assert _verify_skills(tmp_path) == 0
+
+
+@pytest.mark.parametrize("name,change,expected", [
+    ("gh/SKILL.md", "edit", "changed skills/gh/SKILL.md"),
+    ("rook-full/SKILL.md", "edit", "changed skills/rook-full/SKILL.md"),
+    ("rook-full/references/new.md", "add", "missing skills/rook-full/references/new.md"),
+    ("rook-full/references/gh.md", "remove", "no longer in the source skills/rook-full/references/gh.md"),
+])
+def test_verify_refuses_a_runtime_packed_with_other_skills(tmp_path, monkeypatch, capsys, name, change, expected):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    assert packager.main(argv) == 0
+    if change == "remove":
+        (tmp_path / name).unlink()
+    else:
+        (tmp_path / name).write_bytes(b"newer\n")
+    capsys.readouterr()
+    assert _verify_skills(tmp_path) == 1
+    error = capsys.readouterr().err
+    assert expected in error
+    assert "package-prime-acp-runtime.py" in error
+
+
+def test_verify_refuses_a_runtime_packed_before_the_grasshopper_skill_existed(tmp_path, monkeypatch, capsys):
+    """Such a runtime still works, so without this check a release would ship without the skill."""
+    from rook.agent.chat import prime_runtime_artifact as artifact
+
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    assert packager.main(argv) == 0
+    old = runtime_dirs(tmp_path)[0]
+    shutil.rmtree(old / "skills/gh")
+    (old / "runtime-manifest.json").unlink()
+    rows = artifact.payload_rows(old)
+    runtime_id = artifact.create_runtime_manifest_v2(
+        old,
+        artifact.RuntimeManifestMetadata(1, "0.12.1", artifact.subtree_sha256(rows, "skills/rook-full/")),
+        kernel_env_id="D" * 64,
+        kernel_lock_sha256="E" * 64,
+    )
+    old.rename(old.with_name(runtime_id))
+    assert artifact.verify_runtime_payload(old.with_name(runtime_id), runtime_id).grasshopper_skill_system_prompt is None
+    capsys.readouterr()
+    assert _verify_skills(tmp_path) == 1
+    assert "missing skills/gh/SKILL.md" in capsys.readouterr().err
 
 
 def test_packager_v2_refuses_an_archive_that_already_has_a_gh_skill(tmp_path, monkeypatch, capsys):

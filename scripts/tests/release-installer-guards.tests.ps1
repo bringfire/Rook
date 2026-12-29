@@ -1129,6 +1129,7 @@ function Test-PrimeIncomingPromotionConsumers {
     $verification = @($commands | Where-Object { $_.Extent.Text -match 'prime_runtime_artifact verify' })
     Assert-True ($verification.Count -eq 1) 'Release must invoke the shared verifier exactly once.'
     Assert-Contains $verification[0].Extent.Text '& $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify' 'Only sealed-wheel Python can admit the incoming runtime.'
+    Assert-Contains $verification[0].Extent.Text "--skills-source (Join-Path `$repoRoot 'installer/agent-assets/prime-skills')" 'Release must refuse a runtime whose packed RookChat skills differ from this checkout.'
     Assert-Contains $gate 'verify-rook-venv/Scripts/python.exe' 'Verifier interpreter must be the exact wheelhouse environment.'
     Assert-Contains $gate 'kernelLockSha256' 'Release admission must verify the Prime kernel lock SHA-256.'
     Assert-Contains $gate 'v0.10.8-kernel-wheelhouse' 'Release admission must verify every locked wheel inside the staged kernel wheelhouse.'

@@ -343,6 +343,38 @@ def grasshopper_skill_source_rows(source: Path) -> list[dict[str, object]]:
         raise RuntimeUnavailable("Grasshopper skill is incomplete") from exc
 
 
+def require_current_skills(runtime_root: Path, skills_source: Path) -> None:
+    """Refuse a verified payload whose packed RookChat skills are not the ones in the source checkout.
+
+    The payload is packed separately from a release, and RookChat still starts on one with old
+    skills or without the `gh` skill, so nothing else notices.
+    """
+    manifest, _ = _read_canonical(runtime_root / "runtime-manifest.json", MAX_MANIFEST_BYTES)
+    prefixes = ["skills/rook-full/"]
+    expected = {prefixes[0] + str(row["path"]): row["sha256"] for row in payload_rows(skills_source / "rook-full")}
+    if manifest["schemaVersion"] == 2:
+        prefixes.append("skills/gh/")
+        expected |= {
+            prefixes[1] + str(row["path"]): row["sha256"]
+            for row in grasshopper_skill_source_rows(skills_source / "gh")
+        }
+    packed = {
+        str(row["path"]): row["sha256"]
+        for row in manifest["files"]
+        if str(row["path"]).startswith(tuple(prefixes))
+    }
+    differences = [
+        *(f"missing {path}" for path in sorted(expected.keys() - packed.keys())),
+        *(f"changed {path}" for path in sorted(expected.keys() & packed.keys()) if expected[path] != packed[path]),
+        *(f"no longer in the source {path}" for path in sorted(packed.keys() - expected.keys())),
+    ]
+    if differences:
+        raise RuntimeUnavailable(
+            f"packed RookChat skills differ from {skills_source}: {'; '.join(differences)}. "
+            "Pack a new runtime with scripts/package-prime-acp-runtime.py."
+        )
+
+
 def _write_manifest_file(root: Path, manifest: Mapping[str, object], rows: list[dict[str, object]]) -> str:
     _validate_manifest(manifest, rows)
     _verified_root_skill(root, rows)
@@ -536,13 +568,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     verify = commands.add_parser("verify", allow_abbrev=False)
     verify.add_argument("--runtime-root", type=Path, required=True)
     verify.add_argument("--expected-runtime-id", required=True)
+    verify.add_argument(
+        "--skills-source", type=Path, help="also require the packed skills to match this prime-skills folder"
+    )
     promote = commands.add_parser("promote", allow_abbrev=False)
     promote.add_argument("--incoming-root", type=Path, required=True)
     promote.add_argument("--prime-root", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
-            print(verify_runtime_payload(args.runtime_root, args.expected_runtime_id).runtime_id)
+            verified = verify_runtime_payload(args.runtime_root, args.expected_runtime_id)
+            if args.skills_source is not None:
+                require_current_skills(args.runtime_root, args.skills_source)
+            print(verified.runtime_id)
         else:
             print(promote_incoming_runtime(args.incoming_root, args.prime_root))
         return 0
