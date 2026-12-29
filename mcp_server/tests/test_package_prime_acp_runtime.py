@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import stat
 import tarfile
 import subprocess
@@ -45,7 +46,8 @@ def inputs(tmp_path):
     skill = tmp_path / "rook-full"
     (skill / "references").mkdir(parents=True)
     (skill / "SKILL.md").write_bytes(b"# Rook\n")
-    (skill / "references/gh.md").write_bytes(b"reference\n")
+    for name in ("grasshopper", "receipts-and-evidence", "speckle"):
+        (skill / f"references/{name}.md").write_bytes(b"reference\n")
     uv = tmp_path / "uv.zip"
     zip_bytes(uv, {"uv.exe": b"synthetic uv", "uvx.exe": b"not installed"})
     apache, mit = tmp_path / "LICENSE-APACHE", tmp_path / "LICENSE-MIT"
@@ -72,7 +74,7 @@ def test_packager_complete_zip_public_cli_and_identical_reuse(tmp_path, monkeypa
     root = roots[0]
     with zipfile.ZipFile(value(argv, "--prime-zip")) as source:
         for item in source.infolist(): assert (root / item.filename).read_bytes() == source.read(item)
-    assert (root / "skills/rook-full/references/gh.md").read_bytes() == b"reference\n"
+    assert (root / "skills/rook-full/references/grasshopper.md").read_bytes() == b"reference\n"
     assert (root / "tools/uv/uv.exe").read_bytes() == b"synthetic uv"
     import json
     assert json.loads((root / "runtime-manifest.json").read_bytes())["uv"]["sourceArchiveSha256"] == digest(value(argv, "--uv-zip").read_bytes())
@@ -235,7 +237,8 @@ def inputs_v2(
     skill = tmp_path / "rook-full"
     (skill / "references").mkdir(parents=True, exist_ok=True)
     (skill / "SKILL.md").write_bytes(b"# Rook\n")
-    (skill / "references/gh.md").write_bytes(b"reference\n")
+    for name in ("grasshopper", "receipts-and-evidence", "speckle"):
+        (skill / f"references/{name}.md").write_bytes(b"reference\n")
     gh = tmp_path / "gh"
     (gh / "src/gh").mkdir(parents=True, exist_ok=True)
     (gh / "SKILL.md").write_bytes(b"# GH\n")
@@ -276,7 +279,7 @@ def test_packager_v2_targz_wrapped_and_zip_and_identical_reuse(tmp_path, monkeyp
     }
     assert (root / "notices/prime-agent/LICENSE").read_bytes() == PAYLOAD_V2["LICENSE"]
     assert (root / "notices/prime-agent/THIRD-PARTY-NOTICES.txt").read_bytes() == PAYLOAD_V2["THIRD-PARTY-NOTICES.txt"]
-    assert (root / "skills/rook-full/references/gh.md").read_bytes() == b"reference\n"
+    assert (root / "skills/rook-full/references/grasshopper.md").read_bytes() == b"reference\n"
     assert (root / "skills/gh/SKILL.md").read_bytes() == b"# GH\n"
     assert (root / "skills/gh/src/gh/__init__.py").read_bytes() == b"# gh\n"
     assert not (root / "tools/uv").exists()
@@ -297,16 +300,34 @@ def test_packager_v2_takes_only_the_files_that_belong_to_the_grasshopper_skill(t
     }
 
 
-def test_the_packaged_file_list_is_the_whole_grasshopper_skill():
-    """A file added to the skill but not to the list would be missing from every release."""
-    from rook.agent.chat.prime_runtime_artifact import GRASSHOPPER_SKILL_FILES
+@pytest.mark.parametrize("schema", [1, 2])
+def test_packager_takes_only_the_files_that_belong_to_the_rook_skill(tmp_path, monkeypatch, schema):
+    if schema == 1:
+        argv = inputs(tmp_path)
+        packager = load_packager(argv, monkeypatch)
+    else:
+        argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    skill = value(argv, "--rook-skill")
+    (skill / ".env").write_bytes(b"SECRET=1")
+    (skill / "Thumbs.db").write_bytes(b"cache")
+    assert packager.main(argv) == 0
+    packaged = runtime_dirs(tmp_path)[0] / "skills/rook-full"
+    assert {p.relative_to(packaged).as_posix() for p in packaged.rglob("*") if p.is_file()} == {
+        "SKILL.md", "references/grasshopper.md", "references/receipts-and-evidence.md", "references/speckle.md"
+    }
+
+
+@pytest.mark.parametrize("skill,constant", [("gh", "GRASSHOPPER_SKILL_FILES"), ("rook-full", "ROOK_SKILL_FILES")])
+def test_the_packaged_file_list_is_the_whole_skill(skill, constant):
+    """A file added to a skill but not to its list would be missing from every release."""
+    from rook.agent.chat import prime_runtime_artifact
 
     repo = Path(__file__).resolve().parents[2]
-    folder = "installer/agent-assets/prime-skills/gh"
+    folder = f"installer/agent-assets/prime-skills/{skill}"
     tracked = subprocess.run(
         ["git", "-C", str(repo), "ls-files", "--", folder], capture_output=True, text=True, check=True
     ).stdout.split()
-    assert {name.removeprefix(folder + "/") for name in tracked} == set(GRASSHOPPER_SKILL_FILES)
+    assert {name.removeprefix(folder + "/") for name in tracked} == set(getattr(prime_runtime_artifact, constant))
 
 
 @pytest.mark.parametrize("damage", ["omitted", "SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py"])
@@ -320,6 +341,132 @@ def test_packager_v2_needs_the_grasshopper_skill(tmp_path, monkeypatch, capsys, 
     assert packager.main(argv) == 1
     assert "Grasshopper skill" in capsys.readouterr().err
     assert not runtime_dirs(tmp_path)
+
+
+def _verify_skills(tmp_path: Path) -> int:
+    from rook.agent.chat import prime_runtime_artifact
+
+    root = runtime_dirs(tmp_path)[0]
+    return prime_runtime_artifact.main([
+        "verify", "--runtime-root", str(root), "--expected-runtime-id", root.name, "--skills-source", str(tmp_path),
+    ])
+
+
+def test_verify_accepts_a_runtime_packed_with_the_current_skills(tmp_path, monkeypatch):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    cache = tmp_path / "gh/src/gh/__pycache__"
+    cache.mkdir()
+    (cache / "inrhino.pyc").write_bytes(b"cache")
+    assert packager.main(argv) == 0
+    (tmp_path / "rook-full/Thumbs.db").write_bytes(b"cache")
+    assert _verify_skills(tmp_path) == 0
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("gh/SKILL.md", "changed skills/gh/SKILL.md"),
+    ("rook-full/SKILL.md", "changed skills/rook-full/SKILL.md"),
+    ("gh/src/gh/inrhino.py", "changed skills/gh/src/gh/inrhino.py"),
+    ("rook-full/references/speckle.md", "changed skills/rook-full/references/speckle.md"),
+])
+def test_verify_refuses_a_runtime_packed_with_other_skills(tmp_path, monkeypatch, capsys, name, expected):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    assert packager.main(argv) == 0
+    (tmp_path / name).write_bytes(b"newer\n")
+    capsys.readouterr()
+    assert _verify_skills(tmp_path) == 1
+    error = capsys.readouterr().err
+    assert expected in error
+    assert "package-prime-acp-runtime.py" in error
+
+
+@pytest.mark.parametrize("listed_then,listed_now,expected", [
+    ((), ("references/speckle.md",), "missing skills/rook-full/references/speckle.md"),
+    (("references/old.md",), (), "no longer in the source skills/rook-full/references/old.md"),
+], ids=["file added since", "file removed since"])
+def test_verify_refuses_a_runtime_packed_with_another_file_list(
+    tmp_path, monkeypatch, capsys, listed_then, listed_now, expected
+):
+    from rook.agent.chat import prime_runtime_artifact as artifact
+
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    for name in listed_then:
+        (tmp_path / "rook-full" / name).write_bytes(b"old\n")
+    current = artifact.ROOK_SKILL_FILES
+    monkeypatch.setattr(artifact, "ROOK_SKILL_FILES", tuple(n for n in current if n not in listed_now) + listed_then)
+    assert packager.main(argv) == 0
+    monkeypatch.setattr(artifact, "ROOK_SKILL_FILES", current)
+    capsys.readouterr()
+    assert _verify_skills(tmp_path) == 1
+    assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("packed,expected", [
+    ({}, None),
+    ({"SKILL.md": b"# GH\n", "pyproject.toml": b"[project]\n", "src/gh/__init__.py": b"# gh\n",
+      "src/gh/inrhino.py": b"# in Rhino\n"}, None),
+    ({"SKILL.md": b"# GH\n", "pyproject.toml": b"[project]\n", "src/gh/__init__.py": b"# gh\n",
+      "src/gh/inrhino.py": b"# old\n"}, "changed skills/gh/src/gh/inrhino.py"),
+    ({"SKILL.md": b"# GH\n", "pyproject.toml": b"[project]\n", "src/gh/__init__.py": b"# gh\n",
+      "src/gh/inrhino.py": b"# in Rhino\n", "src/gh/extra.py": b""}, "no longer in the source skills/gh/src/gh/extra.py"),
+], ids=["absent", "matching", "stale", "extra"])
+def test_verify_compares_a_grasshopper_skill_in_an_older_runtime(tmp_path, monkeypatch, capsys, packed, expected):
+    """Schema 1 runtimes may lack the skill, but one that has it must have the current one."""
+    inputs_v2(tmp_path)  # writes the skill sources
+    shutil.rmtree(tmp_path / "rook-full")
+    argv = inputs(tmp_path)
+    prime = value(argv, "--prime-zip")
+    with zipfile.ZipFile(prime, "a") as archive:
+        for name, data in packed.items():
+            archive.writestr(f"skills/gh/{name}", data)
+    argv[argv.index("--expected-prime-zip-sha256") + 1] = digest(prime.read_bytes())
+    assert load_packager(argv, monkeypatch).main(argv) == 0
+    capsys.readouterr()
+    assert _verify_skills(tmp_path) == (0 if expected is None else 1)
+    if expected:
+        assert expected in capsys.readouterr().err
+
+
+def test_verify_compares_the_manifest_it_verified(tmp_path, monkeypatch):
+    """Reading the manifest a second time could compare the skills of another runtime."""
+    from rook.agent.chat import prime_runtime_artifact as artifact
+
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    assert packager.main(argv) == 0
+    (tmp_path / "gh/SKILL.md").write_bytes(b"newer\n")
+    verify = artifact.verify_runtime_payload
+
+    def verify_then_lose_the_manifest(root, runtime_id):
+        verified = verify(root, runtime_id)
+        (root / "runtime-manifest.json").unlink()
+        return verified
+
+    monkeypatch.setattr(artifact, "verify_runtime_payload", verify_then_lose_the_manifest)
+    with pytest.raises(artifact.RuntimeUnavailable, match="changed skills/gh/SKILL.md"):
+        root = runtime_dirs(tmp_path)[0]
+        artifact.require_current_skills(artifact.verify_runtime_payload(root, root.name).manifest, tmp_path)
+
+
+def test_verify_refuses_a_runtime_packed_before_the_grasshopper_skill_existed(tmp_path, monkeypatch, capsys):
+    """Such a runtime still works, so without this check a release would ship without the skill."""
+    from rook.agent.chat import prime_runtime_artifact as artifact
+
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    assert packager.main(argv) == 0
+    old = runtime_dirs(tmp_path)[0]
+    shutil.rmtree(old / "skills/gh")
+    (old / "runtime-manifest.json").unlink()
+    rows = artifact.payload_rows(old)
+    runtime_id = artifact.create_runtime_manifest_v2(
+        old,
+        artifact.RuntimeManifestMetadata(1, "0.12.1", artifact.subtree_sha256(rows, "skills/rook-full/")),
+        kernel_env_id="D" * 64,
+        kernel_lock_sha256="E" * 64,
+    )
+    old.rename(old.with_name(runtime_id))
+    assert artifact.verify_runtime_payload(old.with_name(runtime_id), runtime_id).grasshopper_skill_system_prompt is None
+    capsys.readouterr()
+    assert _verify_skills(tmp_path) == 1
+    assert "missing skills/gh/SKILL.md" in capsys.readouterr().err
 
 
 def test_packager_v2_refuses_an_archive_that_already_has_a_gh_skill(tmp_path, monkeypatch, capsys):

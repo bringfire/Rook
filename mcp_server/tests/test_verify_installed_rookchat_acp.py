@@ -170,6 +170,9 @@ def test_the_installed_grasshopper_skill_must_match_the_source(tmp_path, monkeyp
     cache = source / "installer/agent-assets/prime-skills/gh/src/gh/__pycache__"  # left by running the tests
     cache.mkdir()
     (cache / "inrhino.pyc").write_bytes(b"cache")
+    # Ignored by Git in this repository, so a clean checkout can hold it.
+    (source / ".git/info/exclude").write_text("Thumbs.db\n")
+    (source / "installer/agent-assets/prime-skills/rook-full/Thumbs.db").write_bytes(b"cache")
     assert module.main(argv) == code
     if code:
         assert "Grasshopper skill differs" in capsys.readouterr().err

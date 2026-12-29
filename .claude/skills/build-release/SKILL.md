@@ -461,6 +461,11 @@ Supply `$PrimeRuntimePayload` as the exact independently qualified
 builds Prime or acquires dependencies. Run from the exact release repository
 root after the sealed wheelhouse has been verified and before Step 6 or ISCC.
 
+RookChat's skills are packed inside the payload, so a payload from an earlier release
+ships old skills once `installer/agent-assets/prime-skills` changes. `--skills-source`
+refuses such a payload and names the files; pack a new one as described under *Repack
+the schema 2 runtime* in `BUILDING.md`.
+
 <!-- prime-payload-admission -->
 ```powershell
 $repoRoot = (Resolve-Path .).Path
@@ -508,7 +513,7 @@ try {
     if (Test-Path -LiteralPath $originProbePath) { [IO.File]::Delete($originProbePath) }
 }
 if ($originProbeExit -ne 0) { throw 'Sealed-wheel verifier origin refused.' }
-& $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify --runtime-root $PrimeRuntimePayload --expected-runtime-id $payload.Name
+& $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify --runtime-root $PrimeRuntimePayload --expected-runtime-id $payload.Name --skills-source (Join-Path $repoRoot 'installer/agent-assets/prime-skills')
 if ($LASTEXITCODE -ne 0) { throw 'Prime runtime payload verification refused.' }
 $payloadManifest = Get-Content -LiteralPath (Join-Path $PrimeRuntimePayload 'runtime-manifest.json') -Raw | ConvertFrom-Json
 $PrimeRuntimeSchemaVersion = [string]$payloadManifest.schemaVersion

@@ -29,6 +29,9 @@ UV_SOURCE = "https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-
 UV_ARCHIVE_SHA256 = "B23350C79E8AD0192B8124AF13A0F17E8D4E4549524785E1AEF389AE5A06990E"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_ROOT_SKILL_UTF8_BYTES = 16 * 1024
+ROOK_SKILL_FILES = (
+    "SKILL.md", "references/grasshopper.md", "references/receipts-and-evidence.md", "references/speckle.md"
+)
 GRASSHOPPER_SKILL_FILES = ("SKILL.md", "pyproject.toml", "src/gh/__init__.py", "src/gh/inrhino.py")
 MAX_FILE_ROWS = 100_000
 ID_PATTERN = re.compile(r"[A-F0-9]{64}\Z")
@@ -335,12 +338,49 @@ def _verified_grasshopper_skill(root: Path, rows: Sequence[Mapping[str, object]]
     return _verified_skill_text(root, rows, "skills/gh/SKILL.md")
 
 
+def rook_skill_source_rows(source: Path) -> list[dict[str, object]]:
+    """The files of the `rook-full` skill in a source folder, ignoring local files beside them."""
+    try:
+        return [file_row(source / name, name) for name in sorted(ROOK_SKILL_FILES)]
+    except (OSError, RuntimeUnavailable) as exc:
+        raise RuntimeUnavailable("root Rook skill is incomplete") from exc
+
+
 def grasshopper_skill_source_rows(source: Path) -> list[dict[str, object]]:
     """The files of the `gh` skill in a source folder, ignoring caches and local files beside them."""
     try:
         return [file_row(source / name, name) for name in sorted(GRASSHOPPER_SKILL_FILES)]
     except (OSError, RuntimeUnavailable) as exc:
         raise RuntimeUnavailable("Grasshopper skill is incomplete") from exc
+
+
+def require_current_skills(manifest: Mapping[str, object], skills_source: Path) -> None:
+    """Refuse a verified payload whose packed RookChat skills are not the ones in the source checkout.
+
+    The payload is packed separately from a release, and RookChat still starts on one with old
+    skills or without the `gh` skill, so nothing else notices.
+    """
+    packed_files = {str(row["path"]): row["sha256"] for row in manifest["files"]}
+    prefixes = ["skills/rook-full/"]
+    expected = {prefixes[0] + str(row["path"]): row["sha256"] for row in rook_skill_source_rows(skills_source / "rook-full")}
+    # Schema 1 payloads may predate this skill; one that has it must have the current one.
+    if manifest["schemaVersion"] == 2 or any(path.startswith("skills/gh/") for path in packed_files):
+        prefixes.append("skills/gh/")
+        expected |= {
+            prefixes[1] + str(row["path"]): row["sha256"]
+            for row in grasshopper_skill_source_rows(skills_source / "gh")
+        }
+    packed = {path: sha256 for path, sha256 in packed_files.items() if path.startswith(tuple(prefixes))}
+    differences = [
+        *(f"missing {path}" for path in sorted(expected.keys() - packed.keys())),
+        *(f"changed {path}" for path in sorted(expected.keys() & packed.keys()) if expected[path] != packed[path]),
+        *(f"no longer in the source {path}" for path in sorted(packed.keys() - expected.keys())),
+    ]
+    if differences:
+        raise RuntimeUnavailable(
+            f"packed RookChat skills differ from {skills_source}: {'; '.join(differences)}. "
+            "Pack a new runtime with scripts/package-prime-acp-runtime.py."
+        )
 
 
 def _write_manifest_file(root: Path, manifest: Mapping[str, object], rows: list[dict[str, object]]) -> str:
@@ -536,13 +576,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     verify = commands.add_parser("verify", allow_abbrev=False)
     verify.add_argument("--runtime-root", type=Path, required=True)
     verify.add_argument("--expected-runtime-id", required=True)
+    verify.add_argument(
+        "--skills-source", type=Path, help="also require the packed skills to match this prime-skills folder"
+    )
     promote = commands.add_parser("promote", allow_abbrev=False)
     promote.add_argument("--incoming-root", type=Path, required=True)
     promote.add_argument("--prime-root", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
-            print(verify_runtime_payload(args.runtime_root, args.expected_runtime_id).runtime_id)
+            verified = verify_runtime_payload(args.runtime_root, args.expected_runtime_id)
+            if args.skills_source is not None:
+                require_current_skills(verified.manifest, args.skills_source)
+            print(verified.runtime_id)
         else:
             print(promote_incoming_runtime(args.incoming_root, args.prime_root))
         return 0

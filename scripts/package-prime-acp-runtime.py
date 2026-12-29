@@ -25,6 +25,7 @@ from rook.agent.chat.prime_runtime_artifact import (
     payload_rows,
     publish_runtime_directory,
     require_direct_path,
+    rook_skill_source_rows,
     safe_relative_path,
     subtree_sha256,
     verify_runtime_payload,
@@ -208,6 +209,14 @@ def extract_tar_complete(
                 copy_stream(source, target, item.size)
 
 
+def copy_skill(source: Path, names: Sequence[str], destination: Path) -> None:
+    """Copy only a skill's own files, so nothing local beside them is shipped."""
+    for name in names:
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, target)
+
+
 def _write_exact_or_match(destination: Path, data: bytes, label: str) -> None:
     """Create destination with data, or verify existing extracted file matches identically."""
     if destination.exists():
@@ -323,9 +332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             notices_txt_data = bounded_file(args.prime_notices, 8 * MAX_LICENSE_BYTES).read_bytes()
 
         skill = require_direct_path(args.rook_skill, directory=True)
-        skill_rows = payload_rows(skill)
-        if not any(row["path"] == "SKILL.md" for row in skill_rows):
-            raise RuntimeUnavailable("root Rook skill is absent")
+        rook_files = [str(row["path"]) for row in rook_skill_source_rows(skill)]
 
         # The file handle hashed here is also the archive input used for extraction.
         with prime_archive.open("rb") as stream:
@@ -350,7 +357,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     for prefix in ("assets/", "docs/", "examples/", "dist/prime-agent-runtime/"):
                         if not any(name.startswith(prefix) for name in names):
                             raise RuntimeUnavailable("upstream artifact subtree is absent")
-                    shutil.copytree(skill, stage / "skills/rook-full")
+                    copy_skill(skill, rook_files, stage / "skills/rook-full")
                     tools = stage / "tools/uv"
                     tools.mkdir(parents=True)
                     with uv.open(uv_exe[0]) as source:
@@ -372,11 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise RuntimeUnavailable("v2 artifact shape is incomplete")
                 if not (stage / "THIRD-PARTY-NOTICES.txt").is_file() and notices_txt_data is None:
                     raise RuntimeUnavailable("Prime third-party notices are absent")
-                shutil.copytree(skill, stage / "skills/rook-full")
-                for name in grasshopper_files:
-                    target = stage / "skills/gh" / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(grasshopper_skill / name, target)
+                copy_skill(skill, rook_files, stage / "skills/rook-full")
+                copy_skill(grasshopper_skill, grasshopper_files, stage / "skills/gh")
                 if notice_data is not None:
                     _write_exact_or_match(stage / "LICENSE", notice_data, "Prime LICENSE")
                 else:
