@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -51,8 +52,60 @@ namespace Rook.Handlers
 
                 ValidateExpressionFields(item, Add);
                 ValidateSliderFields(item, Add);
+                // Entries without the new fields keep their loose reading of these two.
+                if (item.TryGetProperty("expression", out _) || HasSliderSettings(item))
+                {
+                    if (item.TryGetProperty("nick", out var nick) && nick.ValueKind != JsonValueKind.String)
+                        Add("nick", "invalid_nick");
+                    if (item.TryGetProperty("pos", out _) && !TryReadPosition(item, out _))
+                        Add("pos", "invalid_pos");
+                }
             }
             return issues;
+        }
+
+        private static bool TryReadPosition(JsonElement item, out PointF position)
+        {
+            position = new PointF(100, 100);
+            if (!item.TryGetProperty("pos", out var pos))
+                return true;
+            if (pos.ValueKind != JsonValueKind.Array)
+                return false;
+
+            var numbers = new List<float>();
+            foreach (var element in pos.EnumerateArray().Take(2))
+            {
+                if (element.ValueKind != JsonValueKind.Number ||
+                    !element.TryGetSingle(out var number) || float.IsInfinity(number))
+                    return false;
+                numbers.Add(number);
+            }
+            if (numbers.Count < 2)
+                return false;
+            position = new PointF(numbers[0], numbers[1]);
+            return true;
+        }
+
+        /// <summary>
+        /// Whether a JSON number fits these decimals as written. Goes by the text, because reading it
+        /// as a decimal already rounds: 1e-30 becomes 0. A decimal holds 28 digits for certain.
+        /// </summary>
+        private static bool IsExact(JsonElement number, int places)
+        {
+            var parts = number.GetRawText().TrimStart('-').Split('e', 'E');
+            var point = parts[0].IndexOf('.');
+            var fraction = point < 0 ? 0 : parts[0].Length - point - 1;
+            var digits = parts[0].Replace(".", "");
+            var kept = digits.TrimEnd('0');
+            if (kept.Length == 0)
+                return true;
+
+            var exponent = 0;
+            if (parts.Length > 1 &&
+                !int.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
+                return false;
+            return kept.TrimStart('0').Length <= 28 &&
+                (long)fraction - (digits.Length - kept.Length) - exponent <= places;
         }
 
         private static void ValidateExpressionFields(JsonElement item, Action<string, string> add)
@@ -151,12 +204,12 @@ namespace Rook.Handlers
                 return;
             }
             // Grasshopper would round such a number without a word.
-            foreach (var number in numbers.Where(number => Math.Round(number.Value, places) != number.Value))
-                add(number.Key, "value_not_exact");
+            foreach (var field in numbers.Keys.Where(field => !IsExact(item.GetProperty(field), places)))
+                add(field, "value_not_exact");
         }
 
         /// <summary>
-        /// Makes and sets up every entry with the new fields, off the canvas.
+        /// Makes and sets up every entry with the new fields, off the canvas, ready to be added as it is.
         /// Entries without them are left to EditCreateComponent, as before.
         /// </summary>
         private ApiResponse? PrepareEditObjects(
@@ -193,7 +246,16 @@ namespace Rook.Handlers
                             ? ApplySliderSettings(slider, item)
                             : "The slider object has no slider settings.";
                     if (problem == null)
+                    {
+                        var nick = item.TryGetProperty("nick", out var nickElement)
+                            ? nickElement.GetString()
+                            : isExpression ? null : "Slider";
+                        if (nick != null)
+                            made!.GetType().GetProperty("NickName")?.SetValue(made, nick);
+                        TryReadPosition(item, out var position);
+                        PlaceEditObject(made!, position);
                         prepared[index] = made!;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -212,6 +274,14 @@ namespace Rook.Handlers
                 }
             }
             return issues.Count == 0 ? null : EditAdmissionFailure(issues);
+        }
+
+        private static void PlaceEditObject(object component, PointF position)
+        {
+            component.GetType().GetMethod("CreateAttributes", BindingFlags.Public | BindingFlags.Instance)
+                ?.Invoke(component, null);
+            var attributes = component.GetType().GetProperty("Attributes")?.GetValue(component);
+            attributes?.GetType().GetProperty("Pivot")?.SetValue(attributes, position);
         }
 
         private object? MakeEditObject(EditObjectKind kind, Assembly grasshopper)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Text.Json;
 using Rook.Handlers;
 using Xunit;
@@ -47,6 +49,11 @@ namespace Rook.Tests.Handlers
         [InlineData(Slider + ",\"min\":0,\"max\":10,\"value\":11,\"decimals\":3", "value", "invalid_slider_range")]
         [InlineData(Slider + ",\"min\":0,\"max\":200,\"value\":100.0004,\"decimals\":3", "value", "value_not_exact")]
         [InlineData(Slider + ",\"min\":0,\"max\":9.5,\"value\":5,\"whole\":true", "max", "value_not_exact")]
+        [InlineData(Slider + ",\"min\":0,\"max\":1,\"value\":1e-30,\"decimals\":6", "value", "value_not_exact")]
+        [InlineData(Slider + ",\"min\":0,\"max\":1,\"value\":1e-99999999999,\"decimals\":6", "value", "invalid_slider_range")]
+        [InlineData(Slider + ",\"min\":1e-30,\"max\":1,\"value\":0.5,\"decimals\":6", "min", "value_not_exact")]
+        [InlineData(Slider + ",\"min\":0,\"max\":10,\"value\":5.00000000000000000000000000000000001,\"decimals\":6", "value", "value_not_exact")]
+        [InlineData(Slider + ",\"min\":0,\"max\":7e28,\"value\":1234567890123456789012345678.55,\"decimals\":2", "value", "value_not_exact")]
         public void ValidateCreateSettings_NamesTheWrongField(string entry, string field, string code)
         {
             foreach (var (create, index) in new[] { ($"[{{{entry}}}]", 0), ($"[{{{Slider}}},{{{entry}}}]", 1) })
@@ -67,6 +74,10 @@ namespace Rook.Tests.Handlers
         [InlineData(Slider + "," + Range + ",\"whole\":true,\"decimals\":0")]
         [InlineData(Slider + "," + Range + ",\"whole\":false,\"decimals\":3")]
         [InlineData(Slider + ",\"value\":5")]
+        [InlineData(Slider + ",\"min\":-0.0,\"max\":1e2,\"value\":80125E-3,\"decimals\":3")]
+        [InlineData(Slider + ",\"min\":0e-50,\"max\":10,\"value\":5.0000000000000000000000000000000000,\"decimals\":0")]
+        [InlineData(Slider + ",\"min\":0,\"max\":100000,\"value\":0.00125e2,\"decimals\":3")]
+        [InlineData(Slider + "," + Range + ",\"nick\":\"\",\"pos\":[-1.5,2e2,3],\"decimals\":3")]
         public void ValidateCreateSettings_Accepts(string entry)
         {
             Assert.Empty(GrasshopperHandler.ValidateCreateSettings(Json($"[{{{entry}}}]")));
@@ -158,6 +169,23 @@ namespace Rook.Tests.Handlers
 
         private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement;
 
+        /// <summary>What the "Slider" of a made-up Grasshopper GH_NumberSlider returns. Null outside a test that sets it.</summary>
+        public static object? SliderOfNewObjects;
+
+        internal static void DefineSliderProperty(TypeBuilder type)
+        {
+            var property = type.DefineProperty("Slider", PropertyAttributes.None, typeof(object), Type.EmptyTypes);
+            var getter = type.DefineMethod(
+                "get_Slider",
+                MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.HideBySig,
+                typeof(object),
+                Type.EmptyTypes);
+            var il = getter.GetILGenerator();
+            il.Emit(OpCodes.Ldsfld, typeof(GhEditCreateSettingsTests).GetField(nameof(SliderOfNewObjects))!);
+            il.Emit(OpCodes.Ret);
+            property.SetGetMethod(getter);
+        }
+
         public enum SliderKind { Float, Integer, Even, Odd }
 
         /// <summary>Rounds and clamps at once, like GH_SliderBase, so the order of the settings matters.</summary>
@@ -222,6 +250,7 @@ namespace Rook.Tests.Handlers
             public FakeExpressionParams Params { get; } = new();
             public bool IgnoreFormula { get; set; }
             public bool ThrowOnCreateParameter { get; set; }
+            public bool ThrowOnCreateAttributes { get; set; }
             public string? RenameTo { get; set; }
             public string Expression
             {
@@ -229,7 +258,8 @@ namespace Rook.Tests.Handlers
                 set { if (!IgnoreFormula) _expression = value; }
             }
 
-            public void CreateAttributes() => Attributes = new FakeAttributes();
+            public void CreateAttributes() => Attributes =
+                ThrowOnCreateAttributes ? throw new InvalidOperationException("no attributes") : new FakeAttributes();
             public void ExpireSolution(bool recompute) { }
 
             public FakeExpressionInput CreateParameter(ParameterSide side, int index)

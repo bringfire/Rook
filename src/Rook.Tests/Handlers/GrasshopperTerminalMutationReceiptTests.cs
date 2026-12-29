@@ -1140,6 +1140,26 @@ namespace Rook.Tests.Handlers
             Assert.Equal(0, document.ScheduleCount);
         }
 
+        [Theory]
+        [InlineData("requires")]
+        [InlineData("Require")]
+        [InlineData("requirements")]
+        public void ApplyEdit_MisspelledRequire_IsRefused(string field)
+        {
+            var document = new FakeDocument(new GH_NumberSlider(Guid.NewGuid()));
+            var handler = CreateHandler(document);
+            var epoch = Element(handler.TakeSnapshot(null).Data).GetProperty("epoch").GetInt32();
+
+            var response = handler.ApplyEdit(
+                EditBody(epoch, "{\"empty_document\":true}").Replace("\"require\"", $"\"{field}\""));
+
+            Assert.False(response.Success);
+            var issue = Assert.Single(Element(response.Data).GetProperty("issues").EnumerateArray());
+            Assert.Equal($"/{field}", issue.GetProperty("path").GetString());
+            Assert.Equal("unknown_field_use_require", issue.GetProperty("code").GetString());
+            Assert.Single(document.ObjectsWithoutObservation);
+        }
+
         [Fact]
         public void ApplyEdit_RequireMet_Proceeds()
         {
@@ -1219,7 +1239,7 @@ namespace Rook.Tests.Handlers
             var issue = Assert.Single(data.GetProperty("issues").EnumerateArray());
             Assert.Equal(path, issue.GetProperty("path").GetString());
             Assert.Equal(code, issue.GetProperty("code").GetString());
-            Assert.False(string.IsNullOrEmpty(issue.GetProperty("value").GetString()));
+            Assert.NotEqual(JsonValueKind.Null, issue.GetProperty("value").ValueKind);
             Assert.False(data.TryGetProperty("solve_readiness_receipt", out _));
             Assert.Empty(document.ObjectsWithoutObservation);
             Assert.Equal(0, document.ScheduleCount);
@@ -1264,6 +1284,58 @@ namespace Rook.Tests.Handlers
 
             AssertRefusedUntouched(response, document, "/create/1/decimals", "slider_setup_failed");
         }
+
+        [Theory]
+        [InlineData("\"nick\":42", "nick", "invalid_nick")]
+        [InlineData("\"pos\":[300,\"bad\"]", "pos", "invalid_pos")]
+        [InlineData("\"pos\":[300]", "pos", "invalid_pos")]
+        [InlineData("\"pos\":[1e60,0]", "pos", "invalid_pos")]
+        [InlineData("\"pos\":\"left\"", "pos", "invalid_pos")]
+        public void ApplyEdit_SecondEntryWithBadNickOrPosition_ChangesNothing(string extra, string field, string code)
+        {
+            foreach (var second in new[] { ExpressionEntry, SliderEntry })
+            {
+                var document = new FakeDocument();
+                var handler = CreateHandler(document, editObjectFactory: MakeFake);
+
+                var response = handler.ApplyEdit(CreateBody(SliderEntry, second + "," + extra));
+
+                AssertRefusedUntouched(response, document, $"/create/1/{field}", code);
+            }
+        }
+
+        [Fact]
+        public void ApplyEdit_SecondEntryWithoutAttributes_ChangesNothing()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) =>
+                new GhEditCreateSettingsTests.FakeExpression { ThrowOnCreateAttributes = ++made == 2 });
+
+            var response = handler.ApplyEdit(CreateBody(ExpressionEntry, ExpressionEntry));
+
+            AssertRefusedUntouched(response, document, "/create/1/expression", "expression_setup_failed");
+        }
+
+        [Fact]
+        public void ApplyEdit_RefusedCreateSetting_IssuesNoReceipt()
+        {
+            var issued = 0;
+            var registry = new GhSolveReceiptRegistry(idFactory: () => $"receipt-{++issued}");
+            var handler = CreateHandler(new FakeDocument(), registry: registry, editObjectFactory: (_, _) => null);
+
+            Assert.False(handler.ApplyEdit(CreateBody(ExpressionEntry)).Success);
+            Assert.Equal(0, issued);
+
+            // The same registry does count an edit that goes ahead.
+            Assert.True(handler.ApplyEdit(CreateBody("\"type\":\"slider\"")).Success);
+            Assert.NotEqual(0, issued);
+        }
+
+        private static object MakeFake(GrasshopperHandler.EditObjectKind kind, Assembly assembly) =>
+            kind == GrasshopperHandler.EditObjectKind.Expression
+                ? new GhEditCreateSettingsTests.FakeExpression()
+                : new GH_NumberSlider(Guid.NewGuid(), new GhEditCreateSettingsTests.RoundingSlider());
 
         [Fact]
         public void ApplyEdit_InvalidCreateSetting_NeverMakesAnObject()
@@ -1330,6 +1402,27 @@ namespace Rook.Tests.Handlers
             Assert.Equal(1, summary.GetProperty("created").GetInt32());
             Assert.Single(summary.GetProperty("errors").EnumerateArray());
             Assert.Equal(0, made);
+        }
+
+        [Fact]
+        public void ApplyEdit_SliderWithoutTheNewFields_IsSetUpAsBefore()
+        {
+            var slider = new GhEditCreateSettingsTests.RoundingSlider();
+            GhEditCreateSettingsTests.SliderOfNewObjects = slider;
+            try
+            {
+                var response = CreateHandler(new FakeDocument()).ApplyEdit(CreateBody(
+                    "\"type\":\"slider\",\"nick\":\"w\",\"min\":10,\"max\":100,\"value\":80.1254"));
+
+                Assert.True(response.Success);
+            }
+            finally
+            {
+                GhEditCreateSettingsTests.SliderOfNewObjects = null;
+            }
+
+            // Rounded by the slider to its own three decimals, not refused.
+            Assert.Equal((10m, 100m, 80.125m, 3), (slider.Minimum, slider.Maximum, slider.Value, slider.DecimalPlaces));
         }
 
         [Fact]
@@ -1456,7 +1549,7 @@ namespace Rook.Tests.Handlers
             constructorIl.Emit(OpCodes.Ret);
             DefineReadOnlyProperty(type, "InstanceGuid", typeof(Guid), guidField);
             DefineReadWriteProperty(type, "NickName", typeof(string), nickField);
-            DefineNullProperty(type, "Slider");
+            GhEditCreateSettingsTests.DefineSliderProperty(type);
             var expire = type.DefineMethod("ExpireSolution", MethodAttributes.Public, typeof(void), new[] { typeof(bool) });
             expire.GetILGenerator().Emit(OpCodes.Ret);
             return type.CreateType()!;

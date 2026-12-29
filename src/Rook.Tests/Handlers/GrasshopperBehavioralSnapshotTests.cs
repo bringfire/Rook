@@ -437,6 +437,76 @@ namespace Rook.Tests.Handlers
             Assert.Equal("{\"error\":\"unreadable\"}", entry.GetProperty("panel_output").GetRawText());
         }
 
+        public static IEnumerable<object?[]> UnreadableData() => new[]
+        {
+            new object?[] { null },
+            new object?[] { new { PathCount = 1, DataCount = 1 } },
+            new object?[] { new { IsEmpty = false, DataCount = 1 } },
+            new object?[] { new { IsEmpty = false, PathCount = 1 } },
+            new object?[] { new { IsEmpty = false, PathCount = 1, DataCount = 1 } },
+        };
+
+        [Theory]
+        [MemberData(nameof(UnreadableData))]
+        public void Snapshot_PanelWithMissingDataIsUnreadable(object? data)
+        {
+            var entry = Assert.Single(Entries(WithData, new GH_Panel(data)));
+
+            Assert.Equal("{\"error\":\"unreadable\"}", entry.GetProperty("panel_output").GetRawText());
+        }
+
+        [Fact]
+        public void Snapshot_PanelWithAnEmptyBranchHasNoComputedValue()
+        {
+            var entry = Assert.Single(Entries(
+                WithData, new GH_Panel(new OneEmptyBranch())));
+
+            Assert.False(entry.TryGetProperty("panel_output", out _));
+        }
+
+        [Fact]
+        public void Snapshot_ComponentOutputWithMissingDataIsAsBefore()
+        {
+            var component = new FakeExpressionComponent();
+            component.Params.Output.Add(new
+            {
+                Name = "Result",
+                NickName = "R",
+                VolatileData = new { IsEmpty = false, PathCount = 1, DataCount = 1 },
+            });
+
+            var output = Assert.Single(Assert.Single(Entries(WithData, component)).GetProperty("outputs").EnumerateArray());
+
+            Assert.Equal("{\"structure\":\"single\",\"count\":1}", output.GetProperty("data").GetRawText());
+        }
+
+        [Fact]
+        public void Snapshot_ExpressionWithoutFormulaOrInputNameIsUnreadable()
+        {
+            var noFormula = new FakeExpressionComponent { FormulaIsNull = true };
+            var noName = new FakeExpressionComponent();
+            noName.Params.Input.Add(new FakeInput(null));
+
+            Assert.All(
+                Entries(WithData, noFormula, noName),
+                entry => Assert.Equal("{\"error\":\"unreadable\"}", entry.GetProperty("expression").GetRawText()));
+        }
+
+        [Fact]
+        public void Snapshot_PanelLimitCountsEmptyTextsToo()
+        {
+            var values = Enumerable.Repeat((object)"", 1000).ToArray();
+
+            var entries = Entries(
+                "{\"include_data\":true,\"max_preview_items\":1000}",
+                Enumerable.Range(0, 400).Select(_ => (object)PanelWith(values)).ToArray());
+
+            var size = entries
+                .Select(entry => entry.GetProperty("panel_output"))
+                .Sum(output => output.TryGetProperty("preview", out var preview) ? preview.GetRawText().Length : 0);
+            Assert.InRange(size, 190_000, 201_000);
+        }
+
         [Theory]
         [InlineData('a')]
         [InlineData('\u4e2d')]
@@ -449,11 +519,11 @@ namespace Rook.Tests.Handlers
             Assert.Equal(600, entries.Length);
             var outputs = entries.Select(entry => entry.GetProperty("panel_output")).ToArray();
             int Shown(JsonElement output) => output.TryGetProperty("preview", out var preview) ? preview.GetArrayLength() : 0;
-            // As sent: outside ASCII, one character takes six in the reply.
+            // As sent, with quotes and comma: outside ASCII, one character takes six in the reply.
             Assert.InRange(
                 outputs.Where(output => Shown(output) > 0)
                     .SelectMany(output => output.GetProperty("preview").EnumerateArray())
-                    .Sum(text => JsonSerializer.Serialize(text.GetString()).Length - 2),
+                    .Sum(text => JsonSerializer.Serialize(text.GetString()).Length + 1),
                 190_000,
                 200_000);
             Assert.All(outputs, output =>
@@ -470,7 +540,7 @@ namespace Rook.Tests.Handlers
             {
                 (new FakeExpressionComponent(), new FakeExpressionComponent { ThrowOnFormula = true }, "expression"),
                 (new GH_NumberSlider(), new GH_NumberSlider { ThrowOnDecimals = true }, "slider_settings"),
-                (PanelWith("1"), new GH_Panel(null), "panel_output"),
+                (PanelWith("1"), new GH_Panel(null) { ThrowOnData = true }, "panel_output"),
             };
 
             foreach (var (healthy, faulty, field) in cases)
@@ -592,23 +662,25 @@ namespace Rook.Tests.Handlers
             public Guid InstanceGuid { get; } = Guid.NewGuid();
             public Guid ComponentGuid { get; set; } = new("9df5e896-552d-4c8c-b9ca-4fc147ffa022");
             public bool ThrowOnFormula { get; set; }
+            public bool FormulaIsNull { get; set; }
             public string Name => "Expression";
             public string NickName => "Expression";
-            public string Expression => ThrowOnFormula ? throw new InvalidOperationException("no formula") : "w-a-r";
+            public string? Expression =>
+                ThrowOnFormula ? throw new InvalidOperationException("no formula") : FormulaIsNull ? null : "w-a-r";
             public FakeExpressionParams Params { get; } = new();
         }
 
         public sealed class FakeExpressionParams
         {
-            public IReadOnlyList<FakeInput> Input { get; } = new[] { new FakeInput("w"), new FakeInput("a"), new FakeInput("r") };
-            public IReadOnlyList<object> Output { get; } = Array.Empty<object>();
+            public List<FakeInput> Input { get; } = new() { new FakeInput("w"), new FakeInput("a"), new FakeInput("r") };
+            public List<object> Output { get; } = new();
         }
 
         public sealed class FakeInput
         {
-            public FakeInput(string name) => Name = NickName = name;
-            public string Name { get; }
-            public string NickName { get; }
+            public FakeInput(string? name) => Name = NickName = name;
+            public string? Name { get; }
+            public string? NickName { get; }
             public IReadOnlyList<object> Sources { get; } = Array.Empty<object>();
         }
 
@@ -636,13 +708,14 @@ namespace Rook.Tests.Handlers
 
         public sealed class GH_Panel
         {
-            private readonly FakeVolatileData? _volatileData;
-            public GH_Panel(FakeVolatileData? volatileData) => _volatileData = volatileData;
+            private readonly object? _volatileData;
+            public GH_Panel(object? volatileData) => _volatileData = volatileData;
+            public bool ThrowOnData { get; set; }
             public Guid InstanceGuid { get; } = Guid.NewGuid();
             public string NickName => "";
             public string UserText { get; set; } = "note";
             public List<object> Sources { get; } = new() { new object() };
-            public FakeVolatileData VolatileData => _volatileData ?? throw new InvalidOperationException("no data");
+            public object? VolatileData => ThrowOnData ? throw new InvalidOperationException("no data") : _volatileData;
         }
 
         public sealed class FakePointComponent
@@ -712,6 +785,15 @@ namespace Rook.Tests.Handlers
                     yield return _items[index];
                 }
             }
+        }
+
+        /// <summary>Grasshopper's IsEmpty goes by the branches, not by the items in them.</summary>
+        public sealed class OneEmptyBranch
+        {
+            public bool IsEmpty => false;
+            public int PathCount => 1;
+            public int DataCount => 0;
+            public IEnumerable<FakeGoo> AllData(bool includeNulls) => Array.Empty<FakeGoo>();
         }
 
         public sealed class FakeGoo

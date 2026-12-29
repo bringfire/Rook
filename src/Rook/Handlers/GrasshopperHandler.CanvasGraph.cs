@@ -673,24 +673,37 @@ namespace Rook.Handlers
 
         /// <summary>The data of a parameter, or null if it has none or can't be read.</summary>
         private static object? ExtractDataPreview(object param, int maxItems) =>
-            TryReadDataPreview(param, maxItems, out var preview) ? preview : null;
+            TryReadDataPreview(param, maxItems, out var preview, out _) ? preview : null;
 
         /// <summary>
         /// Reads the data of a parameter. True with null means it has none; false means it can't be read.
+        /// Not complete means that a part Grasshopper always has was missing, and its default was used.
         /// </summary>
-        private static bool TryReadDataPreview(object param, int maxItems, out Dictionary<string, object?>? data)
+        private static bool TryReadDataPreview(
+            object param, int maxItems, out Dictionary<string, object?>? data, out bool complete)
         {
             data = null;
+            complete = false;
             try
             {
                 var volatileData = param.GetType().GetProperty("VolatileData")?.GetValue(param);
-                if (volatileData == null) return true;
+                if (volatileData == null) return false;
 
-                var isEmpty = volatileData.GetType().GetProperty("IsEmpty")?.GetValue(volatileData) as bool? ?? true;
+                if (volatileData.GetType().GetProperty("IsEmpty")?.GetValue(volatileData) is not bool isEmpty)
+                    return false;
+                complete = isEmpty;
                 if (isEmpty) return true;
 
-                var pathCount = volatileData.GetType().GetProperty("PathCount")?.GetValue(volatileData) as int? ?? 0;
-                var dataCount = volatileData.GetType().GetProperty("DataCount")?.GetValue(volatileData) as int? ?? 0;
+                var allRead = true;
+                int ReadCount(string name)
+                {
+                    if (volatileData.GetType().GetProperty(name)?.GetValue(volatileData) is int number)
+                        return number;
+                    allRead = false;
+                    return 0;
+                }
+                var pathCount = ReadCount("PathCount");
+                var dataCount = ReadCount("DataCount");
 
                 string structure;
                 if (pathCount == 1 && dataCount == 1) structure = "single";
@@ -707,29 +720,30 @@ namespace Rook.Handlers
                     result["paths"] = pathCount;
 
                 // Get value previews
-                var allDataMethod = volatileData.GetType().GetMethod("AllData", new[] { typeof(bool) });
-                if (allDataMethod != null)
+                var allData = volatileData.GetType().GetMethod("AllData", new[] { typeof(bool) })
+                    ?.Invoke(volatileData, new object[] { false }) as System.Collections.IEnumerable;
+                if (allData == null)
                 {
-                    var allData = allDataMethod.Invoke(volatileData, new object[] { false })
-                        as System.Collections.IEnumerable;
-                    if (allData != null)
+                    allRead = false;
+                }
+                else
+                {
+                    var preview = new List<string>();
+                    int count = 0;
+                    foreach (var item in allData)
                     {
-                        var preview = new List<string>();
-                        int count = 0;
-                        foreach (var item in allData)
-                        {
-                            if (count >= maxItems) break;
-                            var valueProp = item?.GetType().GetProperty("Value");
-                            var value = valueProp?.GetValue(item);
-                            preview.Add(value?.ToString() ?? item?.ToString() ?? "null");
-                            count++;
-                        }
-                        if (preview.Count > 0)
-                            result["preview"] = preview;
+                        if (count >= maxItems) break;
+                        var valueProp = item?.GetType().GetProperty("Value");
+                        var value = valueProp?.GetValue(item);
+                        preview.Add(value?.ToString() ?? item?.ToString() ?? "null");
+                        count++;
                     }
+                    if (preview.Count > 0)
+                        result["preview"] = preview;
                 }
 
                 data = result;
+                complete = allRead;
                 return true;
             }
             catch { return false; }
@@ -755,11 +769,15 @@ namespace Rook.Handlers
 
         private static object ReadExpressionSettings(object component)
         {
-            var formula = (string)component.GetType().GetProperty("Expression")!.GetValue(component)!;
+            static string ReadText(object source, string name) =>
+                source.GetType().GetProperty(name)?.GetValue(source) as string ??
+                throw new InvalidOperationException($"{name} can't be read.");
+
+            var formula = ReadText(component, "Expression");
             var parameters = component.GetType().GetProperty("Params")!.GetValue(component)!;
             var inputs = (System.Collections.IEnumerable)parameters.GetType().GetProperty("Input")!.GetValue(parameters)!;
             var variables = inputs.Cast<object>()
-                .Select(input => (string)input.GetType().GetProperty("NickName")!.GetValue(input)!)
+                .Select(input => ReadText(input, "NickName"))
                 .ToList();
             return new { formula, variables };
         }
@@ -780,16 +798,19 @@ namespace Rook.Handlers
             var sources = (System.Collections.IEnumerable)panel.GetType().GetProperty("Sources")!.GetValue(panel)!;
             if (!sources.Cast<object>().Any())
                 return null;
-            if (!TryReadDataPreview(panel, maxItems, out var data))
+            if (!TryReadDataPreview(panel, maxItems, out var data, out var complete) || !complete)
                 return Unreadable;
-            if (data == null || !data.TryGetValue("preview", out var value) || value is not List<string> texts)
+            // A branch without items is not "empty" to Grasshopper, but the panel shows nothing.
+            if (data == null || data["count"] is 0)
+                return null;
+            if (!data.TryGetValue("preview", out var value) || value is not List<string> texts)
                 return data;
 
             var shown = new List<string>();
             foreach (var text in texts)
             {
                 var cut = CutPanelText(text);
-                var size = JsonEncodedText.Encode(cut).EncodedUtf8Bytes.Length;
+                var size = JsonEncodedText.Encode(cut).EncodedUtf8Bytes.Length + 3; // quotes and comma
                 if (size > budget.Remaining)
                 {
                     data["truncated"] = true;
@@ -2182,6 +2203,9 @@ namespace Rook.Handlers
         /// </summary>
         private (Guid? guid, object? component, string? error) EditCreateComponent(GrasshopperContext gh, JsonElement item, object? prepared = null)
         {
+            if (prepared != null)
+                return AddCreatedObject(gh, prepared);
+
             float x = 100, y = 100;
             if (item.TryGetProperty("pos", out var posEl) && posEl.ValueKind == JsonValueKind.Array)
             {
@@ -2200,16 +2224,7 @@ namespace Rook.Handlers
 
             object? component = null;
 
-            if (prepared != null)
-            {
-                component = prepared;
-                var preparedNick = item.TryGetProperty("nick", out var preparedNickEl)
-                    ? preparedNickEl.GetString()
-                    : specialType == "slider" ? "Slider" : null;
-                if (preparedNick != null)
-                    component.GetType().GetProperty("NickName")?.SetValue(component, preparedNick);
-            }
-            else if (specialType == "slider")
+            if (specialType == "slider")
             {
                 var sliderType = gh.Assembly!.GetType("Grasshopper.Kernel.Special.GH_NumberSlider");
                 if (sliderType == null) return (null, null, "GH_NumberSlider type not found");
@@ -2318,16 +2333,12 @@ namespace Rook.Handlers
             }
 
             // Position and add to document
-            var createAttrMethod = component!.GetType().GetMethod("CreateAttributes", BindingFlags.Public | BindingFlags.Instance);
-            createAttrMethod?.Invoke(component, null);
+            PlaceEditObject(component!, new PointF(x, y));
+            return AddCreatedObject(gh, component!);
+        }
 
-            var attrP = component.GetType().GetProperty("Attributes");
-            if (attrP != null)
-            {
-                var attr = attrP.GetValue(component);
-                attr?.GetType().GetProperty("Pivot")?.SetValue(attr, new PointF(x, y));
-            }
-
+        private (Guid? guid, object? component, string? error) AddCreatedObject(GrasshopperContext gh, object component)
+        {
             var guidResult = AddObjectToDocument(gh.Document!, component);
             if (guidResult == null) return (null, null, "AddObjectToDocument returned null");
 

@@ -26,6 +26,11 @@ namespace Rook.Handlers
             Dictionary<string, JsonElement> args,
             Action<string, string, object?> addIssue)
         {
+            // A misspelled field would skip the checks without a word.
+            foreach (var field in args.Keys.Where(field =>
+                field != "require" && field.StartsWith("require", StringComparison.OrdinalIgnoreCase)))
+                addIssue($"/{field}", "unknown_field_use_require", args[field].Clone());
+
             if (!args.TryGetValue("require", out var require))
                 return;
             // An empty object would check nothing, and so would "empty_document": false.
