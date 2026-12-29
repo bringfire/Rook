@@ -7,8 +7,8 @@
 # Deliberate audit remediation: PyJWT 2.15.0; reviewed hashes.
 # Audit remediation: aiohttp 3.14.4, certifi 2026.10.19, filelock 4.3.0,
 # Pillow 13.0.0, pip 26.2.2 and setuptools 84.1.0; official PyPI wheel hashes.
-# Audit remediation: LiteLLM 1.100.4 and pyasn1 0.6.5; official PyPI wheel hashes.
-# LiteLLM 1.100.4 requires boto3, which adds boto3 1.44.8, botocore 1.44.8,
+# Audit remediation: LiteLLM 1.101.6 and pyasn1 0.6.5; official PyPI wheel hashes.
+# LiteLLM 1.101.6 requires boto3, which adds boto3 1.44.8, botocore 1.44.8,
 # jmespath 1.1.0 and s3transfer 0.19.3; official PyPI wheel hashes.
 # Speckle Phase 1 Parquet querying: DuckDB 1.4.3 (no transitive dependencies); official PyPI CPython 3.11 win_amd64 hash.
 # uv is the installer's own tool (bringfire/Rook#595): extracted at install time from
@@ -65,7 +65,7 @@ jsonschema==4.26.0 --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb
 jsonschema-specifications==2025.9.1 --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
 kiwisolver==1.5.1 --hash=sha256:1a7587dc335f2c0f5bd577fd0540bd16c66006bdb60f759a1059f025e6c4f071
 lazy-loader==0.5 --hash=sha256:ab0ea149e9c554d4ffeeb21105ac60bed7f3b4fd69b1d2360a4add51b170b005
-litellm==1.100.4 --hash=sha256:83342175eb948f146f405735b03c1cb1e5c332aeef6a98cfb31f59233d10426a
+litellm==1.101.6 --hash=sha256:4e6d8e5a46b406917624e16bfa1eafc1520dae5fb6fd116fdc0a5bc789340bbf
 mabwiser==2.7.4 --hash=sha256:4ac5a5d2d959b55685248645675d5f84f7c620eba270925bf86edce8c5712b49
 markupsafe==3.0.3 --hash=sha256:de8a88e63464af587c950061a5e6a67d3632e36df62b986892331d4620a35c01
 matplotlib==3.11.2 --hash=sha256:a24d5fd36e4f0e742c3851dcd20810e56a95633a342e4bf6cb591c678e8fe61f
