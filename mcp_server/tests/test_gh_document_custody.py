@@ -1156,3 +1156,53 @@ def test_observation_scope_without_expected_id_takes_the_first_document_it_sees(
 
         second = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
         assert second[INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD] == OTHER
+
+
+def _projected_after_a_refusal(context, result, error="gh_target_changed"):
+    with gh_dispatch_scope(context):
+        observe_gh_document_id({"success": True, "data": {"ghDocumentId": DOC}})
+        observe_gh_document_id({"success": False, "data": {"error": error}})
+        return project_current_gh_document_id(result, context)
+
+
+@pytest.mark.parametrize("error", ["gh_target_changed", "gh_target_unavailable"])
+@pytest.mark.parametrize(
+    ("data", "committed"),
+    [
+        ({"solve_relevant_mutation_committed": True}, True),
+        ({"final_write": {"solve_relevant_mutation_committed": True}}, True),
+        ({"committed_preparatory": {"component_created": True}}, True),
+        ({"committed_preparatory": {"component_created": False}}, False),
+        ({"solve_relevant_mutation_committed": None}, False),
+        ({"final_write": None}, False),
+        ("plain text failure", False),
+    ],
+)
+def test_a_refused_mutation_keeps_the_tools_own_result(error, data, committed):
+    result = {"success": False, "data": data}
+    projected = _projected_after_a_refusal(
+        GhDispatchContext(GhToolClassification.MUTATION, DOC), result, error
+    )
+
+    assert projected["success"] is False
+    assert projected["data"]["error"] == error
+    assert projected["data"]["tool_result"] == result
+    assert (f"already changed document {DOC}" in projected["data"]["message"]) is committed
+
+
+def test_a_mutation_that_was_itself_refused_has_no_other_result():
+    refusal = {"success": False, "data": {"error": "gh_target_changed"}}
+    projected = _projected_after_a_refusal(
+        GhDispatchContext(GhToolClassification.MUTATION, DOC), refusal
+    )
+
+    assert set(projected["data"]) == {"error", "message"}
+
+
+def test_a_refused_observation_does_not_return_what_it_read():
+    projected = _projected_after_a_refusal(
+        GhDispatchContext(GhToolClassification.OBSERVATION, None),
+        {"success": True, "data": {"components": ["C1"]}},
+    )
+
+    assert set(projected["data"]) == {"error", "message"}

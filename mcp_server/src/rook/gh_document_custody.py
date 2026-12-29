@@ -310,6 +310,51 @@ def _gh_custody_failure(error: str) -> dict[str, Any]:
     }
 
 
+def _reports_committed_change(data: Any) -> bool:
+    """Return whether a tool's own result says that it changed the document."""
+    if not isinstance(data, Mapping):
+        return False
+    if data.get("solve_relevant_mutation_committed") is True:
+        return True
+    final_write = data.get("final_write")
+    if (
+        isinstance(final_write, Mapping)
+        and final_write.get("solve_relevant_mutation_committed") is True
+    ):
+        return True
+    preparatory = data.get("committed_preparatory")
+    return isinstance(preparatory, Mapping) and True in preparatory.values()
+
+
+def _gh_mutation_custody_failure(
+    error: str, result: dict[str, Any], document_id: str | None
+) -> dict[str, Any]:
+    """Refuse a mutation without hiding what it did before its document changed."""
+    failure = _gh_custody_failure(error)
+    data = result.get("data")
+    if isinstance(data, Mapping) and data.get("error") == error:
+        # The tool's result is the refusal itself, so there is nothing to add.
+        return failure
+
+    message = (
+        "The active Grasshopper document changed during this operation."
+        if error == "gh_target_changed"
+        else failure["data"]["message"]
+    )
+    if _reports_committed_change(data):
+        message += (
+            f" The operation had already changed document {document_id}."
+            " Do not repeat what tool_result reports as done."
+        )
+    else:
+        message += " tool_result shows what the operation reported."
+    failure["data"]["message"] = (
+        f"{message} Take a fresh gh_snapshot before you continue."
+    )
+    failure["data"]["tool_result"] = result
+    return failure
+
+
 def observe_gh_document_id(result: Mapping[str, Any]) -> dict[str, Any]:
     """Latch and reconcile managed document identity for this dispatch scope."""
     projected = dict(result)
@@ -380,6 +425,10 @@ def project_current_gh_document_id(
         return projected
     custody_error = _CURRENT_GH_CUSTODY_ERROR.get()
     if custody_error is not None:
+        if context.classification is GhToolClassification.MUTATION:
+            return _gh_mutation_custody_failure(
+                custody_error, projected, context.expected_gh_document_id
+            )
         return _gh_custody_failure(custody_error)
     if projected.get("success") is not True:
         return projected

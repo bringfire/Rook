@@ -711,9 +711,18 @@ def test_write_receipt_must_name_the_expected_and_replying_document(
 class _Companion:
     """Stand-in for the HTTP bridge that answers scoped requests like the companion."""
 
-    def __init__(self, *, receipt_document: str | None = DOC, wait_reply=None):
+    def __init__(
+        self,
+        *,
+        receipt_document: str | None = DOC,
+        wait_reply=None,
+        switches: dict[str, str] | None = None,
+    ):
         self.receipt_document = receipt_document
         self.wait_reply = wait_reply
+        # Route -> document that becomes active just before that route is called.
+        self.switches = switches or {}
+        self.active = DOC
         self.calls: list[tuple[str, str | None, str | None, dict[str, object]]] = []
 
     async def __call__(
@@ -731,14 +740,17 @@ class _Companion:
         scope = payload.pop(INTERNAL_GH_SCOPE_FIELD, None)
         expected = payload.pop(INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD, None)
         self.calls.append((endpoint, scope, expected, payload))
+        self.active = self.switches.get(endpoint, self.active)
         if endpoint == "/gh/wait-for-solve-readiness":
             if scope not in (None, "observation"):
                 return {"success": False, "data": {"error": "invalid_arguments"}}
             if self.wait_reply is not None:
                 return self.wait_reply
+        if expected is not None and expected != self.active:
+            return {"success": False, "data": {"error": "gh_target_changed"}}
         reply = self._reply(endpoint, payload)
         if scope is not None:
-            reply["ghDocumentId"] = DOC
+            reply["ghDocumentId"] = self.active
         return {"success": True, "data": reply}
 
     def _reply(self, endpoint, payload):
@@ -769,6 +781,8 @@ class _Companion:
             return data
         if endpoint == "/gh/errors":
             return {"errors": [], "warnings": []}
+        if endpoint == "/gh/document":
+            return {"name": "test.gh", "path": ""}
         raise AssertionError(f"unexpected route: {endpoint}")
 
     def routes(self) -> list[str]:
@@ -818,6 +832,12 @@ async def test_script_tool_succeeds_inside_a_mutation_scope(monkeypatch, run):
     assert companion.scope_of("/gh/wait-for-solve-readiness") == ("observation", DOC)
     # The next request is a mutation again: the outer scope is back.
     assert companion.scope_of("/gh/errors") == ("mutation", DOC)
+    # Everything else, the script write included, is a mutation of that document.
+    assert {
+        call[1:3]
+        for call in companion.calls
+        if call[0] != "/gh/wait-for-solve-readiness"
+    } == {("mutation", DOC)}
     assert companion.script_writes() == 1
 
 
@@ -919,3 +939,80 @@ async def test_script_tool_without_a_scope_still_succeeds(monkeypatch, run):
     assert result["success"] is True
     assert {call[1:3] for call in companion.calls} == {(None, None)}
     assert companion.script_writes() == 1
+
+
+_WAIT = "/gh/wait-for-solve-readiness"
+_RECORD = "/gh/document"  # read after the tool, to record it in the session history
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments", "switches"),
+    [
+        (tool, arguments, switches)
+        for tool, arguments in (
+            ("gh_update_script", {"guid": "C1", "code": "A = 2", "language": "python"}),
+            (
+                "gh_create_script",
+                {
+                    "language": "python",
+                    "code": "A = 1",
+                    "pins_in": [],
+                    "pins_out": ["A:int"],
+                },
+            ),
+        )
+        for switches in (
+            {_WAIT: OTHER},
+            {_WAIT: OTHER, _RECORD: DOC},
+            {_RECORD: OTHER},
+        )
+    ]
+    + [("gh_set_script", {"guid": "C1", "script": "A = 2"}, {_RECORD: OTHER})],
+)
+async def test_a_document_change_after_the_write_still_reports_the_write(
+    monkeypatch, tool, arguments, switches
+):
+    companion = _Companion(switches=switches)
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+
+    result = await server._call_tool_dispatch_with_gh_context(
+        tool, arguments, context=MUTATION_OF_DOC, routed_port=6011
+    )
+
+    assert companion.script_writes() == 1
+    assert result["success"] is False
+    data = result["data"]
+    assert data["error"] == "gh_target_changed"
+    assert f"already changed document {DOC}" in data["message"]
+    done = data["tool_result"]
+    if _WAIT in switches:
+        assert done["success"] is False
+        assert done["data"]["phase"] == "solve_readiness"
+        assert done["data"]["component"]["guid"] == "component-guid"
+        assert done["data"]["final_write"] == {
+            "dispatched": True,
+            "success": True,
+            "solve_relevant_mutation_committed": True,
+        }
+    else:
+        assert done["success"] is True
+        assert done["data"]["solve_relevant_mutation_committed"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_document_change_before_the_write_does_not_claim_a_write(monkeypatch):
+    companion = _Companion(switches={"/gh/component": OTHER})
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+
+    result = await server._call_tool_dispatch_with_gh_context(
+        "gh_update_script",
+        {"guid": "C1", "code": "A = 2", "language": "python"},
+        context=MUTATION_OF_DOC,
+        routed_port=6011,
+    )
+
+    assert companion.script_writes() == 0
+    assert result["data"]["error"] == "gh_target_changed"
+    assert "already changed" not in result["data"]["message"]
+    assert result["data"]["tool_result"]["data"]["final_write"]["dispatched"] is False
