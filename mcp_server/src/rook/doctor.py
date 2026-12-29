@@ -150,7 +150,11 @@ def _should_check_antigravity(force: bool) -> bool:
     if force:
         return True
     if targets["antigravity_plugin_dir"].exists():
-        return True
+        # Uninstall leaves the marker beside any files the user added; that is not an installed plugin.
+        if not targets["antigravity_marker"].is_file() or any(
+            targets[name].exists() for name in ("antigravity_manifest", "antigravity_mcp")
+        ):
+            return True
     global_data, global_status = _read_json_mcp_config(targets["antigravity_global_mcp"], allow_empty=True)
     if global_status == "ok" and isinstance(global_data, dict):
         servers = global_data.get("mcpServers")

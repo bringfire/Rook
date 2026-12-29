@@ -1495,23 +1495,27 @@ def _antigravity_plugin_paths() -> dict[str, Path]:
     }
 
 
-def _cleanup_retired_skills_in_root(skills_root: Path) -> list[dict[str, str]]:
+def _remove_antigravity_plugin(paths: dict[str, Path], skills_source: Path) -> None:
+    """Remove the files Rook installed. Files the user added, and skills they edited, stay."""
+    plugin_dir = paths["plugin_dir"]
+    for name in CURATED_AGENT_SKILLS:
+        skill = paths["skills"] / name
+        if client_config.can_remove_skill(skills_source / name, skill):
+            _remove_tree(skill, "Antigravity plugin skill")
     try:
-        resolved_root = skills_root.resolve(strict=False)
-    except OSError as exc:
-        return [{"name": name, "outcome": "failed", "error": str(exc)[:500]} for name in RETIRED_CODEX_SKILL_NAMES]
-    outcomes = []
-    for name in RETIRED_CODEX_SKILL_NAMES:
-        target = resolved_root / name
-        if target.parent != resolved_root or target.name != name:
-            outcomes.append({
-                "name": name,
-                "outcome": "failed",
-                "error": "target is not a direct child of the canonical skills root",
-            })
-            continue
-        outcomes.append(_remove_retired_codex_skill(target))
-    return outcomes
+        for path in (paths["manifest"], paths["mcp_config"]):
+            path.unlink(missing_ok=True)
+        if paths["skills"].is_dir() and not any(paths["skills"].iterdir()):
+            paths["skills"].rmdir()
+        if any(entry != paths["marker"] for entry in plugin_dir.iterdir()):
+            # The marker stays too, or the next install would take the folder for someone else's plugin.
+            print(f"Removed Antigravity plugin; kept your own files in {plugin_dir}")
+            return
+        paths["marker"].unlink()
+        plugin_dir.rmdir()
+        print(f"Removed Antigravity plugin: {plugin_dir}")
+    except OSError as e:
+        print(f"Warning: could not remove Antigravity plugin {plugin_dir}: {e}")
 
 
 def configure_antigravity(
@@ -1613,14 +1617,13 @@ def configure_antigravity(
     }
     _write_text_utf8_atomic(paths["manifest"], json.dumps(manifest_payload, indent=2) + "\n")
 
-    if not _copy_children(
-        skills_src,
-        paths["skills"],
-        "Antigravity plugin skills",
-        allowed_names=CURATED_AGENT_SKILLS,
-    ):
+    # Copies over Rook's own files only, so anything the user keeps in the plugin survives.
+    copied_ok, _ = client_config.copy_skill_tree_with_names(
+        skills_src, paths["skills"], allowed_names=CURATED_AGENT_SKILLS
+    )
+    if not copied_ok:
+        print(f"ERROR: Could not install Antigravity plugin skills to {paths['skills']}")
         return False
-    _cleanup_retired_skills_in_root(paths["skills"])
 
     if global_state in ("none", "exact_legacy"):
         mcp_dir = str(mcp_server_dir).replace("\\", "/")
@@ -1790,39 +1793,6 @@ def prebuild_gh2_knowledge_index(
 
     _INSTALL_LOGGER.info("GH2 offline knowledge index built at %s", gh2_data_dir)
     _safe_print("GH2 offline knowledge index built.")
-    return True
-
-
-def _copy_children(
-    source_root: Path,
-    target_root: Path,
-    label: str,
-    *,
-    allowed_names: tuple[str, ...] | None = None,
-) -> bool:
-    """Copy direct children (optionally restricted to ``allowed_names``) into ``target_root``."""
-    if not source_root.exists():
-        print(f"{label} source not found: {source_root} - skipping")
-        return False
-
-    target_root.mkdir(parents=True, exist_ok=True)
-    allowed_set = set(allowed_names) if allowed_names is not None else None
-    for child in source_root.iterdir():
-        if allowed_set is not None and child.name not in allowed_set:
-            continue
-        destination = target_root / child.name
-        removal = _remove_retired_codex_skill(destination)
-        if removal["outcome"] == "failed":
-            print(
-                f"Could not replace {label} child {destination}: "
-                f"{removal.get('error', 'unknown removal failure')}"
-            )
-            return False
-        if child.is_dir():
-            shutil.copytree(child, destination)
-        else:
-            shutil.copy2(child, destination)
-    print(f"Installed {label} to {target_root}")
     return True
 
 
@@ -2370,7 +2340,7 @@ def uninstall_cleanup() -> None:
     if clean_antigravity:
         ag_paths = _antigravity_plugin_paths()
         if ag_paths["plugin_dir"].exists() and ag_paths["marker"].is_file():
-            _remove_tree(ag_paths["plugin_dir"], "Antigravity plugin")
+            _remove_antigravity_plugin(ag_paths, install_dir / ".agents" / "skills")
 
     temp_root = Path(tempfile.gettempdir()) / "rook"
 

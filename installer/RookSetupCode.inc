@@ -107,7 +107,6 @@ var
   TxNeedCodex: Boolean;
   TxNeedAntigravity: Boolean;
   TxAgPluginLiveDir: String;
-  TxAgPluginBackupDir: String;
   TxAgPluginExistedPrior: Boolean;
   TxAgPluginManagedPrior: Boolean;
   TxAgCreatedGeminiDir: Boolean;
@@ -579,6 +578,27 @@ begin
   if Attrs = ROOK_INVALID_FILE_ATTRIBUTES then
     Exit;
   Result := (Attrs and ROOK_FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+end;
+
+// True when TargetPath is a link or junction, or a folder with one anywhere inside.
+function ContainsReparsePoint(const TargetPath: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := IsReparsePointPath(TargetPath);
+  if Result or (not DirExists(TargetPath)) then
+    Exit;
+  if FindFirst(TargetPath + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+          Result := ContainsReparsePoint(TargetPath + '\' + FindRec.Name);
+      until Result or (not FindNext(FindRec));
+    finally
+      FindClose(FindRec);
+    end;
+  end;
 end;
 
 function CopyDirTree(const SrcDir, DstDir: String): Boolean;
@@ -3153,7 +3173,6 @@ begin
   R9ManifestBackupPath := '';
   GeminiRoot := GetRookUserProfile() + '\.gemini';
   TxAgPluginLiveDir := GeminiRoot + '\config\plugins\rook';
-  TxAgPluginBackupDir := GeminiRoot + '\config\plugins\.rook-tx-backup-' + TxGuid + '-rook';
   TxAgPluginExistedPrior := TxNeedAntigravity and DirExists(TxAgPluginLiveDir);
   TxAgPluginManagedPrior := False;
   TxAgCreatedGeminiDir := not DirExists(GeminiRoot);
@@ -3437,14 +3456,18 @@ begin
     end;
   end;
 
-  // Unified ownership & checked swap for Antigravity plugin (~/.gemini/config/plugins/rook)
+  // Antigravity plugin (~/.gemini/config/plugins/rook): the folder stays in place and only the files
+  // Rook writes are backed up, so the user's own files in it are never moved or deleted.
+  // Its skills are backed up in ExecuteCommitTransaction, once the new skill list is extracted.
   if TxNeedAntigravity and DirExists(TxAgPluginLiveDir) then
   begin
     if FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
     begin
-      if not MoveSameVolumeWithRetry(TxAgPluginLiveDir, TxAgPluginBackupDir) then
-        RaiseException('Failed to move existing Rook-managed Antigravity plugin to rollback backup.');
       TxAgPluginManagedPrior := True;
+      if (not TrySnapshotClientFile(TxAgPluginLiveDir + '\.rook-managed.json', 'rook-managed.json')) or
+         (not TrySnapshotClientFile(TxAgPluginLiveDir + '\plugin.json', 'plugin.json')) or
+         (not TrySnapshotClientFile(TxAgPluginLiveDir + '\mcp_config.json', 'mcp_config.json')) then
+        RaiseException('Failed to back up the existing Rook-managed Antigravity plugin files.');
     end
     else
     begin
@@ -3732,28 +3755,17 @@ begin
   begin
     if TxAgPluginManagedPrior then
     begin
-      if DirExists(TxAgPluginLiveDir) then
-        SafeDelTree(TxAgPluginLiveDir);
-      if DirExists(TxAgPluginBackupDir) then
+      // The plugin's files and skills were restored with ClientFileBackups and CuratedSkillBackups above.
+      if FileExists(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag') and
+         FileExists(TxAgPluginLiveDir + '\mcp_config.json') then
       begin
-        if not MoveSameVolumeWithRetry(TxAgPluginBackupDir, TxAgPluginLiveDir) then
+        if not SafeDeleteFile(TxAgPluginLiveDir + '\mcp_config.json') then
         begin
-          Log('ERROR: failed to restore Antigravity plugin backup (retained): ' + TxAgPluginBackupDir);
+          Log('ERROR: failed to keep suppressed Antigravity plugin mcp_config.json removed during rollback.');
           RestoreAllOk := False;
         end
-        else if FileExists(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag') then
-        begin
-          if FileExists(TxAgPluginLiveDir + '\mcp_config.json') then
-          begin
-            if not SafeDeleteFile(TxAgPluginLiveDir + '\mcp_config.json') then
-            begin
-              Log('ERROR: failed to keep suppressed Antigravity plugin mcp_config.json removed during rollback.');
-              RestoreAllOk := False;
-            end
-            else
-              Log('Preserved suppression of Antigravity plugin mcp_config.json during rollback.');
-          end;
-        end;
+        else
+          Log('Preserved suppression of Antigravity plugin mcp_config.json during rollback.');
       end;
     end
     else if not TxAgPluginExistedPrior then
@@ -4156,8 +4168,6 @@ begin
     SafeDeleteFile(R9ManifestBackupPath);
   SafeDelTree(TxAppBackupDir);
   SafeDelTree(TxLocalBackupDir);
-  if TxNeedAntigravity and DirExists(TxAgPluginBackupDir) then
-    SafeDelTree(TxAgPluginBackupDir);
   for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
     SafeDeleteFile(ClientFileBackups[I].BackupPath);
   SafeDeleteFile(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag');
@@ -4177,7 +4187,7 @@ end;
 
 procedure ExecuteCommitTransaction();
 var
-  ConflictMsg, Reason, ManifestYml, CodexSkillsDir: String;
+  ConflictMsg, Reason, ManifestYml, CodexSkillsDir, AgSkillsDir: String;
   R8Live, R9Live, GhMLive: String;
   FindRec: TFindRec;
 begin
@@ -4211,6 +4221,27 @@ begin
             begin
               if not TrySnapshotSkillChild(CodexSkillsDir, FindRec.Name, CuratedSkillBackups) then
                 RaiseException('Failed to snapshot existing Codex skill: ' + FindRec.Name);
+            end;
+          until not FindNext(FindRec);
+        finally
+          FindClose(FindRec);
+        end;
+      end;
+    end;
+
+    // Same for the Antigravity plugin's Rook skills. Setup never writes through links, so linked skills need no backup.
+    AgSkillsDir := TxAgPluginLiveDir + '\skills';
+    if TxNeedPost and TxAgPluginManagedPrior and (not IsReparsePointPath(AgSkillsDir)) then
+    begin
+      if FindFirst(TxAppDir + '\.agents\skills\*', FindRec) then
+      begin
+        try
+          repeat
+            if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+               (not ContainsReparsePoint(AgSkillsDir + '\' + FindRec.Name)) then
+            begin
+              if not TrySnapshotSkillChild(AgSkillsDir, FindRec.Name, CuratedSkillBackups) then
+                RaiseException('Failed to back up existing Antigravity plugin skill: ' + FindRec.Name);
             end;
           until not FindNext(FindRec);
         finally
