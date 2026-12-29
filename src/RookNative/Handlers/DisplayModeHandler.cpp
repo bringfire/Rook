@@ -9,6 +9,7 @@
 #include "stdafx.h"
 #include "Handlers/DisplayModeHandler.h"
 #include "Infrastructure/JsonHelpers.h"
+#include "Models/DisplayModes.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -118,15 +119,7 @@ void HandleSetDisplayMode(const httplib::Request& req, httplib::Response& res)
         }
         else
         {
-            // Find by name using SDK's built-in name lookup (case-insensitive)
-            ON_wString wName = Utf8ToWide(modeName);
-            DisplayAttrsMgrListDesc* pDesc =
-                CRhinoDisplayAttrsMgr::FindDisplayAttrsDesc(static_cast<const wchar_t*>(wName));
-
-            if (!pDesc || !pDesc->m_pAttrs)
-                throw std::invalid_argument("Display mode '" + modeName + "' not found");
-
-            targetId = pDesc->m_pAttrs->Id();
+            targetId = ResolveDisplayModeByName(modeName);
         }
 
         // Verify the UUID corresponds to a real display mode
@@ -136,8 +129,7 @@ void HandleSetDisplayMode(const httplib::Request& req, httplib::Response& res)
             throw std::invalid_argument("Display mode UUID not found");
 
         // Apply to active viewport — this is a persistent change (not capture-only)
-        pView->ActiveViewport().SetDisplayMode(targetId);
-        pView->Redraw();
+        ApplyDisplayMode(*pView, targetId);
 
         nlohmann::json result;
         result["name"] = WideToUtf8(pTarget->EnglishName());

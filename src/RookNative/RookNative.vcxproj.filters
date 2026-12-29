@@ -137,6 +137,9 @@
     <ClInclude Include="Models\CombinedBounds.h">
       <Filter>Models</Filter>
     </ClInclude>
+    <ClInclude Include="Models\DisplayModes.h">
+      <Filter>Models</Filter>
+    </ClInclude>
     <ClInclude Include="Models\ObjectBounds.h">
       <Filter>Models</Filter>
     </ClInclude>

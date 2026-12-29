@@ -14,6 +14,7 @@
 #include "Handlers/ViewportLockPolicy.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
+#include "Models/DisplayModes.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -176,12 +177,17 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
 
-        // Create output directory
-        fs::create_directories(fs::path(filePathStr).parent_path());
-
         CRhinoView* view = pDoc->ActiveView();
         if (!view)
             throw std::runtime_error("No active view available");
+
+        // Refuse an unknown display mode before anything is changed.
+        const ON_UUID requestedDisplayModeId = displayMode.empty()
+            ? ON_nil_uuid
+            : ResolveDisplayModeByName(displayMode);
+
+        // Create output directory
+        fs::create_directories(fs::path(filePathStr).parent_path());
 
         // Save current viewport state for restoration after capture.
         // RunScript commands permanently modify the viewport, so we must
@@ -189,14 +195,17 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         CRhinoViewport& vp = view->ActiveViewport();
         ON_Viewport savedVP = vp.VP();  // snapshot entire camera state
         bool viewChanged = false;
-        bool displayModeChanged = false;
 
         std::string actualViewName = WideToUtf8(vp.Name());
-        std::string actualDisplayMode = "current";
 
         // Apply view settings
 
-        // 1. Set view if requested — standard view names or named views
+        // 1. Set display mode if requested. First, so that nothing else has
+        //    changed if Rhino does not take it.
+        if (!ON_UuidIsNil(requestedDisplayModeId))
+            ApplyDisplayMode(*view, requestedDisplayModeId);
+
+        // 2. Set view if requested — standard view names or named views
         if (!viewName.empty())
         {
             std::wstring viewCmd = ViewNameToCommand(viewName);
@@ -237,17 +246,6 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             }
         }
 
-        // 2. Set display mode if requested
-        if (!displayMode.empty())
-        {
-            ON_wString wDisplayMode = Utf8ToWide(displayMode);
-            std::wstring cmd = L"_-SetDisplayMode " +
-                std::wstring(static_cast<const wchar_t*>(wDisplayMode));
-            RhinoApp().RunScript(docRuntimeSn, cmd.c_str(), 0);
-            actualDisplayMode = displayMode;
-            displayModeChanged = true;
-        }
-
         // 3. Zoom extents if requested
         if (zoomExtents)
         {
@@ -272,6 +270,8 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             RhinoApp().RunScript(docRuntimeSn, captureCmd.c_str(), 0);
         }
 
+        const std::string appliedDisplayMode = AppliedDisplayModeName(*view);
+
         // 5. Restore viewport state if we changed it
         if (viewChanged)
         {
@@ -289,7 +289,7 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         data["width"] = width;
         data["height"] = height;
         data["viewName"] = actualViewName;
-        data["displayMode"] = actualDisplayMode;
+        data["displayMode"] = appliedDisplayMode;
         data["savedToFile"] = true;
         data["filePath"] = filePathStr;
         data["message"] = "Image saved to file. Use the Read tool to view the image.";
