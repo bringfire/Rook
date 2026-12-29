@@ -1081,6 +1081,11 @@ namespace Rook.Handlers
             if (requirementFailure != null)
                 return requirementFailure;
 
+            var preparedObjects = new Dictionary<int, object>();
+            var preparationFailure = PrepareEditObjects(gh, args, preparedObjects);
+            if (preparationFailure != null)
+                return preparationFailure;
+
             var errors = new List<string>();
             var tempIdMap = new Dictionary<string, Guid>();
             int created = 0, deleted = 0, valuesSet = 0, connected = 0, disconnected = 0;
@@ -1155,11 +1160,14 @@ namespace Rook.Handlers
                 var createdObjects = new List<object>();
                 if (args.TryGetValue("create", out var createEl) && createEl.ValueKind == JsonValueKind.Array)
                 {
+                    var createIndex = -1;
                     foreach (var item in createEl.EnumerateArray())
                     {
+                        createIndex++;
                         try
                         {
-                            var result = EditCreateComponent(gh, item);
+                            preparedObjects.TryGetValue(createIndex, out var preparedObject);
+                            var result = EditCreateComponent(gh, item, preparedObject);
                             if (result.guid != null)
                             {
                                 var tempId = item.TryGetProperty("temp_id", out var tid)
@@ -1997,9 +2005,17 @@ namespace Rook.Handlers
             }
 
             ValidateEditRequirements(args, AddIssue);
+            if (args.TryGetValue("create", out var createSettings))
+            {
+                foreach (var (path, code, value) in ValidateCreateSettings(createSettings))
+                    AddIssue(path, code, value);
+            }
 
-            if (issues.Count == 0)
-                return null;
+            return issues.Count == 0 ? null : EditAdmissionFailure(issues);
+        }
+
+        private static ApiResponse EditAdmissionFailure(List<Dictionary<string, object?>> issues)
+        {
             return new ApiResponse
             {
                 Success = false,
@@ -2060,7 +2076,7 @@ namespace Rook.Handlers
         /// Create a single component from a batch edit entry.
         /// Returns the new InstanceGuid, the component object (for undo recording), or an error message.
         /// </summary>
-        private (Guid? guid, object? component, string? error) EditCreateComponent(GrasshopperContext gh, JsonElement item)
+        private (Guid? guid, object? component, string? error) EditCreateComponent(GrasshopperContext gh, JsonElement item, object? prepared = null)
         {
             float x = 100, y = 100;
             if (item.TryGetProperty("pos", out var posEl) && posEl.ValueKind == JsonValueKind.Array)
@@ -2080,7 +2096,16 @@ namespace Rook.Handlers
 
             object? component = null;
 
-            if (specialType == "slider")
+            if (prepared != null)
+            {
+                component = prepared;
+                var preparedNick = item.TryGetProperty("nick", out var preparedNickEl)
+                    ? preparedNickEl.GetString()
+                    : specialType == "slider" ? "Slider" : null;
+                if (preparedNick != null)
+                    component.GetType().GetProperty("NickName")?.SetValue(component, preparedNick);
+            }
+            else if (specialType == "slider")
             {
                 var sliderType = gh.Assembly!.GetType("Grasshopper.Kernel.Special.GH_NumberSlider");
                 if (sliderType == null) return (null, null, "GH_NumberSlider type not found");

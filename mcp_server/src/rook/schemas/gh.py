@@ -95,6 +95,8 @@ Create entry types:
 - By GUID: {"temp_id": "T1", "guid": "abc...", "pos": [300, 200]}
 - By name: {"temp_id": "T1", "name": "Sphere", "pos": [300, 200]}
 - Slider: {"temp_id": "T1", "type": "slider", "nick": "R", "min": 0, "max": 10, "value": 5, "pos": [100, 200]}
+- Slider with exact decimals: {"temp_id": "T1", "type": "slider", "min": 0, "max": 100, "value": 80.125, "decimals": 3}. Or "whole": true for whole numbers. Without either, Grasshopper may round the value.
+- Expression with named inputs: {"temp_id": "T1", "guid": "9df5e896-552d-4c8c-b9ca-4fc147ffa022", "expression": "w-a-r", "variables": ["w", "a", "r"]}. The inputs are I0, I1, I2 in that order.
 - Panel: {"temp_id": "T1", "type": "panel", "content": "Output", "pos": [600, 200]}
 - Toggle: {"temp_id": "T1", "type": "toggle", "value": true, "pos": [100, 300]}""",
             inputSchema={
@@ -140,7 +142,17 @@ Create entry types:
                                 "value": {"description": "Initial value (slider/panel/toggle)"},
                                 "min": {"type": "number", "description": "Min value (slider)"},
                                 "max": {"type": "number", "description": "Max value (slider)"},
-                                "content": {"type": "string", "description": "Text content (panel)"}
+                                "content": {"type": "string", "description": "Text content (panel)"},
+                                "expression": {"type": "string", "description": "Formula. Only for the Expression component, created by its guid, and only together with 'variables'"},
+                                "variables": {
+                                    "type": "array",
+                                    "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]*$"},
+                                    "minItems": 1,
+                                    "maxItems": 3,
+                                    "description": "The Expression's input names, in input order. Letters and digits only; names that differ only in case are refused"
+                                },
+                                "decimals": {"type": "integer", "minimum": 0, "maximum": 6, "description": "Decimals of a slider. Needs min, max and value; a number that does not fit these decimals is refused, not rounded"},
+                                "whole": {"type": "boolean", "description": "true makes a whole-number slider. Needs min, max and value"}
                             },
                             "required": ["temp_id"]
                         }

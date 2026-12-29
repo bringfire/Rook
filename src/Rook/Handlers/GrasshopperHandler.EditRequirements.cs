@@ -16,7 +16,7 @@ namespace Rook.Handlers
         /// The optional gh_edit fields this companion understands. A caller reads them from
         /// gh_snapshot, because an older companion ignores unknown fields without a word.
         /// </summary>
-        private static readonly string[] GhEditOptions = { "require" };
+        private static readonly string[] GhEditOptions = { "require", "expression", "variables", "decimals", "whole" };
 
         private const string EmptyDocumentRequirement = "empty_document";
         private const string RhinoSerialRequirement = "rhino_document_serial";

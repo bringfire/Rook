@@ -1202,13 +1202,154 @@ namespace Rook.Tests.Handlers
             Assert.Contains("require", data.GetProperty("gh_edit_options").EnumerateArray().Select(item => item.GetString()));
         }
 
+        private const string ExpressionEntry =
+            "\"guid\":\"9df5e896-552d-4c8c-b9ca-4fc147ffa022\",\"expression\":\"d/2\",\"variables\":[\"d\"]";
+        private const string SliderEntry =
+            "\"type\":\"slider\",\"min\":10,\"max\":120.5,\"value\":80.000125,\"decimals\":6";
+
+        private static string CreateBody(params string[] entries) =>
+            "{\"epoch\":0,\"create\":[" +
+            string.Join(",", entries.Select((entry, index) => $"{{\"temp_id\":\"T{index + 1}\",{entry}}}")) + "]}";
+
+        private static void AssertRefusedUntouched(ApiResponse response, FakeDocument document, string path, string code)
+        {
+            Assert.False(response.Success);
+            var data = Element(response.Data);
+            Assert.Equal("gh_edit_admission_failed", data.GetProperty("error").GetString());
+            var issue = Assert.Single(data.GetProperty("issues").EnumerateArray());
+            Assert.Equal(path, issue.GetProperty("path").GetString());
+            Assert.Equal(code, issue.GetProperty("code").GetString());
+            Assert.False(string.IsNullOrEmpty(issue.GetProperty("value").GetString()));
+            Assert.False(data.TryGetProperty("solve_readiness_receipt", out _));
+            Assert.Empty(document.ObjectsWithoutObservation);
+            Assert.Equal(0, document.ScheduleCount);
+            Assert.Equal(0, document.EnabledSetCount);
+        }
+
+        [Theory]
+        [InlineData("throws")]
+        [InlineData("null")]
+        [InlineData("other component")]
+        [InlineData("formula not kept")]
+        public void ApplyEdit_SecondExpressionFails_ChangesNothing(string failure)
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => ++made == 1
+                ? new GhEditCreateSettingsTests.FakeExpression()
+                : failure switch
+                {
+                    "throws" => throw new InvalidOperationException("no component"),
+                    "null" => null,
+                    "other component" => new GhEditCreateSettingsTests.FakeExpression { ComponentGuid = Guid.NewGuid() },
+                    _ => new GhEditCreateSettingsTests.FakeExpression { IgnoreFormula = true },
+                });
+
+            var response = handler.ApplyEdit(CreateBody(ExpressionEntry, ExpressionEntry));
+
+            AssertRefusedUntouched(response, document, "/create/1/expression", "expression_setup_failed");
+            Assert.Equal(2, made);
+        }
+
+        [Fact]
+        public void ApplyEdit_SecondSliderFails_ChangesNothing()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => new GH_NumberSlider(
+                Guid.NewGuid(),
+                new GhEditCreateSettingsTests.RoundingSlider { AlwaysThreeDecimals = ++made == 2 }));
+
+            var response = handler.ApplyEdit(CreateBody(SliderEntry, SliderEntry));
+
+            AssertRefusedUntouched(response, document, "/create/1/decimals", "slider_setup_failed");
+        }
+
+        [Fact]
+        public void ApplyEdit_InvalidCreateSetting_NeverMakesAnObject()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => { made++; return null; });
+
+            var response = handler.ApplyEdit(CreateBody(
+                ExpressionEntry, "\"type\":\"slider\",\"min\":0,\"max\":10,\"value\":5,\"decimals\":7"));
+
+            Assert.Equal(
+                "/create/1/decimals",
+                Assert.Single(Element(response.Data).GetProperty("issues").EnumerateArray()).GetProperty("path").GetString());
+            Assert.Equal(0, made);
+        }
+
+        [Fact]
+        public void ApplyEdit_AddsThePreparedObjects()
+        {
+            var document = new FakeDocument();
+            var made = new List<object>();
+            var handler = CreateHandler(document, editObjectFactory: (kind, _) =>
+            {
+                made.Add(kind == GrasshopperHandler.EditObjectKind.Expression
+                    ? new GhEditCreateSettingsTests.FakeExpression()
+                    : new GH_NumberSlider(Guid.NewGuid(), new GhEditCreateSettingsTests.RoundingSlider()));
+                return made.Last();
+            });
+
+            var response = handler.ApplyEdit(CreateBody(
+                ExpressionEntry + ",\"nick\":\"half\",\"pos\":[300,40]",
+                SliderEntry + ",\"nick\":\"width\",\"pos\":[20,60]"));
+
+            Assert.True(response.Success);
+            var summary = Element(response.Data).GetProperty("edit_summary");
+            Assert.Equal(2, summary.GetProperty("created").GetInt32());
+            Assert.Equal(JsonValueKind.Null, summary.GetProperty("errors").ValueKind);
+            foreach (var map in new[] { "temp_id_map", "instance_guids" })
+                Assert.Equal(new[] { "T1", "T2" }, summary.GetProperty(map).EnumerateObject().Select(item => item.Name));
+            Assert.Equal(2, made.Count);
+            Assert.Equal(2, document.ObjectsWithoutObservation.Count);
+            Assert.Same(made[0], document.ObjectsWithoutObservation[0]);
+            Assert.Same(made[1], document.ObjectsWithoutObservation[1]);
+            var expression = (GhEditCreateSettingsTests.FakeExpression)made[0];
+            Assert.Equal(("half", 300f, 40f), (expression.NickName, expression.Attributes!.Pivot.X, expression.Attributes.Pivot.Y));
+            var slider = (GH_NumberSlider)made[1];
+            Assert.Equal(("width", 20f, 60f), (slider.NickName, slider.Attributes!.Pivot.X, slider.Attributes.Pivot.Y));
+            Assert.Equal(80.000125m, ((GhEditCreateSettingsTests.RoundingSlider)slider.Slider).Value);
+        }
+
+        [Fact]
+        public void ApplyEdit_PlainEntries_TakeTodaysPath()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => { made++; return null; });
+
+            var response = handler.ApplyEdit(CreateBody(
+                "\"guid\":\"9df5e896-552d-4c8c-b9ca-4fc147ffa022\"",
+                "\"type\":\"slider\",\"value\":5"));
+
+            var summary = Element(response.Data).GetProperty("edit_summary");
+            Assert.Equal(1, summary.GetProperty("created").GetInt32());
+            Assert.Single(summary.GetProperty("errors").EnumerateArray());
+            Assert.Equal(0, made);
+        }
+
+        [Fact]
+        public void TakeSnapshot_ListsTheCreateSettings()
+        {
+            var data = Element(CreateHandler(new FakeDocument()).TakeSnapshot(null).Data);
+
+            Assert.Equal(
+                new[] { "require", "expression", "variables", "decimals", "whole" },
+                data.GetProperty("gh_edit_options").EnumerateArray().Select(item => item.GetString()));
+        }
+
         private static GrasshopperHandler CreateHandler(
             object document,
             bool globalSolutionsEnabled = true,
             GhSolveReceiptRegistry? registry = null,
             bool throwOnRefresh = false,
             ReadyCore? bridgeCore = null,
-            Func<(uint Serial, string Units)?>? activeRhinoDocument = null)
+            Func<(uint Serial, string Units)?>? activeRhinoDocument = null,
+            Func<GrasshopperHandler.EditObjectKind, Assembly, object?>? editObjectFactory = null)
         {
             FakeDocument.EnableSolutions = globalSolutionsEnabled;
             ActiveCanvasProperty.SetValue(null, new FakeCanvas(document) { ThrowOnRefresh = throwOnRefresh });
@@ -1218,7 +1359,8 @@ namespace Rook.Tests.Handlers
                 solveReceiptRegistry: registry ?? new GhSolveReceiptRegistry(),
                 solutionLifecycleAdapter: new GhSolutionLifecycleAdapter(),
                 canvasDocumentLifecycleAdapter: new GhCanvasDocumentLifecycleAdapter(),
-                activeRhinoDocument: activeRhinoDocument);
+                activeRhinoDocument: activeRhinoDocument,
+                editObjectFactory: editObjectFactory);
         }
 
         private static JsonElement Element(object? value) => JsonSerializer.SerializeToElement(value);
@@ -1544,7 +1686,9 @@ namespace Rook.Tests.Handlers
             public static bool EnableSolutions { get; set; } = true;
             public Guid DocumentID { get; set; } = Guid.NewGuid();
             public ulong RuntimeID { get; set; }
-            public bool Enabled { get; set; } = true;
+            private bool _enabled = true;
+            public int EnabledSetCount { get; private set; }
+            public bool Enabled { get => _enabled; set { _enabled = value; EnabledSetCount++; } }
             public bool ThrowOnObjectsRead { get; set; }
             public int? ThrowOnObjectsReadAt { get; set; }
             public int ObjectsReadCount { get; private set; }
@@ -1628,6 +1772,9 @@ namespace Rook.Tests.Handlers
             public object Slider { get; }
             public FakeSlider? TypedSlider { get; }
             public bool ThrowOnExpire { get; set; }
+            public string NickName { get; set; } = "";
+            public GhEditCreateSettingsTests.FakeAttributes? Attributes { get; private set; }
+            public void CreateAttributes() => Attributes = new GhEditCreateSettingsTests.FakeAttributes();
 
             public void ExpireSolution(bool recompute)
             {
