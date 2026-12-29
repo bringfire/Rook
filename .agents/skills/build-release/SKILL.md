@@ -463,8 +463,8 @@ root after the sealed wheelhouse has been verified and before Step 6 or ISCC.
 
 RookChat's skills are packed inside the payload, so a payload from an earlier release
 ships old skills once `installer/agent-assets/prime-skills` changes. `--skills-source`
-refuses such a payload and names the files; pack a new one as described under *Prime
-Runtime (RookChat)* in `BUILDING.md`.
+refuses such a payload and names the files; pack a new one as described under *Repack
+the schema 2 runtime* in `BUILDING.md`.
 
 <!-- prime-payload-admission -->
 ```powershell

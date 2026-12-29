@@ -136,7 +136,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prime = installed / "prime"
         runtime_id = artifact.read_current_runtime_id(prime)
         verified = artifact.verify_runtime_payload(prime / "runtimes" / runtime_id, runtime_id)
-        skill_rows = artifact.payload_rows(source / "installer/agent-assets/prime-skills/rook-full")
+        skill_rows = artifact.rook_skill_source_rows(source / "installer/agent-assets/prime-skills/rook-full")
         installed_skill = artifact.payload_rows(verified.root / "skills/rook-full")
         if skill_rows != installed_skill:
             raise artifact.RuntimeUnavailable("installed Rook skill differs from reviewed source")

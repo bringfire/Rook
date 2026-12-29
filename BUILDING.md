@@ -574,11 +574,48 @@ or as `PrimeRuntimePayload` in the release build (see *Building the Installer*).
    Python) giving it that zip and SHA, the pinned `uv` Windows archive and its two
    license files from the `uv` repository at the pinned version,
    `third_party/prime-agent/LICENSE`, `installer/agent-assets/prime-skills/rook-full`,
-   (for `--schema-version 2`) `--grasshopper-skill installer/agent-assets/prime-skills/gh`,
    and an empty `runtimes` output directory. Verify the result with the same
    `prime_runtime_artifact verify` command, publish the archive as a release asset,
    and update the pin. `mcp_server/tests/test_prime_runtime_source_pin.py` fails until
    the pin and `prime_runtime_artifact.py` agree.
+
+These steps and the pin describe the older schema 1 runtime. Releases use schema 2
+(Prime 0.10.8), packed as described next.
+
+### Repack the schema 2 runtime (whenever RookChat's skills change)
+
+RookChat's skills are packed inside the runtime, so any change under
+`installer\agent-assets\prime-skills` needs a new runtime, even when Prime itself is
+unchanged. The release build refuses a runtime whose skills differ from the checkout.
+
+The Prime archive is `prime-agent-0.10.8-win32-x64.tar.gz` from
+`scripts\build-prime-acp-runtime.ps1`. If you no longer have it, make an equivalent one
+from the previous verified runtime by leaving out the parts Rook adds. `$old` is that
+`runtimes\<runtime_id>` folder, and `$out` is a new, empty folder:
+
+```powershell
+$archive = Join-Path $out 'prime-agent.tar.gz'
+$names = Get-ChildItem -LiteralPath $old -Name | Where-Object { $_ -notin 'runtime-manifest.json', 'notices' }
+& "$env:SystemRoot\System32\tar.exe" -czf $archive --exclude skills/rook-full --exclude skills/gh -C $old $names
+```
+
+Then pack it with the current skills. The kernel values stay the same while the kernel
+wheelhouse does; after rebuilding that with
+`scripts\python-runtime\build-prime-kernel-wheelhouse.ps1`, take them from the metadata
+file it writes instead:
+
+```powershell
+$kernel = (Get-Content -LiteralPath "$old\runtime-manifest.json" -Raw | ConvertFrom-Json).kernelEnv
+& mcp_server\.venv\Scripts\python.exe scripts\package-prime-acp-runtime.py --schema-version 2 `
+  --prime-archive $archive --expected-prime-sha256 (Get-FileHash -LiteralPath $archive).Hash `
+  --rook-skill installer\agent-assets\prime-skills\rook-full `
+  --grasshopper-skill installer\agent-assets\prime-skills\gh `
+  --kernel-env-id $kernel.kernelEnvId --kernel-lock-sha256 $kernel.kernelLockSha256 `
+  --output-runtimes-root "$out\runtimes"
+```
+
+It prints the new `runtimes\<runtime_id>` path. Check it with `prime_runtime_artifact
+verify`, adding `--skills-source installer\agent-assets\prime-skills`.
 
 ---
 

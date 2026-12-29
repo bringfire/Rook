@@ -1106,6 +1106,30 @@ function Test-InstallerExactRefreshesPrimeKernelWheelhouse {
     Assert-True -Condition ($copyLines[0] -ceq $copyLine) -Message 'Kernel wheelhouse replacement must preserve the exact source, destination, components, and flags.'
 }
 
+# Says what stops the release steps from refusing an unsuitable Prime payload, or returns nothing.
+function Get-PrimeAdmissionProblem {
+    param([string]$Gate)
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Gate, [ref]$tokens, [ref]$errors)
+    if ($errors.Count -ne 0) { return 'the commands do not parse' }
+    $verifications = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) |
+        Where-Object { $_.Extent.Text -match 'prime_runtime_artifact verify' })
+    if ($verifications.Count -ne 1) { return 'the shared verifier must be invoked exactly once' }
+    # The whole command is compared: a changed, repeated or commented-out option would weaken it.
+    $expected = '& $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify --runtime-root $PrimeRuntimePayload --expected-runtime-id $payload.Name --skills-source (Join-Path $repoRoot ''installer/agent-assets/prime-skills'')'
+    if ($verifications[0].Extent.Text -cne $expected) {
+        return "only sealed-wheel Python may admit the payload, and its skills must be compared with this checkout: $expected"
+    }
+    $statements = @($ast.EndBlock.Statements)
+    $index = [Array]::IndexOf([string[]]@($statements | ForEach-Object { $_.Extent.Text }), $expected)
+    if ($index -lt 0) { return 'the verifier must run unconditionally' }
+    $refusal = 'if ($LASTEXITCODE -ne 0) { throw ''Prime runtime payload verification refused.'' }'
+    if ($index + 1 -ge $statements.Count -or $statements[$index + 1].Extent.Text -cne $refusal) {
+        return "a refusal must stop the release immediately after the verifier: $refusal"
+    }
+    return $null
+}
+
 function Test-PrimeIncomingPromotionConsumers {
     $content = Get-Content -LiteralPath $InstallerScript -Raw
     $codeContent = Get-Content -LiteralPath $InstallerCode -Raw
@@ -1122,14 +1146,25 @@ function Test-PrimeIncomingPromotionConsumers {
     $skill = Get-Content -LiteralPath $BuildReleaseSkill -Raw
     $gate = [regex]::Match($skill, '(?ms)<!-- prime-payload-admission -->\s*```powershell\s*(.*?)```').Groups[1].Value
     Assert-True (-not [string]::IsNullOrWhiteSpace($gate)) 'Release must admit the assembled payload before ISCC.'
-    $tokens = $null; $errors = $null
-    $gateAst = [System.Management.Automation.Language.Parser]::ParseInput($gate, [ref]$tokens, [ref]$errors)
-    Assert-True ($errors.Count -eq 0) 'Release admission command must parse.'
-    $commands = @($gateAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
-    $verification = @($commands | Where-Object { $_.Extent.Text -match 'prime_runtime_artifact verify' })
-    Assert-True ($verification.Count -eq 1) 'Release must invoke the shared verifier exactly once.'
-    Assert-Contains $verification[0].Extent.Text '& $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify' 'Only sealed-wheel Python can admit the incoming runtime.'
-    Assert-Contains $verification[0].Extent.Text "--skills-source (Join-Path `$repoRoot 'installer/agent-assets/prime-skills')" 'Release must refuse a runtime whose packed RookChat skills differ from this checkout.'
+    $problem = Get-PrimeAdmissionProblem $gate
+    Assert-True ($null -eq $problem) "Release admission: $problem"
+    $verifyLine = @($gate -split '\r?\n' | Where-Object { $_ -match 'prime_runtime_artifact verify' })[0]
+    $throwLine = "if (`$LASTEXITCODE -ne 0) { throw 'Prime runtime payload verification refused.' }"
+    Assert-Contains $gate $throwLine 'The weakened-admission cases below need the exact exit-code check.'
+    $sourceOption = " --skills-source (Join-Path `$repoRoot 'installer/agent-assets/prime-skills')"
+    foreach ($case in @(
+        @('the skills option removed', $gate.Replace($sourceOption, '')),
+        @('the skills option commented out', $gate.Replace($sourceOption, " #$sourceOption")),
+        @('a second skills option', $gate.Replace($verifyLine, "$verifyLine --skills-source other")),
+        @('the exit-code check removed', $gate.Replace($throwLine, '')),
+        @('the exit-code check disabled', $gate.Replace($throwLine, "if (`$false) { $throwLine }")),
+        @('another command before the exit-code check', $gate.Replace($throwLine, "cmd /c exit 0`n$throwLine")),
+        @('the verifier in a branch that never runs', $gate.Replace($verifyLine, "if (`$false) { $verifyLine }")),
+        @('the verifier removed', $gate.Replace($verifyLine, ''))
+    )) {
+        Assert-True ($case[1] -cne $gate) "Weakened-admission case changed nothing: $($case[0])"
+        Assert-True ($null -ne (Get-PrimeAdmissionProblem $case[1])) "Release guard accepts a weakened admission: $($case[0])"
+    }
     Assert-Contains $gate 'verify-rook-venv/Scripts/python.exe' 'Verifier interpreter must be the exact wheelhouse environment.'
     Assert-Contains $gate 'kernelLockSha256' 'Release admission must verify the Prime kernel lock SHA-256.'
     Assert-Contains $gate 'v0.10.8-kernel-wheelhouse' 'Release admission must verify every locked wheel inside the staged kernel wheelhouse.'
