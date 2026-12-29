@@ -1864,10 +1864,28 @@ def _is_strict_nonnegative_int(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
+def _is_canonical_gh_document_id(value: Any) -> bool:
+    if type(value) is not str:
+        return False
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return parsed.int != 0 and value == str(parsed)
+
+
 def _validated_solve_readiness_receipt(value: Any) -> dict[str, Any] | None:
     """Return the exact managed receipt object only when its closed wire shape is valid."""
 
-    if type(value) is not dict or frozenset(value) != _GH_SOLVE_RECEIPT_KEYS:
+    if type(value) is not dict:
+        return None
+    keys = frozenset(value)
+    if "gh_document_id" in keys:
+        # Named only when the write was bound to a document, as it is from a locked chat panel.
+        if not _is_canonical_gh_document_id(value["gh_document_id"]):
+            return None
+        keys -= {"gh_document_id"}
+    if keys != _GH_SOLVE_RECEIPT_KEYS:
         return None
     if value.get("schema") != "rook.gh_solve_readiness_receipt:v1":
         return None
@@ -1982,13 +2000,20 @@ async def _wait_for_gh_solve_readiness(
         write=TIMEOUT.write,
         pool=TIMEOUT.pool,
     )
-    return await call_rhino(
-        "/gh/wait-for-solve-readiness",
-        "POST",
-        {"readiness_receipt_id": receipt_id, "timeout_ms": timeout_ms},
-        port=port,
-        timeout=transport_timeout,
-    )
+    # The companion accepts this route only as an observation, also in the middle of a mutation.
+    context = current_gh_dispatch_context()
+    if context is not None and context.classification is GhToolClassification.MUTATION:
+        scope = gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, None))
+    else:
+        scope = nullcontext()
+    with scope:
+        return await call_rhino(
+            "/gh/wait-for-solve-readiness",
+            "POST",
+            {"readiness_receipt_id": receipt_id, "timeout_ms": timeout_ms},
+            port=port,
+            timeout=transport_timeout,
+        )
 
 
 def _validated_ready_wait_receipt(
@@ -1998,7 +2023,14 @@ def _validated_ready_wait_receipt(
     if type(result) is not dict or result.get("success") is not True:
         return None
     data = result.get("data")
-    if type(data) is not dict or set(data) != {"schema", "wait_status", "receipt"}:
+    # A write bound to a document must be answered from that same document.
+    document_id = issued_receipt.get("gh_document_id")
+    expected_keys = {"schema", "wait_status", "receipt"}
+    if document_id is not None:
+        expected_keys.add("ghDocumentId")
+    if type(data) is not dict or set(data) != expected_keys:
+        return None
+    if data.get("ghDocumentId") != document_id:
         return None
     if data.get("schema") != "rook.gh_solve_readiness_wait_result:v1":
         return None
@@ -2011,7 +2043,7 @@ def _validated_ready_wait_receipt(
         return None
     if receipt.get("completed_solution_run_epoch") != receipt.get("solution_run_epoch"):
         return None
-    for key in ("receipt_id", "document_session_id", "mutation_epoch"):
+    for key in ("receipt_id", "document_session_id", "mutation_epoch", "gh_document_id"):
         if receipt.get(key) != issued_receipt.get(key):
             return None
     return receipt
