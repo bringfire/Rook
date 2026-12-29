@@ -43,7 +43,7 @@ namespace Rook.Tests.Handlers
             Assert.Single(events.Select(item => item.Thread).Distinct());
             var data = Element(response.Data);
             Assert.Equal(
-                new[] { "behavioral_point_outputs", "components", "diagnostics", "document", "epoch", "flows", "readiness_fence", "version" },
+                new[] { "behavioral_point_outputs", "components", "diagnostics", "document", "epoch", "flows", "gh_edit_options", "readiness_fence", "version" },
                 data.EnumerateObject().Select(item => item.Name).OrderBy(name => name));
             var fence = data.GetProperty("readiness_fence");
             Assert.Equal(
@@ -272,7 +272,7 @@ namespace Rook.Tests.Handlers
             Assert.True(response.Success);
             var data = Element(response.Data);
             Assert.Equal(
-                new[] { "components", "diagnostics", "document", "epoch", "flows", "version" },
+                new[] { "components", "diagnostics", "document", "epoch", "flows", "gh_edit_options", "version" },
                 data.EnumerateObject().Select(item => item.Name).OrderBy(name => name));
             Assert.False(data.TryGetProperty("readiness_fence", out _));
             Assert.False(data.TryGetProperty("behavioral_point_outputs", out _));

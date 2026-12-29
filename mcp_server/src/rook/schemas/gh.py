@@ -104,6 +104,21 @@ Create entry types:
                         "type": "integer",
                         "description": "epoch from most recent gh_snapshot (required)"
                     },
+                    "require": {
+                        "type": "object",
+                        "description": (
+                            "Optional checks on the open documents, made before the first change. If one "
+                            "fails, the call returns gh_edit_requirement_failed with the expected and actual "
+                            "values, and nothing is changed. Works only if 'require' is in gh_edit_options "
+                            "of gh_snapshot; an older plugin ignores it."
+                        ),
+                        "properties": {
+                            "empty_document": {"type": "boolean", "enum": [True], "description": "The definition has no objects, groups included"},
+                            "rhino_document_serial": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Serial number of the active Rhino document"},
+                            "rhino_units": {"type": "string", "description": "Units of the active Rhino document, by their exact Rhino name, e.g. Millimeters"}
+                        },
+                        "additionalProperties": False
+                    },
                     "create": {
                         "type": "array",
                         "description": "Components to create. Each needs temp_id (T1, T2, ...) plus guid/name/type.",

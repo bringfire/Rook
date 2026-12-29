@@ -24,6 +24,7 @@ namespace Rook.Handlers
     {
         private readonly IGrasshopperCore _bridgeCore;
         private readonly Func<bool> _runningAsRhinoInside;
+        private readonly Func<(uint Serial, string Units)?> _activeRhinoDocument;
         private Assembly? _ghAssembly;
         private readonly object _lock = new();
         private readonly ShortIdRegistry _idRegistry = new();
@@ -44,13 +45,15 @@ namespace Rook.Handlers
             Func<bool>? runningAsRhinoInside = null,
             GhSolveReceiptRegistry? solveReceiptRegistry = null,
             GhSolutionLifecycleAdapter? solutionLifecycleAdapter = null,
-            GhCanvasDocumentLifecycleAdapter? canvasDocumentLifecycleAdapter = null)
+            GhCanvasDocumentLifecycleAdapter? canvasDocumentLifecycleAdapter = null,
+            Func<(uint Serial, string Units)?>? activeRhinoDocument = null)
         {
             _bridgeCore = bridgeCore ?? new GrasshopperCore();
             _runningAsRhinoInside = runningAsRhinoInside ?? (() => Rhino.Runtime.HostUtils.RunningAsRhinoInside);
             _solveReceiptRegistry = solveReceiptRegistry ?? new GhSolveReceiptRegistry();
             _solutionLifecycleAdapter = solutionLifecycleAdapter ?? new GhSolutionLifecycleAdapter();
             _canvasDocumentLifecycleAdapter = canvasDocumentLifecycleAdapter ?? new GhCanvasDocumentLifecycleAdapter();
+            _activeRhinoDocument = activeRhinoDocument ?? ReadActiveRhinoDocument;
         }
 
         #region Core API

@@ -4056,3 +4056,13 @@ async def test_gh_create_script_unified_uses_unified_error_prefix(monkeypatch, p
     assert payload["data"].startswith("gh_create_script failed: "), (
         f"Unified tool exception prefix drifted; got: {payload['data']!r}"
     )
+
+
+@pytest.mark.asyncio
+async def test_gh_edit_schema_lists_the_optional_document_checks():
+    tool = next(tool for tool in await server.list_tools() if tool.name == "gh_edit")
+    require = tool.inputSchema["properties"]["require"]
+
+    assert require["additionalProperties"] is False
+    assert set(require["properties"]) == {"empty_document", "rhino_document_serial", "rhino_units"}
+    assert "require" not in tool.inputSchema["required"]

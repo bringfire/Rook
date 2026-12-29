@@ -341,7 +341,8 @@ namespace Rook.Handlers
                     ["document"] = new { name = docName ?? "untitled", path = docPath ?? "", runtime_id = runtimeId },
                     ["epoch"] = epoch,
                     ["components"] = components,
-                    ["flows"] = flows
+                    ["flows"] = flows,
+                    ["gh_edit_options"] = GhEditOptions
                 };
 
                 if (groups.Count > 0)
@@ -1075,6 +1076,10 @@ namespace Rook.Handlers
                     }
                 };
             }
+
+            var requirementFailure = CheckEditRequirements(gh, args);
+            if (requirementFailure != null)
+                return requirementFailure;
 
             var errors = new List<string>();
             var tempIdMap = new Dictionary<string, Guid>();
@@ -1990,6 +1995,8 @@ namespace Rook.Handlers
                     }
                 }
             }
+
+            ValidateEditRequirements(args, AddIssue);
 
             if (issues.Count == 0)
                 return null;
