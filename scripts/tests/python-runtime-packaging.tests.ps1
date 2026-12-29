@@ -125,6 +125,19 @@ function Test-WheelhouseBuilderEnforcesReleaseContracts {
     Assert-NotContains -Text $content -Expected 'return ConvertTo-ForwardSlashPath -Path $targetPath' -Message 'Manifest path helper must not fall back to absolute local paths.'
 }
 
+function Test-PillowAuditExceptionMatchesLockedVersion {
+    # pip-audit ignores an advisory by id only, so tie the exception to the one accepted Pillow version here.
+    $code = Get-CodeWithoutPowerShellComments -Text (Get-Content -LiteralPath $WheelhouseBuilder -Raw)
+    Assert-Contains -Text $code -Expected '''--ignore-vuln'' , ''CVE-2026-137940''' -Message 'Wheelhouse builder must suppress only the documented Pillow ImageMath advisory.'
+    $entry = [regex]::Match($code, '(?s)pillow_imagemath_cve_2026_137940\s*=\s*\[\s*ordered\s*\]\s*@\{.*?\}')
+    Assert-True -Condition $entry.Success -Message 'Runtime manifest must document the time-bounded Pillow exception.'
+    Assert-True -Condition ([regex]::IsMatch($entry.Value, 'version\s*=\s*''13\.0\.0''')) -Message 'The Pillow exception must name the one accepted version.'
+    foreach ($lockName in @('requirements-third-party-lock.txt', 'requirements-prime-kernel-lock.txt')) {
+        $lock = Get-Content -LiteralPath (Join-Path $RepoRoot "installer\python-runtime\$lockName") -Raw
+        Assert-True -Condition ([regex]::IsMatch($lock, '(?m)^pillow==13\.0\.0 --hash=')) -Message "$lockName no longer pins Pillow 13.0.0: remove the CVE-2026-137940 exception from the wheelhouse builder, and this test."
+    }
+}
+
 function Test-McpDependencyIsExactlyPinned {
     $pyproject = Join-Path $RepoRoot 'mcp_server\pyproject.toml'
     $content = Get-Content -Path $pyproject -Raw
@@ -232,6 +245,7 @@ Test-PythonRuntimeStagerExistsAndNeverRunsAtInstallTime
 Test-PythonRuntimeStagerStagesRuntimeIntoTempRoots
 Test-WheelhouseBuilderExists
 Test-WheelhouseBuilderEnforcesReleaseContracts
+Test-PillowAuditExceptionMatchesLockedVersion
 Test-McpDependencyIsExactlyPinned
 Test-OcrDependencyIsNotDefaultRuntimeDependency
 Test-GoogleAuthReleaseDependencyIsExactlyPinned

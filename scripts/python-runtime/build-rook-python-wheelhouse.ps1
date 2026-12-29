@@ -732,7 +732,8 @@ $pipAuditIgnoreArgs = @(
     '--ignore-vuln', 'PYSEC-2026-4403',
     '--ignore-vuln', 'PYSEC-2026-4404',
     '--ignore-vuln', 'PYSEC-2026-4405',
-    '--ignore-vuln', 'PYSEC-2026-4406'
+    '--ignore-vuln', 'PYSEC-2026-4406',
+    '--ignore-vuln', 'CVE-2026-137940'
 )
 Invoke-CheckedProcess -FilePath $pipAudit -Arguments (@('--path', $rookVerificationObject.audit_site_packages, '--format', 'json', '--output', $rookAuditJson) + $pipAuditIgnoreArgs) -Label 'pip-audit Rook temp venv'
 Invoke-CheckedProcess -FilePath $pipAudit -Arguments (@('--path', $chirpVerificationObject.audit_site_packages, '--format', 'json', '--output', $chirpAuditJson) + $pipAuditIgnoreArgs) -Label 'pip-audit Chirp temp venv'
@@ -909,6 +910,14 @@ $manifest = [ordered]@{
             version = '3.12.0'
             upstream_status = 'No patched PyPI wheel exists (latest 3.13.0 remains affected; required by dspy>=3.3.1). Remove immediately once orjson > 3.13.0 fixes these advisories.'
             exposure_note = 'Neither Rook nor Chirp imports orjson directly or runs litellm.proxy; usage is local desktop DSPy cache-key hashing and local module state files.'
+        }
+        pillow_imagemath_cve_2026_137940 = [ordered]@{
+            id = 'CVE-2026-137940'
+            ghsa = 'GHSA-rr9w-vmjp-9cg9'
+            package = 'pillow'
+            version = '13.0.0'
+            upstream_status = 'No fixed PyPI release exists (13.0.0 is the latest, checked 2026-12-28). The fix is merged upstream (python-pillow/Pillow#10641) for Pillow 13.1.0. Upgrade Pillow and remove this exception as soon as a fixed release exists.'
+            exposure_note = 'The fault is a process crash when ImageMath divides or takes the modulo of 32-bit integer pixels by -1. Neither Rook, Chirp nor any packaged third-party library uses ImageMath; only Pillow itself contains it.'
         }
     }
     verification = [ordered]@{
