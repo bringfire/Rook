@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +15,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER_DIR = REPO_ROOT / "installer"
 POST_INSTALL_PATH = INSTALLER_DIR / "post_install.py"
+
+
+@pytest.fixture(autouse=True)
+def _private_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Uninstall deletes Rook's diagnostic logs from the temp folder; never the real ones.
+    temp = tmp_path / "Temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp))
 
 
 def _load_post_install():
@@ -292,6 +302,89 @@ def test_antigravity_uninstall_removes_an_untouched_plugin_completely(tmp_path, 
     assert install() is True
     mod.uninstall_cleanup()
     assert not plugin_dir.exists()
+
+
+def _junction(link: Path, target: Path) -> None:
+    _winapi = pytest.importorskip("_winapi")
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_antigravity_upgrade_does_not_write_through_a_hard_link(tmp_path, monkeypatch):
+    _, install_dir, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    working_copy = tmp_path / "my-chirp.md"
+    os.link(plugin_dir / "skills" / "chirp" / "SKILL.md", working_copy)
+    (install_dir / ".agents" / "skills" / "chirp" / "SKILL.md").write_bytes(b"# chirp v2")
+
+    assert install() is True
+
+    assert working_copy.read_bytes() != b"# chirp v2"
+    assert (plugin_dir / "skills" / "chirp" / "SKILL.md").read_bytes() == b"# chirp v2"
+
+
+def test_antigravity_linked_skills_folder_is_left_alone(tmp_path, monkeypatch, capsys):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "my-skills"
+    elsewhere.mkdir()
+    assert install() is True
+    mod.shutil.rmtree(plugin_dir / "skills")
+    _junction(plugin_dir / "skills", elsewhere)
+    capsys.readouterr()
+
+    assert install() is True
+    assert "skills is a link" in capsys.readouterr().out
+    assert list(elsewhere.iterdir()) == []
+    assert (plugin_dir / "mcp_config.json").is_file()
+
+    mod.uninstall_cleanup()
+    assert os.path.lexists(plugin_dir / "skills")
+    assert elsewhere.is_dir()
+
+
+def test_antigravity_linked_skill_is_left_alone_with_a_warning(tmp_path, monkeypatch, capsys):
+    _, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "my-chirp"
+    elsewhere.mkdir()
+    (elsewhere / "SKILL.md").write_bytes(b"# mine")
+    (plugin_dir / "skills").mkdir(parents=True)
+    (plugin_dir / ".rook-managed.json").write_text("{}", encoding="utf-8")
+    _junction(plugin_dir / "skills" / "chirp", elsewhere)
+
+    assert install() is True
+    assert (elsewhere / "SKILL.md").read_bytes() == b"# mine"
+    assert "chirp is a link" in capsys.readouterr().out
+
+
+def test_antigravity_linked_plugin_folder_keeps_its_link_and_marker_after_uninstall(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "my-plugin"
+    elsewhere.mkdir()
+    (elsewhere / ".rook-managed.json").write_text("{}", encoding="utf-8")
+    plugin_dir.parent.mkdir(parents=True)
+    _junction(plugin_dir, elsewhere)
+    assert install() is True
+    mod.uninstall_cleanup()
+    assert os.path.lexists(plugin_dir)
+    assert [p.name for p in elsewhere.iterdir()] == [".rook-managed.json"]
+
+
+def test_doctor_only_warns_about_skills_missing_behind_a_link(tmp_path, monkeypatch):
+    from rook import doctor
+
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+
+    def skills_check():
+        result = doctor.run_doctor(explicit_client_selection=True, check_antigravity=True, skip_handshake=True)
+        return next(check for check in result.checks if check.name == "Antigravity plugin skills")
+
+    assert skills_check().ok
+    mod.shutil.rmtree(plugin_dir / "skills")
+    assert (skills_check().ok, skills_check().severity) == (False, "error")
+    elsewhere = tmp_path / "my-skills"
+    elsewhere.mkdir()
+    _junction(plugin_dir / "skills", elsewhere)
+    assert (skills_check().ok, skills_check().severity) == (False, "warning")
 
 
 def test_doctor_ignores_user_files_left_after_antigravity_uninstall(tmp_path, monkeypatch):

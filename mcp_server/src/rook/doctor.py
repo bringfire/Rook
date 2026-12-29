@@ -606,7 +606,10 @@ def _write_antigravity_plugin(
     }
     _write_text_utf8_atomic(targets["antigravity_manifest"], json.dumps(manifest_payload, indent=2) + "\n")
 
-    if not _copy_skill_tree(skill_src, targets["antigravity_skills"], allowed_names=CURATED_AGENT_SKILLS):
+    # A skills folder the user made a link is left alone; the skills check reports what is missing there.
+    if not client_config._is_reparse_or_symlink(targets["antigravity_skills"]) and not _copy_skill_tree(
+        skill_src, targets["antigravity_skills"], allowed_names=CURATED_AGENT_SKILLS
+    ):
         raise RuntimeError(f"Curated skills directory missing: {skill_src}")
 
     if global_state in ("none", "exact_legacy"):
@@ -1519,10 +1522,15 @@ def run_doctor(
             )
 
             missing_skills = [name for name in CURATED_AGENT_SKILLS if not (ag_skills / name / "SKILL.md").is_file()]
+            # Rook never writes behind a link the user made, so what is missing there cannot fail an install.
+            behind_link = client_config._is_reparse_or_symlink(ag_skills) or all(
+                client_config._is_reparse_or_symlink(ag_skills / name) for name in missing_skills
+            )
             result.checks.append(
                 DoctorCheck(
                     name="Antigravity plugin skills",
                     ok=not missing_skills,
+                    severity="warning" if missing_skills and behind_link else "error",
                     detail=f"missing curated skills: {', '.join(missing_skills)}" if missing_skills else None,
                     value=str(ag_skills),
                 )

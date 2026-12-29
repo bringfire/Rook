@@ -1505,11 +1505,12 @@ def _remove_antigravity_plugin(paths: dict[str, Path], skills_source: Path) -> N
     try:
         for path in (paths["manifest"], paths["mcp_config"]):
             path.unlink(missing_ok=True)
-        if paths["skills"].is_dir() and not any(paths["skills"].iterdir()):
+        is_link = client_config._is_reparse_or_symlink
+        if paths["skills"].is_dir() and not is_link(paths["skills"]) and not any(paths["skills"].iterdir()):
             paths["skills"].rmdir()
-        if any(entry != paths["marker"] for entry in plugin_dir.iterdir()):
+        if is_link(plugin_dir) or any(entry != paths["marker"] for entry in plugin_dir.iterdir()):
             # The marker stays too, or the next install would take the folder for someone else's plugin.
-            print(f"Removed Antigravity plugin; kept your own files in {plugin_dir}")
+            print(f"Removed Antigravity plugin; kept {plugin_dir} because it is a link or holds your own files")
             return
         paths["marker"].unlink()
         plugin_dir.rmdir()
@@ -1618,12 +1619,20 @@ def configure_antigravity(
     _write_text_utf8_atomic(paths["manifest"], json.dumps(manifest_payload, indent=2) + "\n")
 
     # Copies over Rook's own files only, so anything the user keeps in the plugin survives.
-    copied_ok, _ = client_config.copy_skill_tree_with_names(
-        skills_src, paths["skills"], allowed_names=CURATED_AGENT_SKILLS
-    )
-    if not copied_ok:
-        print(f"ERROR: Could not install Antigravity plugin skills to {paths['skills']}")
-        return False
+    # Links the user made are left alone too, which means the skills behind them are not updated.
+    for path in (paths["skills"], *(paths["skills"] / name for name in CURATED_AGENT_SKILLS)):
+        if client_config._is_reparse_or_symlink(path):
+            print(f"WARNING: {path} is a link; leaving it untouched, so Rook's skills there are not updated.")
+            _INSTALL_LOGGER.warning("Left linked Antigravity skills path untouched: %s", path)
+            if path == paths["skills"]:
+                break
+    if not client_config._is_reparse_or_symlink(paths["skills"]):
+        copied_ok, _ = client_config.copy_skill_tree_with_names(
+            skills_src, paths["skills"], allowed_names=CURATED_AGENT_SKILLS
+        )
+        if not copied_ok:
+            print(f"ERROR: Could not install Antigravity plugin skills to {paths['skills']}")
+            return False
 
     if global_state in ("none", "exact_legacy"):
         mcp_dir = str(mcp_server_dir).replace("\\", "/")

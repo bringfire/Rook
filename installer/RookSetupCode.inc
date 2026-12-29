@@ -580,27 +580,6 @@ begin
   Result := (Attrs and ROOK_FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
 end;
 
-// True when TargetPath is a link or junction, or a folder with one anywhere inside.
-function ContainsReparsePoint(const TargetPath: String): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := IsReparsePointPath(TargetPath);
-  if Result or (not DirExists(TargetPath)) then
-    Exit;
-  if FindFirst(TargetPath + '\*', FindRec) then
-  begin
-    try
-      repeat
-        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
-          Result := ContainsReparsePoint(TargetPath + '\' + FindRec.Name);
-      until Result or (not FindNext(FindRec));
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-end;
-
 function CopyDirTree(const SrcDir, DstDir: String): Boolean;
 var
   FindRec: TFindRec;
@@ -2036,6 +2015,8 @@ begin
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\plugin.json', '{"name":"rook","version":"9.9.9-sim"}');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\mcp_config.json', '{"mcpServers":{"rook":{"command":"new"}}}');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\skills\design-grasshopper\SKILL.md', 'new-ag-skill');
+          ForceDirectories(TxAgPluginLiveDir + '\skills\new-step5b-skill');
+          WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\skills\new-step5b-skill\SKILL.md', 'new-added-skill');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\.rook-managed.json', '{"schema_version":1,"managed_by":"rook-installer"}');
           if GetEnv('ROOK_TEST_SIMULATE_AG_SUPPRESSION') = '1' then
           begin
@@ -3071,6 +3052,35 @@ begin
   ClientFileBackups[Idx] := Rec;
 end;
 
+// Backs up the live counterpart of every file under SourceDir, and nothing else in LiveDir.
+// post_install.py never writes behind a link, so linked paths are left out.
+function TrySnapshotCounterparts(const SourceDir, LiveDir: String): Boolean;
+var
+  FindRec: TFindRec;
+  LivePath: String;
+begin
+  Result := True;
+  if IsReparsePointPath(LiveDir) then
+    Exit;
+  if FindFirst(SourceDir + '\*', FindRec) then
+  begin
+    try
+      repeat
+        LivePath := LiveDir + '\' + FindRec.Name;
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and (not IsReparsePointPath(LivePath)) then
+        begin
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            Result := TrySnapshotCounterparts(SourceDir + '\' + FindRec.Name, LivePath)
+          else
+            Result := TrySnapshotClientFile(LivePath, FindRec.Name);
+        end;
+      until (not Result) or (not FindNext(FindRec));
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 procedure CleanupPreflightScratch();
 var
   I: Integer;
@@ -3755,7 +3765,16 @@ begin
   begin
     if TxAgPluginManagedPrior then
     begin
-      // The plugin's files and skills were restored with ClientFileBackups and CuratedSkillBackups above.
+      // The plugin's files were restored with ClientFileBackups above; drop folders this install added.
+      for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
+      begin
+        if not ClientFileBackups[I].HadPrior then
+        begin
+          Dst := ExtractFileDir(ClientFileBackups[I].LivePath);
+          while StartsWithPathPrefix(Dst, TxAgPluginLiveDir + '\skills') and RemoveDir(Dst) do
+            Dst := ExtractFileDir(Dst);
+        end;
+      end;
       if FileExists(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag') and
          FileExists(TxAgPluginLiveDir + '\mcp_config.json') then
       begin
@@ -4187,7 +4206,7 @@ end;
 
 procedure ExecuteCommitTransaction();
 var
-  ConflictMsg, Reason, ManifestYml, CodexSkillsDir, AgSkillsDir: String;
+  ConflictMsg, Reason, ManifestYml, CodexSkillsDir: String;
   R8Live, R9Live, GhMLive: String;
   FindRec: TFindRec;
 begin
@@ -4229,25 +4248,11 @@ begin
       end;
     end;
 
-    // Same for the Antigravity plugin's Rook skills. Setup never writes through links, so linked skills need no backup.
-    AgSkillsDir := TxAgPluginLiveDir + '\skills';
-    if TxNeedPost and TxAgPluginManagedPrior and (not IsReparsePointPath(AgSkillsDir)) then
+    // Same for the Antigravity plugin's Rook skills, file by file so the user's files there are not involved.
+    if TxNeedPost and TxAgPluginManagedPrior then
     begin
-      if FindFirst(TxAppDir + '\.agents\skills\*', FindRec) then
-      begin
-        try
-          repeat
-            if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
-               (not ContainsReparsePoint(AgSkillsDir + '\' + FindRec.Name)) then
-            begin
-              if not TrySnapshotSkillChild(AgSkillsDir, FindRec.Name, CuratedSkillBackups) then
-                RaiseException('Failed to back up existing Antigravity plugin skill: ' + FindRec.Name);
-            end;
-          until not FindNext(FindRec);
-        finally
-          FindClose(FindRec);
-        end;
-      end;
+      if not TrySnapshotCounterparts(TxAppDir + '\.agents\skills', TxAgPluginLiveDir + '\skills') then
+        RaiseException('Failed to back up the existing Antigravity plugin skills.');
     end;
 
     // Write manifest.yml into Rhino 9 stage (manifest.txt + HKCU keys already snapshotted in BeginTransactionSnapshot)

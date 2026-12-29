@@ -362,6 +362,15 @@ def can_remove_skill(source: Path, target: Path) -> bool:
         return False
 
 
+def _break_hard_link(path: Path) -> None:
+    """Remove a file that also exists under another name, so a copy cannot change that one too."""
+    try:
+        if os.lstat(path).st_nlink > 1:
+            path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
     if _is_reparse_or_symlink(dst_dir):
         return False
@@ -374,6 +383,7 @@ def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
             if not _copy_dir_no_reparse(src_item, dst_item):
                 return False
         else:
+            _break_hard_link(dst_item)
             shutil.copy2(src_item, dst_item)
     return True
 

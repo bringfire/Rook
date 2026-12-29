@@ -947,14 +947,19 @@ try {
         # A linked folder must stay a link, and what it points to must stay untouched.
         $linkTargetV = Join-Path $sbV.Root 'my-linked-files'
         New-FileWithContent (Join-Path $linkTargetV 'keep.txt') 'target-intact'
-        $linksV = @('skills\my-linked-skill')
-        if (-not $fault) { $linksV += 'skills\design-grasshopper\my-link' }
+        $linksV = @('skills\my-linked-skill', 'skills\design-grasshopper\my-link')
         foreach ($rel in $linksV) { cmd /c "mklink /J `"$(Join-Path $agV $rel)`" `"$linkTargetV`"" | Out-Null }
 
-        $resV = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbV.AppDir)`"") -EnvVars (New-SandboxEnv $sbV @{
-            'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
-            'ROOK_TEST_FAULT' = $fault
-        })
+        # Setup has no business reading the user's files, so one that is locked must not matter.
+        $lockV = [IO.File]::Open((Join-Path $agV 'skills\design-grasshopper\my-notes.txt'), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            $resV = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbV.AppDir)`"") -EnvVars (New-SandboxEnv $sbV @{
+                'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+                'ROOK_TEST_FAULT' = $fault
+            })
+        } finally {
+            $lockV.Dispose()
+        }
         Assert-True (($resV.ExitCode -ne 0) -eq [bool]$fault) "$label unexpected exit code $($resV.ExitCode)"
         foreach ($rel in $mineV) {
             $pathV = Join-Path $agV $rel
@@ -970,6 +975,7 @@ try {
         Assert-True ((Get-Content -LiteralPath (Join-Path $agV 'plugin.json') -Raw).Contains("`"version`":`"$($expectedV[0])`"")) "$label left the wrong plugin.json"
         Assert-True ((Get-Content -LiteralPath (Join-Path $agV 'mcp_config.json') -Raw).Contains("`"command`":`"$($expectedV[1])`"")) "$label left the wrong mcp_config.json"
         Assert-True ((Get-Content -LiteralPath (Join-Path $agV 'skills\design-grasshopper\SKILL.md') -Raw).Trim() -eq $expectedV[2]) "$label left the wrong Rook skill"
+        Assert-True ((Test-Path -LiteralPath (Join-Path $agV 'skills\new-step5b-skill')) -eq (-not $fault)) "$label must add the new Rook skill only when it succeeds"
         $leftV = @(Get-ChildItem -LiteralPath (Split-Path -Parent $agV) -Recurse -Force | Where-Object { $_.Name -like '*rook-tx-backup*' -or $_.Name -like '*rook-rollback-tmp*' })
         Assert-True ($leftV.Count -eq 0) "$label left backup files behind: $($leftV.FullName -join ', ')"
     }
