@@ -36,6 +36,13 @@ Response includes:
 - groups: All groups with member short IDs
 - diagnostics: Error/warning summary with component IDs
 - epoch: Version number for short ID mappings (required for gh_edit)
+- gh_edit_options: The optional gh_edit fields that the running plugin understands
+
+Settings and values worth knowing:
+- expression: On an Expression component, its formula and its input names in order
+- slider_settings: On a slider, its decimals and accuracy (Float, Integer, Even or Odd)
+- panel_output: On a panel with a wire and data, the text it shows. 'value' is only the text typed into it. Each text is cut after 200 characters and then ends in "…"; "truncated": true means more was left out because the canvas has too much panel text. Needs include_data
+- {"error": "unreadable"} in one of these three means Rook could not read it, not that it is empty
 
 Use gh_snapshot to understand the canvas, then gh_edit to apply ordered batch mutations and inspect partial-success results.""",
             inputSchema={

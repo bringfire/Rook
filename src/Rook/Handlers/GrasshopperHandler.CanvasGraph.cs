@@ -140,6 +140,7 @@ namespace Rook.Handlers
 
                 // Phase 2: Single pass — classify objects, extract components, groups, relays
                 var components = new List<object>();
+                var panelTextBudget = new PanelTextBudget();
                 var flows = new List<string>();
                 var groups = new List<object>();
                 var relayIds = new List<string>();
@@ -279,7 +280,8 @@ namespace Rook.Handlers
                         if (isSimpleParam)
                         {
                             // Build simple param entry (slider, panel, toggle, value list)
-                            var entry = BuildSimpleParamEntry(obj, shortId, typeName, pos, errors, warnings);
+                            var entry = BuildSimpleParamEntry(
+                                obj, shortId, typeName, pos, errors, warnings, includeData, maxPreviewItems, panelTextBudget);
                             if (entry != null) components.Add(entry);
 
                             // Extract flows for simple params with Sources (receiving data)
@@ -417,7 +419,8 @@ namespace Rook.Handlers
         }
 
         private object? BuildSimpleParamEntry(object obj, string shortId, string typeName,
-            float[]? pos, List<string> errors, List<string> warnings)
+            float[]? pos, List<string> errors, List<string> warnings,
+            bool includeData, int maxPreviewItems, PanelTextBudget panelTextBudget)
         {
             var name = obj.GetType().GetProperty("Name")?.GetValue(obj)?.ToString();
             var nick = obj.GetType().GetProperty("NickName")?.GetValue(obj)?.ToString();
@@ -438,6 +441,16 @@ namespace Rook.Handlers
             var value = ExtractParamValue(obj, typeName);
             if (value != null)
                 entry["value"] = value;
+
+            if (typeName == "GH_NumberSlider")
+                entry["slider_settings"] = ReadOrUnreadable(() => ReadSliderSettings(obj));
+            if (typeName == "GH_Panel" && includeData)
+            {
+                // Beside the typed text in "value", which a wired panel does not show.
+                var output = ReadOrUnreadable(() => ReadPanelOutput(obj, maxPreviewItems, panelTextBudget));
+                if (output != null)
+                    entry["panel_output"] = output;
+            }
 
             if (errors.Count > 0) entry["errors"] = errors;
             if (warnings.Count > 0) entry["warnings"] = warnings;
@@ -521,6 +534,9 @@ namespace Rook.Handlers
 
             if (componentGuid != null)
                 entry["componentGuid"] = componentGuid;
+
+            if (string.Equals(componentGuid, ExpressionComponentGuid, StringComparison.OrdinalIgnoreCase))
+                entry["expression"] = ReadOrUnreadable(() => ReadExpressionSettings(obj));
 
             if (category != null)
                 entry["category"] = category;
@@ -655,15 +671,23 @@ namespace Rook.Handlers
             catch { return null; }
         }
 
-        private object? ExtractDataPreview(object param, int maxItems)
+        /// <summary>The data of a parameter, or null if it has none or can't be read.</summary>
+        private static object? ExtractDataPreview(object param, int maxItems) =>
+            TryReadDataPreview(param, maxItems, out var preview) ? preview : null;
+
+        /// <summary>
+        /// Reads the data of a parameter. True with null means it has none; false means it can't be read.
+        /// </summary>
+        private static bool TryReadDataPreview(object param, int maxItems, out Dictionary<string, object?>? data)
         {
+            data = null;
             try
             {
                 var volatileData = param.GetType().GetProperty("VolatileData")?.GetValue(param);
-                if (volatileData == null) return null;
+                if (volatileData == null) return true;
 
                 var isEmpty = volatileData.GetType().GetProperty("IsEmpty")?.GetValue(volatileData) as bool? ?? true;
-                if (isEmpty) return null;
+                if (isEmpty) return true;
 
                 var pathCount = volatileData.GetType().GetProperty("PathCount")?.GetValue(volatileData) as int? ?? 0;
                 var dataCount = volatileData.GetType().GetProperty("DataCount")?.GetValue(volatileData) as int? ?? 0;
@@ -705,9 +729,89 @@ namespace Rook.Handlers
                     }
                 }
 
-                return result;
+                data = result;
+                return true;
             }
-            catch { return null; }
+            catch { return false; }
+        }
+
+        private const int MaxPanelTextLength = 200;
+
+        // The native side takes a reply of at most 1 MiB. Counted as sent, where one character can take six.
+        private const int MaxPanelTextTotal = 200_000;
+
+        private sealed class PanelTextBudget
+        {
+            public int Remaining { get; set; } = MaxPanelTextTotal;
+        }
+
+        private static readonly object Unreadable = new { error = "unreadable" };
+
+        private static object? ReadOrUnreadable(Func<object?> read)
+        {
+            try { return read(); }
+            catch { return Unreadable; }
+        }
+
+        private static object ReadExpressionSettings(object component)
+        {
+            var formula = (string)component.GetType().GetProperty("Expression")!.GetValue(component)!;
+            var parameters = component.GetType().GetProperty("Params")!.GetValue(component)!;
+            var inputs = (System.Collections.IEnumerable)parameters.GetType().GetProperty("Input")!.GetValue(parameters)!;
+            var variables = inputs.Cast<object>()
+                .Select(input => (string)input.GetType().GetProperty("NickName")!.GetValue(input)!)
+                .ToList();
+            return new { formula, variables };
+        }
+
+        private static object ReadSliderSettings(object obj)
+        {
+            var slider = obj.GetType().GetProperty("Slider")!.GetValue(obj)!;
+            return new
+            {
+                decimals = (int)slider.GetType().GetProperty("DecimalPlaces")!.GetValue(slider)!,
+                accuracy = slider.GetType().GetProperty("Type")!.GetValue(slider)!.ToString(),
+            };
+        }
+
+        /// <summary>What a wired panel shows. Null if it has no wire or no data.</summary>
+        private static object? ReadPanelOutput(object panel, int maxItems, PanelTextBudget budget)
+        {
+            var sources = (System.Collections.IEnumerable)panel.GetType().GetProperty("Sources")!.GetValue(panel)!;
+            if (!sources.Cast<object>().Any())
+                return null;
+            if (!TryReadDataPreview(panel, maxItems, out var data))
+                return Unreadable;
+            if (data == null || !data.TryGetValue("preview", out var value) || value is not List<string> texts)
+                return data;
+
+            var shown = new List<string>();
+            foreach (var text in texts)
+            {
+                var cut = CutPanelText(text);
+                var size = JsonEncodedText.Encode(cut).EncodedUtf8Bytes.Length;
+                if (size > budget.Remaining)
+                {
+                    data["truncated"] = true;
+                    break;
+                }
+                budget.Remaining -= size;
+                shown.Add(cut);
+            }
+            if (shown.Count > 0)
+                data["preview"] = shown;
+            else
+                data.Remove("preview");
+            return data;
+        }
+
+        private static string CutPanelText(string text)
+        {
+            if (text.Length <= MaxPanelTextLength)
+                return text;
+            // Don't cut a character in two that takes two places in the string.
+            var length = char.IsHighSurrogate(text[MaxPanelTextLength - 1]) ? MaxPanelTextLength - 1 : MaxPanelTextLength;
+            return text.Substring(0, length) + "\u2026";
         }
 
         private sealed class FencedOutputProjection

@@ -337,6 +337,156 @@ namespace Rook.Tests.Handlers
             return registry.Get(receipt.ReceiptId).Receipt!;
         }
 
+        private static JsonElement[] Entries(string body, params object[] objects)
+        {
+            var response = CreateHandler(new FakeDocument(objects), new GhSolveReceiptRegistry()).TakeSnapshot(body);
+            Assert.True(response.Success);
+            return Element(response.Data).GetProperty("components").EnumerateArray().ToArray();
+        }
+
+        private const string WithData = "{\"include_data\":true,\"max_preview_items\":10}";
+
+        private static GH_Panel PanelWith(params object[] values) =>
+            new(new FakeVolatileData(values.Length, values.Select(value => new FakeGoo(value)).ToArray()));
+
+        [Fact]
+        public void Snapshot_ExpressionShowsFormulaAndVariables()
+        {
+            var entry = Assert.Single(Entries(WithData, new FakeExpressionComponent()));
+
+            var expression = entry.GetProperty("expression");
+            Assert.Equal("w-a-r", expression.GetProperty("formula").GetString());
+            Assert.Equal(
+                new[] { "w", "a", "r" },
+                expression.GetProperty("variables").EnumerateArray().Select(item => item.GetString()));
+        }
+
+        [Fact]
+        public void Snapshot_OtherComponentsHaveNoExpressionField()
+        {
+            var entry = Assert.Single(Entries(WithData, new FakeExpressionComponent { ComponentGuid = Guid.NewGuid() }));
+
+            Assert.False(entry.TryGetProperty("expression", out _));
+        }
+
+        [Fact]
+        public void Snapshot_SliderKeepsItsValueShape()
+        {
+            var entry = Assert.Single(Entries(WithData, new GH_NumberSlider()));
+
+            var value = entry.GetProperty("value");
+            Assert.Equal(new[] { "type", "val", "min", "max" }, value.EnumerateObject().Select(item => item.Name));
+            Assert.Equal(80.000125m, value.GetProperty("val").GetDecimal());
+            var settings = entry.GetProperty("slider_settings");
+            Assert.Equal(6, settings.GetProperty("decimals").GetInt32());
+            Assert.Equal("Float", settings.GetProperty("accuracy").GetString());
+        }
+
+        [Fact]
+        public void Snapshot_PanelShowsTypedTextAndComputedValue()
+        {
+            var entry = Assert.Single(Entries(WithData, PanelWith("67.000125")));
+
+            Assert.Equal("note", entry.GetProperty("value").GetProperty("val").GetString());
+            var output = entry.GetProperty("panel_output");
+            Assert.Equal("single", output.GetProperty("structure").GetString());
+            Assert.Equal(1, output.GetProperty("count").GetInt32());
+            Assert.Equal("67.000125", Assert.Single(output.GetProperty("preview").EnumerateArray()).GetString());
+            Assert.False(output.TryGetProperty("truncated", out _));
+        }
+
+        [Fact]
+        public void Snapshot_PanelWithoutAWireOrDataHasNoComputedValue()
+        {
+            var unwired = PanelWith("note");
+            unwired.Sources.Clear();
+
+            Assert.All(
+                Entries(WithData, unwired, PanelWith()),
+                entry => Assert.False(entry.TryGetProperty("panel_output", out _)));
+        }
+
+        [Fact]
+        public void Snapshot_StructuralPanelHasNoComputedValue()
+        {
+            var entry = Assert.Single(Entries("{\"include_data\":false}", PanelWith("67.000125")));
+
+            Assert.False(entry.TryGetProperty("panel_output", out _));
+        }
+
+        [Fact]
+        public void Snapshot_LongPanelTextIsCut()
+        {
+            var panel = PanelWith(new string('a', 5000));
+            panel.UserText = new string('b', 5000);
+
+            var entry = Assert.Single(Entries(WithData, panel));
+
+            var text = Assert.Single(entry.GetProperty("panel_output").GetProperty("preview").EnumerateArray()).GetString();
+            Assert.Equal(new string('a', 200) + "\u2026", text);
+            Assert.Equal(5000, entry.GetProperty("value").GetProperty("val").GetString()!.Length);
+        }
+
+        [Fact]
+        public void Snapshot_PanelThatFailsHalfwayIsUnreadable()
+        {
+            var entry = Assert.Single(Entries(
+                WithData,
+                new GH_Panel(new FakeVolatileData(2, new FakeGoo("a"), new FakeGoo("b")) { ThrowAfterFirst = true })));
+
+            Assert.Equal("{\"error\":\"unreadable\"}", entry.GetProperty("panel_output").GetRawText());
+        }
+
+        [Theory]
+        [InlineData('a')]
+        [InlineData('\u4e2d')]
+        public void Snapshot_PanelTextHasATotalLimit(char character)
+        {
+            var values = Enumerable.Repeat((object)new string(character, 200), 10).ToArray();
+
+            var entries = Entries(WithData, Enumerable.Range(0, 600).Select(_ => (object)PanelWith(values)).ToArray());
+
+            Assert.Equal(600, entries.Length);
+            var outputs = entries.Select(entry => entry.GetProperty("panel_output")).ToArray();
+            int Shown(JsonElement output) => output.TryGetProperty("preview", out var preview) ? preview.GetArrayLength() : 0;
+            // As sent: outside ASCII, one character takes six in the reply.
+            Assert.InRange(
+                outputs.Where(output => Shown(output) > 0)
+                    .SelectMany(output => output.GetProperty("preview").EnumerateArray())
+                    .Sum(text => JsonSerializer.Serialize(text.GetString()).Length - 2),
+                190_000,
+                200_000);
+            Assert.All(outputs, output =>
+            {
+                Assert.Equal(10, output.GetProperty("count").GetInt32());
+                Assert.Equal(Shown(output) < 10, output.TryGetProperty("truncated", out var truncated) && truncated.GetBoolean());
+            });
+        }
+
+        [Fact]
+        public void Snapshot_UnreadableNewFieldLeavesTheRest()
+        {
+            var cases = new (object Healthy, object Faulty, string Field)[]
+            {
+                (new FakeExpressionComponent(), new FakeExpressionComponent { ThrowOnFormula = true }, "expression"),
+                (new GH_NumberSlider(), new GH_NumberSlider { ThrowOnDecimals = true }, "slider_settings"),
+                (PanelWith("1"), new GH_Panel(null), "panel_output"),
+            };
+
+            foreach (var (healthy, faulty, field) in cases)
+            {
+                var entries = Entries(WithData, healthy, faulty);
+                Dictionary<string, string> Rest(JsonElement entry) => entry.EnumerateObject()
+                    .Where(item => item.Name != field && item.Name != "id")
+                    .ToDictionary(item => item.Name, item => item.Value.GetRawText());
+
+                Assert.Equal(Rest(entries[0]), Rest(entries[1]));
+                Assert.NotEqual("BROKEN", entries[1].GetProperty("type").GetString());
+                Assert.False(entries[0].GetProperty(field).TryGetProperty("error", out _));
+                Assert.Equal("{\"error\":\"unreadable\"}", entries[1].GetProperty(field).GetRawText());
+            }
+        }
+
         private static GrasshopperHandler CreateHandler(object document, GhSolveReceiptRegistry registry)
         {
             ActiveCanvasProperty.SetValue(null, new FakeCanvas(document));
@@ -435,6 +585,64 @@ namespace Rook.Tests.Handlers
                     typeof(FixedDispatchSource).Assembly,
                     _canvas,
                     _document);
+        }
+
+        public sealed class FakeExpressionComponent
+        {
+            public Guid InstanceGuid { get; } = Guid.NewGuid();
+            public Guid ComponentGuid { get; set; } = new("9df5e896-552d-4c8c-b9ca-4fc147ffa022");
+            public bool ThrowOnFormula { get; set; }
+            public string Name => "Expression";
+            public string NickName => "Expression";
+            public string Expression => ThrowOnFormula ? throw new InvalidOperationException("no formula") : "w-a-r";
+            public FakeExpressionParams Params { get; } = new();
+        }
+
+        public sealed class FakeExpressionParams
+        {
+            public IReadOnlyList<FakeInput> Input { get; } = new[] { new FakeInput("w"), new FakeInput("a"), new FakeInput("r") };
+            public IReadOnlyList<object> Output { get; } = Array.Empty<object>();
+        }
+
+        public sealed class FakeInput
+        {
+            public FakeInput(string name) => Name = NickName = name;
+            public string Name { get; }
+            public string NickName { get; }
+            public IReadOnlyList<object> Sources { get; } = Array.Empty<object>();
+        }
+
+        // The snapshot goes by these two class names.
+        public sealed class GH_NumberSlider
+        {
+            public Guid InstanceGuid { get; } = Guid.NewGuid();
+            public string NickName => "width";
+            public bool ThrowOnDecimals { get; set; }
+            public FakeSliderBase Slider => new(ThrowOnDecimals);
+        }
+
+        public enum FakeAccuracy { Float, Integer }
+
+        public sealed class FakeSliderBase
+        {
+            private readonly bool _throwOnDecimals;
+            public FakeSliderBase(bool throwOnDecimals) => _throwOnDecimals = throwOnDecimals;
+            public decimal Value => 80.000125m;
+            public decimal Minimum => 10m;
+            public decimal Maximum => 120.5m;
+            public FakeAccuracy Type => FakeAccuracy.Float;
+            public int DecimalPlaces => _throwOnDecimals ? throw new InvalidOperationException("no decimals") : 6;
+        }
+
+        public sealed class GH_Panel
+        {
+            private readonly FakeVolatileData? _volatileData;
+            public GH_Panel(FakeVolatileData? volatileData) => _volatileData = volatileData;
+            public Guid InstanceGuid { get; } = Guid.NewGuid();
+            public string NickName => "";
+            public string UserText { get; set; } = "note";
+            public List<object> Sources { get; } = new() { new object() };
+            public FakeVolatileData VolatileData => _volatileData ?? throw new InvalidOperationException("no data");
         }
 
         public sealed class FakePointComponent
