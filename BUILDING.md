@@ -589,14 +589,18 @@ RookChat's skills are packed inside the runtime, so any change under
 unchanged. The release build refuses a runtime whose skills differ from the checkout.
 
 The Prime archive is `prime-agent-0.10.8-win32-x64.tar.gz` from
-`scripts\build-prime-acp-runtime.ps1`. If you no longer have it, make an equivalent one
-from the previous verified runtime by leaving out the parts Rook adds. `$old` is that
-`runtimes\<runtime_id>` folder, and `$out` is a new, empty folder:
+`scripts\build-prime-acp-runtime.ps1`: set `$archive` to its path and `$archiveSha256` to
+the `archiveSha256` in the build record that script wrote, not to a hash you compute from
+the file. If you no longer have the archive, make an equivalent one from the previous
+verified runtime by leaving out the parts Rook adds. In both cases `$old` is that
+runtime's `runtimes\<runtime_id>` folder and `$out` is a new, empty folder:
 
 ```powershell
 $archive = Join-Path $out 'prime-agent.tar.gz'
 $names = Get-ChildItem -LiteralPath $old -Name | Where-Object { $_ -notin 'runtime-manifest.json', 'notices' }
 & "$env:SystemRoot\System32\tar.exe" -czf $archive --exclude skills/rook-full --exclude skills/gh -C $old $names
+if ($LASTEXITCODE -ne 0) { throw 'Making the Prime archive failed.' }
+$archiveSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 ```
 
 Then pack it with the current skills. The kernel values stay the same while the kernel
@@ -607,7 +611,7 @@ file it writes instead:
 ```powershell
 $kernel = (Get-Content -LiteralPath "$old\runtime-manifest.json" -Raw | ConvertFrom-Json).kernelEnv
 & mcp_server\.venv\Scripts\python.exe scripts\package-prime-acp-runtime.py --schema-version 2 `
-  --prime-archive $archive --expected-prime-sha256 (Get-FileHash -LiteralPath $archive).Hash `
+  --prime-archive $archive --expected-prime-sha256 $archiveSha256.ToUpperInvariant() `
   --rook-skill installer\agent-assets\prime-skills\rook-full `
   --grasshopper-skill installer\agent-assets\prime-skills\gh `
   --kernel-env-id $kernel.kernelEnvId --kernel-lock-sha256 $kernel.kernelLockSha256 `
