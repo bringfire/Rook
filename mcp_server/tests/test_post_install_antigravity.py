@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +15,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER_DIR = REPO_ROOT / "installer"
 POST_INSTALL_PATH = INSTALLER_DIR / "post_install.py"
+
+
+@pytest.fixture(autouse=True)
+def _private_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Uninstall deletes Rook's diagnostic logs from the temp folder; never the real ones.
+    temp = tmp_path / "Temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp))
 
 
 def _load_post_install():
@@ -221,6 +231,231 @@ def test_codex_install_and_uninstall_leave_user_skill_files_alone(tmp_path, monk
     assert not (skills / "chirp").exists()
 
 
+def _seed_user_files_in_plugin(plugin_dir: Path) -> dict[Path, bytes]:
+    files = {
+        plugin_dir / "notes.txt": b"my notes",
+        plugin_dir / "skills" / "my-skill" / "SKILL.md": b"# mine",
+        # Not a Rook skill here, although Rook once shipped a Codex skill with this name.
+        plugin_dir / "skills" / "consolidate" / "SKILL.md": b"# also mine",
+        plugin_dir / "skills" / "chirp" / "my-examples" / "one.md": b"example",
+    }
+    for path, content in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return files
+
+
+def _antigravity_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+    monkeypatch.setattr(mod, "__file__", str(install_dir / "post_install.py"))
+    monkeypatch.setattr(mod, "_UNINSTALL_RUNTIME_ROOT", runtime_root)
+
+    def install() -> bool:
+        return mod.configure_antigravity(
+            install_dir, data_dir, str(python_exe), install_dir / "mcp_server", runtime_root=runtime_root
+        )
+
+    return mod, install_dir, home / ".gemini" / "config" / "plugins" / "rook", install
+
+
+def test_antigravity_upgrade_keeps_user_files_and_refreshes_rook_files(tmp_path, monkeypatch):
+    mod, install_dir, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    mine = _seed_user_files_in_plugin(plugin_dir)
+    (install_dir / ".agents" / "skills" / "chirp" / "SKILL.md").write_text("# chirp v2", encoding="utf-8")
+
+    assert install() is True
+
+    assert {path: path.read_bytes() for path in mine if path.exists()} == mine
+    assert (plugin_dir / "skills" / "chirp" / "SKILL.md").read_text(encoding="utf-8") == "# chirp v2"
+
+
+def test_antigravity_uninstall_keeps_user_files_and_allows_reinstall(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    mine = _seed_user_files_in_plugin(plugin_dir)
+    edited = plugin_dir / "skills" / "clean-layers" / "SKILL.md"
+    edited.write_bytes(b"# my version")
+    mine[edited] = b"# my version"
+
+    mod.uninstall_cleanup()
+
+    assert {path: path.read_bytes() for path in mine if path.exists()} == mine
+    assert not (plugin_dir / "plugin.json").exists()
+    assert not (plugin_dir / "mcp_config.json").exists()
+    assert sorted(p.name for p in (plugin_dir / "skills").iterdir()) == [
+        "chirp", "clean-layers", "consolidate", "my-skill",
+    ]
+
+    # The kept folder must not look like somebody else's plugin to the next install.
+    assert install() is True
+    assert (plugin_dir / "plugin.json").is_file()
+    assert (plugin_dir / "notes.txt").read_bytes() == b"my notes"
+
+
+def test_antigravity_uninstall_removes_an_untouched_plugin_completely(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    mod.uninstall_cleanup()
+    assert not plugin_dir.exists()
+
+
+def _junction(link: Path, target: Path) -> None:
+    _winapi = pytest.importorskip("_winapi")
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_antigravity_upgrade_does_not_write_through_a_hard_link(tmp_path, monkeypatch):
+    _, install_dir, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    working_copy = tmp_path / "my-chirp.md"
+    os.link(plugin_dir / "skills" / "chirp" / "SKILL.md", working_copy)
+    (install_dir / ".agents" / "skills" / "chirp" / "SKILL.md").write_bytes(b"# chirp v2")
+
+    assert install() is True
+
+    assert working_copy.read_bytes() != b"# chirp v2"
+    assert (plugin_dir / "skills" / "chirp" / "SKILL.md").read_bytes() == b"# chirp v2"
+
+
+def test_failed_copy_keeps_a_hard_linked_skill_file(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    skill = plugin_dir / "skills" / "chirp" / "SKILL.md"
+    before = skill.read_bytes()
+    os.link(skill, tmp_path / "my-chirp.md")
+
+    copy2 = mod.shutil.copy2
+
+    def locked(source, target):
+        if Path(source).parent.name == "chirp":
+            raise PermissionError("source is locked")
+        return copy2(source, target)
+
+    monkeypatch.setattr(mod.client_config.shutil, "copy2", locked)
+    with pytest.raises(PermissionError):
+        install()
+    assert skill.read_bytes() == before
+
+
+def test_antigravity_linked_skills_folder_still_migrates_the_legacy_entry(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    mod.shutil.rmtree(plugin_dir / "skills")
+    elsewhere = tmp_path / "my-skills"
+    elsewhere.mkdir()
+    _junction(plugin_dir / "skills", elsewhere)
+    global_mcp = plugin_dir.parents[1] / "mcp_config.json"
+    global_mcp.write_text('{"mcpServers":{"rook":{"command":"old"}}}', encoding="utf-8")
+    monkeypatch.setattr(mod, "_is_exact_legacy_rook_global_entry", lambda *a, **k: True)
+
+    assert install() is True
+
+    # Otherwise Antigravity would start two Rook servers.
+    assert json.loads(global_mcp.read_text(encoding="utf-8"))["mcpServers"] == {}
+
+
+def test_missing_skills_treats_an_unreadable_link_as_missing_behind_a_link(tmp_path, monkeypatch):
+    from rook import rook_client_config as client_config
+
+    elsewhere = tmp_path / "private"
+    elsewhere.mkdir()
+    root = tmp_path / "skills"
+    _junction(root, elsewhere)
+
+    def denied(self):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert client_config.missing_skills(root, ("chirp",)) == (["chirp"], True)
+
+
+def test_antigravity_linked_skills_folder_is_left_alone(tmp_path, monkeypatch, capsys):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "my-skills"
+    elsewhere.mkdir()
+    assert install() is True
+    mod.shutil.rmtree(plugin_dir / "skills")
+    _junction(plugin_dir / "skills", elsewhere)
+    capsys.readouterr()
+
+    assert install() is True
+    assert "skills is a link" in capsys.readouterr().out
+    assert list(elsewhere.iterdir()) == []
+    assert (plugin_dir / "mcp_config.json").is_file()
+
+    mod.uninstall_cleanup()
+    assert os.path.lexists(plugin_dir / "skills")
+    assert elsewhere.is_dir()
+
+
+def test_antigravity_linked_skill_is_left_alone_with_a_warning(tmp_path, monkeypatch, capsys):
+    _, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "my-chirp"
+    elsewhere.mkdir()
+    (elsewhere / "SKILL.md").write_bytes(b"# mine")
+    (plugin_dir / "skills").mkdir(parents=True)
+    (plugin_dir / ".rook-managed.json").write_text("{}", encoding="utf-8")
+    _junction(plugin_dir / "skills" / "chirp", elsewhere)
+
+    assert install() is True
+    assert (elsewhere / "SKILL.md").read_bytes() == b"# mine"
+    assert "chirp is a link" in capsys.readouterr().out
+
+
+def test_antigravity_linked_plugin_folder_keeps_its_link_and_marker_after_uninstall(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "my-plugin"
+    elsewhere.mkdir()
+    (elsewhere / ".rook-managed.json").write_text("{}", encoding="utf-8")
+    plugin_dir.parent.mkdir(parents=True)
+    _junction(plugin_dir, elsewhere)
+    assert install() is True
+    mod.uninstall_cleanup()
+    assert os.path.lexists(plugin_dir)
+    assert [p.name for p in elsewhere.iterdir()] == [".rook-managed.json"]
+
+
+def test_doctor_only_warns_about_skills_missing_behind_a_link(tmp_path, monkeypatch):
+    from rook import doctor
+
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+
+    def skills_check():
+        result = doctor.run_doctor(explicit_client_selection=True, check_antigravity=True, skip_handshake=True)
+        return next(check for check in result.checks if check.name == "Antigravity plugin skills")
+
+    assert skills_check().ok
+    mod.shutil.rmtree(plugin_dir / "skills")
+    assert (skills_check().ok, skills_check().severity) == (False, "error")
+    elsewhere = tmp_path / "my-skills"
+    elsewhere.mkdir()
+    _junction(plugin_dir / "skills", elsewhere)
+    assert (skills_check().ok, skills_check().severity) == (False, "warning")
+
+
+def test_doctor_ignores_user_files_left_after_antigravity_uninstall(tmp_path, monkeypatch):
+    from rook import doctor
+
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    assert doctor._should_check_antigravity(False) is True
+    _seed_user_files_in_plugin(plugin_dir)
+    mod.uninstall_cleanup()
+    assert plugin_dir.is_dir()
+    assert doctor._should_check_antigravity(False) is False
+    assert doctor._should_check_antigravity(True) is True
+    # A Rook entry in Antigravity's shared settings still has to be checked.
+    global_mcp = plugin_dir.parents[1] / "mcp_config.json"
+    global_mcp.write_text('{"mcpServers":{"rook":{"command":"x"}}}', encoding="utf-8")
+    assert doctor._should_check_antigravity(False) is True
+
+
 def test_uninstall_ownership_isolation_between_antigravity_and_codex(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -245,6 +480,7 @@ def test_uninstall_ownership_isolation_between_antigravity_and_codex(
         runtime_root=runtime_root,
     ) is True
 
+    monkeypatch.setattr(mod, "__file__", str(install_dir / "post_install.py"))
     monkeypatch.setattr(mod, "_UNINSTALL_RUNTIME_ROOT", runtime_root)
     mod.uninstall_cleanup()
 

@@ -107,7 +107,6 @@ var
   TxNeedCodex: Boolean;
   TxNeedAntigravity: Boolean;
   TxAgPluginLiveDir: String;
-  TxAgPluginBackupDir: String;
   TxAgPluginExistedPrior: Boolean;
   TxAgPluginManagedPrior: Boolean;
   TxAgCreatedGeminiDir: Boolean;
@@ -2016,6 +2015,8 @@ begin
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\plugin.json', '{"name":"rook","version":"9.9.9-sim"}');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\mcp_config.json', '{"mcpServers":{"rook":{"command":"new"}}}');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\skills\design-grasshopper\SKILL.md', 'new-ag-skill');
+          ForceDirectories(TxAgPluginLiveDir + '\skills\new-step5b-skill');
+          WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\skills\new-step5b-skill\SKILL.md', 'new-added-skill');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\.rook-managed.json', '{"schema_version":1,"managed_by":"rook-installer"}');
           if GetEnv('ROOK_TEST_SIMULATE_AG_SUPPRESSION') = '1' then
           begin
@@ -3051,6 +3052,35 @@ begin
   ClientFileBackups[Idx] := Rec;
 end;
 
+// Backs up the live counterpart of every file under SourceDir, and nothing else in LiveDir.
+// post_install.py never writes behind a link, so linked paths are left out.
+function TrySnapshotCounterparts(const SourceDir, LiveDir: String): Boolean;
+var
+  FindRec: TFindRec;
+  LivePath: String;
+begin
+  Result := True;
+  if IsReparsePointPath(LiveDir) then
+    Exit;
+  if FindFirst(SourceDir + '\*', FindRec) then
+  begin
+    try
+      repeat
+        LivePath := LiveDir + '\' + FindRec.Name;
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and (not IsReparsePointPath(LivePath)) then
+        begin
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            Result := TrySnapshotCounterparts(SourceDir + '\' + FindRec.Name, LivePath)
+          else
+            Result := TrySnapshotClientFile(LivePath, FindRec.Name);
+        end;
+      until (not Result) or (not FindNext(FindRec));
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 procedure CleanupPreflightScratch();
 var
   I: Integer;
@@ -3153,7 +3183,6 @@ begin
   R9ManifestBackupPath := '';
   GeminiRoot := GetRookUserProfile() + '\.gemini';
   TxAgPluginLiveDir := GeminiRoot + '\config\plugins\rook';
-  TxAgPluginBackupDir := GeminiRoot + '\config\plugins\.rook-tx-backup-' + TxGuid + '-rook';
   TxAgPluginExistedPrior := TxNeedAntigravity and DirExists(TxAgPluginLiveDir);
   TxAgPluginManagedPrior := False;
   TxAgCreatedGeminiDir := not DirExists(GeminiRoot);
@@ -3437,14 +3466,18 @@ begin
     end;
   end;
 
-  // Unified ownership & checked swap for Antigravity plugin (~/.gemini/config/plugins/rook)
+  // Antigravity plugin (~/.gemini/config/plugins/rook): the folder stays in place and only the files
+  // Rook writes are backed up, so the user's own files in it are never moved or deleted.
+  // Its skills are backed up in ExecuteCommitTransaction, once the new skill list is extracted.
   if TxNeedAntigravity and DirExists(TxAgPluginLiveDir) then
   begin
     if FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
     begin
-      if not MoveSameVolumeWithRetry(TxAgPluginLiveDir, TxAgPluginBackupDir) then
-        RaiseException('Failed to move existing Rook-managed Antigravity plugin to rollback backup.');
       TxAgPluginManagedPrior := True;
+      if (not TrySnapshotClientFile(TxAgPluginLiveDir + '\.rook-managed.json', 'rook-managed.json')) or
+         (not TrySnapshotClientFile(TxAgPluginLiveDir + '\plugin.json', 'plugin.json')) or
+         (not TrySnapshotClientFile(TxAgPluginLiveDir + '\mcp_config.json', 'mcp_config.json')) then
+        RaiseException('Failed to back up the existing Rook-managed Antigravity plugin files.');
     end
     else
     begin
@@ -3732,28 +3765,26 @@ begin
   begin
     if TxAgPluginManagedPrior then
     begin
-      if DirExists(TxAgPluginLiveDir) then
-        SafeDelTree(TxAgPluginLiveDir);
-      if DirExists(TxAgPluginBackupDir) then
+      // The plugin's files were restored with ClientFileBackups above; drop folders this install added.
+      for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
       begin
-        if not MoveSameVolumeWithRetry(TxAgPluginBackupDir, TxAgPluginLiveDir) then
+        if not ClientFileBackups[I].HadPrior then
         begin
-          Log('ERROR: failed to restore Antigravity plugin backup (retained): ' + TxAgPluginBackupDir);
+          Dst := ExtractFileDir(ClientFileBackups[I].LivePath);
+          while StartsWithPathPrefix(Dst, TxAgPluginLiveDir + '\skills') and RemoveDir(Dst) do
+            Dst := ExtractFileDir(Dst);
+        end;
+      end;
+      if FileExists(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag') and
+         FileExists(TxAgPluginLiveDir + '\mcp_config.json') then
+      begin
+        if not SafeDeleteFile(TxAgPluginLiveDir + '\mcp_config.json') then
+        begin
+          Log('ERROR: failed to keep suppressed Antigravity plugin mcp_config.json removed during rollback.');
           RestoreAllOk := False;
         end
-        else if FileExists(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag') then
-        begin
-          if FileExists(TxAgPluginLiveDir + '\mcp_config.json') then
-          begin
-            if not SafeDeleteFile(TxAgPluginLiveDir + '\mcp_config.json') then
-            begin
-              Log('ERROR: failed to keep suppressed Antigravity plugin mcp_config.json removed during rollback.');
-              RestoreAllOk := False;
-            end
-            else
-              Log('Preserved suppression of Antigravity plugin mcp_config.json during rollback.');
-          end;
-        end;
+        else
+          Log('Preserved suppression of Antigravity plugin mcp_config.json during rollback.');
       end;
     end
     else if not TxAgPluginExistedPrior then
@@ -4156,8 +4187,6 @@ begin
     SafeDeleteFile(R9ManifestBackupPath);
   SafeDelTree(TxAppBackupDir);
   SafeDelTree(TxLocalBackupDir);
-  if TxNeedAntigravity and DirExists(TxAgPluginBackupDir) then
-    SafeDelTree(TxAgPluginBackupDir);
   for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
     SafeDeleteFile(ClientFileBackups[I].BackupPath);
   SafeDeleteFile(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag');
@@ -4217,6 +4246,13 @@ begin
           FindClose(FindRec);
         end;
       end;
+    end;
+
+    // Same for the Antigravity plugin's Rook skills, file by file so the user's files there are not involved.
+    if TxNeedPost and TxAgPluginManagedPrior then
+    begin
+      if not TrySnapshotCounterparts(TxAppDir + '\.agents\skills', TxAgPluginLiveDir + '\skills') then
+        RaiseException('Failed to back up the existing Antigravity plugin skills.');
     end;
 
     // Write manifest.yml into Rhino 9 stage (manifest.txt + HKCU keys already snapshotted in BeginTransactionSnapshot)

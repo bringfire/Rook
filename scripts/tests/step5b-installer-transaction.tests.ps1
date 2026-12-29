@@ -932,6 +932,54 @@ try {
     Assert-True (-not (Test-Path (Join-Path $agPluginDirT 'mcp_config.json'))) 'Scenario T rollback must keep suppressed plugin mcp_config.json removed'
     Assert-True (-not (Test-Path (Join-Path $sbT.LocalAppData 'Rook\logs\ag_mcp_suppressed.flag'))) 'Scenario T rollback must clean up ag_mcp_suppressed.flag'
 
+    # Scenario V: The user's own files in a Rook-managed Antigravity plugin survive an upgrade and a rolled-back upgrade
+    Write-Host '3V. User files in the managed Antigravity plugin survive upgrade and rollback...'
+    foreach ($fault in @('', 'fail-postinstall')) {
+        $label = if ($fault) { 'Scenario V rollback' } else { 'Scenario V upgrade' }
+        $sbV = New-Sandbox -BaseTemp $TempRoot -Name $(if ($fault) { 'scVr' } else { 'scVu' })
+        $agV = Join-Path $sbV.UserProfile '.gemini\config\plugins\rook'
+        New-FileWithContent (Join-Path $agV '.rook-managed.json') '{"schema_version":1,"managed_by":"rook-installer"}'
+        New-FileWithContent (Join-Path $agV 'plugin.json') '{"name":"rook","version":"prior-ag"}'
+        New-FileWithContent (Join-Path $agV 'mcp_config.json') '{"mcpServers":{"rook":{"command":"prior"}}}'
+        New-FileWithContent (Join-Path $agV 'skills\design-grasshopper\SKILL.md') 'prior-ag-skill'
+        $mineV = @('notes.txt', 'skills\my-skill\SKILL.md', 'skills\design-grasshopper\my-notes.txt')
+        foreach ($rel in $mineV) { New-FileWithContent (Join-Path $agV $rel) "mine:$rel" }
+        # A linked folder must stay a link, and what it points to must stay untouched.
+        $linkTargetV = Join-Path $sbV.Root 'my-linked-files'
+        New-FileWithContent (Join-Path $linkTargetV 'keep.txt') 'target-intact'
+        $linksV = @('skills\my-linked-skill', 'skills\design-grasshopper\my-link')
+        foreach ($rel in $linksV) { cmd /c "mklink /J `"$(Join-Path $agV $rel)`" `"$linkTargetV`"" | Out-Null }
+
+        # Setup has no business reading the user's files, so one that is locked must not matter.
+        $lockV = [IO.File]::Open((Join-Path $agV 'skills\design-grasshopper\my-notes.txt'), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            $resV = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbV.AppDir)`"") -EnvVars (New-SandboxEnv $sbV @{
+                'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+                'ROOK_TEST_FAULT' = $fault
+            })
+        } finally {
+            $lockV.Dispose()
+        }
+        Assert-True (($resV.ExitCode -ne 0) -eq [bool]$fault) "$label unexpected exit code $($resV.ExitCode)"
+        foreach ($rel in $mineV) {
+            $pathV = Join-Path $agV $rel
+            Assert-True ((Test-Path -LiteralPath $pathV) -and ((Get-Content -LiteralPath $pathV -Raw) -eq "mine:$rel")) "$label must keep the user's $rel"
+        }
+        foreach ($rel in $linksV) {
+            $itemV = Get-Item -LiteralPath (Join-Path $agV $rel) -Force -ErrorAction SilentlyContinue
+            Assert-True ($itemV -and $itemV.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) "$label must keep the link $rel"
+        }
+        Assert-True ((Get-Content -LiteralPath (Join-Path $linkTargetV 'keep.txt') -Raw) -eq 'target-intact') "$label must not touch linked files"
+
+        $expectedV = if ($fault) { @('prior-ag', 'prior', 'prior-ag-skill') } else { @('9.9.9-sim', 'new', 'new-ag-skill') }
+        Assert-True ((Get-Content -LiteralPath (Join-Path $agV 'plugin.json') -Raw).Contains("`"version`":`"$($expectedV[0])`"")) "$label left the wrong plugin.json"
+        Assert-True ((Get-Content -LiteralPath (Join-Path $agV 'mcp_config.json') -Raw).Contains("`"command`":`"$($expectedV[1])`"")) "$label left the wrong mcp_config.json"
+        Assert-True ((Get-Content -LiteralPath (Join-Path $agV 'skills\design-grasshopper\SKILL.md') -Raw).Trim() -eq $expectedV[2]) "$label left the wrong Rook skill"
+        Assert-True ((Test-Path -LiteralPath (Join-Path $agV 'skills\new-step5b-skill')) -eq (-not $fault)) "$label must add the new Rook skill only when it succeeds"
+        $leftV = @(Get-ChildItem -LiteralPath (Split-Path -Parent $agV) -Recurse -Force | Where-Object { $_.Name -like '*rook-tx-backup*' -or $_.Name -like '*rook-rollback-tmp*' })
+        Assert-True ($leftV.Count -eq 0) "$label left backup files behind: $($leftV.FullName -join ', ')"
+    }
+
     # Scenario U: Rhino 9 takeover of migrated R8 / legacy R9 Rook registrations + foreign boundary rejections
     Write-Host '3U. Rhino 9 takeover of migrated R8 / legacy R9 Rook paths & foreign boundaries...'
     # U1: Rhino 8 Rook install + Rhino 9 migrated R8 registry entries (packages\9.0\Rook absent)

@@ -150,7 +150,11 @@ def _should_check_antigravity(force: bool) -> bool:
     if force:
         return True
     if targets["antigravity_plugin_dir"].exists():
-        return True
+        # Uninstall leaves the marker beside any files the user added; that is not an installed plugin.
+        if not targets["antigravity_marker"].is_file() or any(
+            targets[name].exists() for name in ("antigravity_manifest", "antigravity_mcp")
+        ):
+            return True
     global_data, global_status = _read_json_mcp_config(targets["antigravity_global_mcp"], allow_empty=True)
     if global_status == "ok" and isinstance(global_data, dict):
         servers = global_data.get("mcpServers")
@@ -602,7 +606,10 @@ def _write_antigravity_plugin(
     }
     _write_text_utf8_atomic(targets["antigravity_manifest"], json.dumps(manifest_payload, indent=2) + "\n")
 
-    if not _copy_skill_tree(skill_src, targets["antigravity_skills"], allowed_names=CURATED_AGENT_SKILLS):
+    # A skills folder the user made a link is left alone; the skills check reports what is missing there.
+    if not client_config._is_reparse_or_symlink(targets["antigravity_skills"]) and not _copy_skill_tree(
+        skill_src, targets["antigravity_skills"], allowed_names=CURATED_AGENT_SKILLS
+    ):
         raise RuntimeError(f"Curated skills directory missing: {skill_src}")
 
     if global_state in ("none", "exact_legacy"):
@@ -625,10 +632,11 @@ def _write_antigravity_plugin(
         targets["antigravity_mcp"].unlink(missing_ok=True)
 
     if global_state == "exact_legacy" and isinstance(global_data, dict):
+        missing, behind_link = client_config.missing_skills(targets["antigravity_skills"], CURATED_AGENT_SKILLS)
         if (
             targets["antigravity_manifest"].is_file()
             and targets["antigravity_mcp"].is_file()
-            and all((targets["antigravity_skills"] / name / "SKILL.md").is_file() for name in CURATED_AGENT_SKILLS)
+            and (not missing or behind_link)
         ):
             updated_global = dict(global_data)
             updated_servers = dict(updated_global.get("mcpServers") or {})
@@ -1514,11 +1522,12 @@ def run_doctor(
                 )
             )
 
-            missing_skills = [name for name in CURATED_AGENT_SKILLS if not (ag_skills / name / "SKILL.md").is_file()]
+            missing_skills, behind_link = client_config.missing_skills(ag_skills, CURATED_AGENT_SKILLS)
             result.checks.append(
                 DoctorCheck(
                     name="Antigravity plugin skills",
                     ok=not missing_skills,
+                    severity="warning" if behind_link else "error",
                     detail=f"missing curated skills: {', '.join(missing_skills)}" if missing_skills else None,
                     value=str(ag_skills),
                 )
