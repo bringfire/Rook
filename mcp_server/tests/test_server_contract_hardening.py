@@ -4079,3 +4079,15 @@ async def test_gh_edit_schema_describes_expression_and_slider_settings():
     assert entry["expression"]["type"] == "string"
     for field in ("expression", "variables", "decimals", "whole"):
         assert f'"{field}"' in tool.description
+
+
+@pytest.mark.asyncio
+async def test_gh_edit_tells_the_model_what_an_older_plugin_ignores():
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    edit = tools["gh_edit"]
+
+    for field in ("require", "expression", "variables", "decimals", "whole"):
+        assert f"'{field}'" in edit.description
+    assert "gh_edit_options" in edit.description
+    assert "before the new solution" in edit.description
+    assert edit.inputSchema["properties"]["require"]["minProperties"] == 1

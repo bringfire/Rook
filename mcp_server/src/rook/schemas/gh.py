@@ -105,7 +105,11 @@ Create entry types:
 - Slider with exact decimals: {"temp_id": "T1", "type": "slider", "min": 0, "max": 100, "value": 80.125, "decimals": 3}. Or "whole": true for whole numbers. Without either, Grasshopper may round the value.
 - Expression with named inputs: {"temp_id": "T1", "guid": "9df5e896-552d-4c8c-b9ca-4fc147ffa022", "expression": "w-a-r", "variables": ["w", "a", "r"]}. The inputs are I0, I1, I2 in that order.
 - Panel: {"temp_id": "T1", "type": "panel", "content": "Output", "pos": [600, 200]}
-- Toggle: {"temp_id": "T1", "type": "toggle", "value": true, "pos": [100, 300]}""",
+- Toggle: {"temp_id": "T1", "type": "toggle", "value": true, "pos": [100, 300]}
+
+Use 'require', 'expression', 'variables', 'decimals' or 'whole' only if gh_edit_options of gh_snapshot lists it: an older plugin ignores these fields without an error. All but 'require' work in 'create' only, not in 'set_values'. If one of them is wrong, the call is refused and nothing is changed.
+
+The returned snapshot has no output data, because it is taken before the new solution. For computed values, such as panel_output, wait for the solve and call gh_snapshot again.""",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -118,9 +122,9 @@ Create entry types:
                         "description": (
                             "Optional checks on the open documents, made before the first change. If one "
                             "fails, the call returns gh_edit_requirement_failed with the expected and actual "
-                            "values, and nothing is changed. Works only if 'require' is in gh_edit_options "
-                            "of gh_snapshot; an older plugin ignores it."
+                            "values, and nothing is changed. Name at least one check."
                         ),
+                        "minProperties": 1,
                         "properties": {
                             "empty_document": {"type": "boolean", "enum": [True], "description": "The definition has no objects, groups included"},
                             "rhino_document_serial": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Serial number of the active Rhino document"},
@@ -159,7 +163,7 @@ Create entry types:
                                     "description": "The Expression's input names, in input order. Letters and digits only; names that differ only in case are refused"
                                 },
                                 "decimals": {"type": "integer", "minimum": 0, "maximum": 6, "description": "Decimals of a slider. Needs min, max and value; a number that does not fit these decimals is refused, not rounded"},
-                                "whole": {"type": "boolean", "description": "true makes a whole-number slider. Needs min, max and value"}
+                                "whole": {"type": "boolean", "description": "true makes a whole-number slider. Needs min, max and value, and no decimals other than 0"}
                             },
                             "required": ["temp_id"]
                         }
