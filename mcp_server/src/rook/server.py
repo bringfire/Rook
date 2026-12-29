@@ -113,6 +113,7 @@ from .gh_document_custody import (
     clear_observed_gh_document_id,
     current_gh_dispatch_context,
     gh_dispatch_scope,
+    is_canonical_gh_document_id,
     observe_gh_document_id,
     prepare_public_gh_dispatch,
     project_current_gh_document_id,
@@ -1850,6 +1851,8 @@ _GH_SOLVE_RECEIPT_KEYS = frozenset({
     "issued_at",
     "completed_at",
 })
+# The companion adds this field when the receipt was issued in a document scope.
+_GH_SOLVE_RECEIPT_DOCUMENT_KEY = "gh_document_id"
 _GH_SOLVE_RECEIPT_STATUSES = frozenset({
     "pending",
     "ready",
@@ -1867,7 +1870,13 @@ def _is_strict_nonnegative_int(value: Any) -> bool:
 def _validated_solve_readiness_receipt(value: Any) -> dict[str, Any] | None:
     """Return the exact managed receipt object only when its closed wire shape is valid."""
 
-    if type(value) is not dict or frozenset(value) != _GH_SOLVE_RECEIPT_KEYS:
+    if type(value) is not dict:
+        return None
+    if _GH_SOLVE_RECEIPT_DOCUMENT_KEY in value and not is_canonical_gh_document_id(
+        value[_GH_SOLVE_RECEIPT_DOCUMENT_KEY]
+    ):
+        return None
+    if frozenset(value) - {_GH_SOLVE_RECEIPT_DOCUMENT_KEY} != _GH_SOLVE_RECEIPT_KEYS:
         return None
     if value.get("schema") != "rook.gh_solve_readiness_receipt:v1":
         return None
@@ -1951,6 +1960,19 @@ def _script_pipeline_incomplete(
     }
 
 
+def _write_receipt_names_its_document(
+    receipt: dict[str, Any], write_data: dict[str, Any]
+) -> bool:
+    """Require the receipt, the write reply and the scope to name one document."""
+
+    context = current_gh_dispatch_context()
+    expected = context.expected_gh_document_id if context is not None else None
+    document_id = receipt.get(_GH_SOLVE_RECEIPT_DOCUMENT_KEY)
+    if document_id != expected:
+        return False
+    return document_id is None or write_data.get("ghDocumentId") == document_id
+
+
 def _script_write_evidence(
     result: Any,
 ) -> tuple[bool | None, bool | None, Any, dict[str, Any] | None]:
@@ -1967,6 +1989,10 @@ def _script_write_evidence(
         committed = None
     raw_receipt = data.get("solve_readiness_receipt")
     admitted_receipt = _validated_solve_readiness_receipt(raw_receipt)
+    if admitted_receipt is not None and not _write_receipt_names_its_document(
+        admitted_receipt, data
+    ):
+        admitted_receipt = None
     return success, committed, raw_receipt, admitted_receipt
 
 
@@ -1982,13 +2008,32 @@ async def _wait_for_gh_solve_readiness(
         write=TIMEOUT.write,
         pool=TIMEOUT.pool,
     )
-    return await call_rhino(
-        "/gh/wait-for-solve-readiness",
-        "POST",
-        {"readiness_receipt_id": receipt_id, "timeout_ms": timeout_ms},
-        port=port,
-        timeout=transport_timeout,
-    )
+
+    async def send() -> dict[str, Any]:
+        return await call_rhino(
+            "/gh/wait-for-solve-readiness",
+            "POST",
+            {"readiness_receipt_id": receipt_id, "timeout_ms": timeout_ms},
+            port=port,
+            timeout=transport_timeout,
+        )
+
+    context = current_gh_dispatch_context()
+    if (
+        context is None
+        or context.classification is not GhToolClassification.MUTATION
+    ):
+        return await send()
+
+    # The companion accepts a wait only as an observation.
+    with gh_dispatch_scope(
+        GhDispatchContext(
+            GhToolClassification.OBSERVATION, context.expected_gh_document_id
+        )
+    ):
+        result = await send()
+    # The nested scope drops a refusal when it ends, so record it here as well.
+    return observe_gh_document_id(result)
 
 
 def _validated_ready_wait_receipt(
@@ -1998,7 +2043,13 @@ def _validated_ready_wait_receipt(
     if type(result) is not dict or result.get("success") is not True:
         return None
     data = result.get("data")
-    if type(data) is not dict or set(data) != {"schema", "wait_status", "receipt"}:
+    if type(data) is not dict:
+        return None
+    issued_document_id = issued_receipt.get(_GH_SOLVE_RECEIPT_DOCUMENT_KEY)
+    expected_keys = {"schema", "wait_status", "receipt"}
+    if issued_document_id is not None:
+        expected_keys.add("ghDocumentId")
+    if set(data) != expected_keys or data.get("ghDocumentId") != issued_document_id:
         return None
     if data.get("schema") != "rook.gh_solve_readiness_wait_result:v1":
         return None
@@ -2011,7 +2062,12 @@ def _validated_ready_wait_receipt(
         return None
     if receipt.get("completed_solution_run_epoch") != receipt.get("solution_run_epoch"):
         return None
-    for key in ("receipt_id", "document_session_id", "mutation_epoch"):
+    for key in (
+        "receipt_id",
+        "document_session_id",
+        "mutation_epoch",
+        _GH_SOLVE_RECEIPT_DOCUMENT_KEY,
+    ):
         if receipt.get(key) != issued_receipt.get(key):
             return None
     return receipt

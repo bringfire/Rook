@@ -13,6 +13,7 @@ from rook.gh_document_custody import (
     INTERNAL_GH_SCOPE_FIELD,
     GhDispatchContext,
     GhToolClassification,
+    apply_gh_dispatch_to_http_data,
     classify_gh_tool,
     current_gh_dispatch_context,
     gh_dispatch_scope,
@@ -1119,3 +1120,39 @@ async def test_learn_directory_requires_identity_from_its_final_observation(
 
     assert result["success"] is False
     assert result["data"]["error"] == "gh_target_unavailable"
+
+
+DOC = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+
+
+def test_observation_scope_with_expected_id_sends_it_and_refuses_another_document():
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, DOC)):
+        sent = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
+        reply = observe_gh_document_id(
+            {"success": True, "data": {"ghDocumentId": OTHER}}
+        )
+
+    assert sent == {
+        INTERNAL_GH_SCOPE_FIELD: "observation",
+        INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD: DOC,
+    }
+    assert reply["success"] is False
+    assert reply["data"]["error"] == "gh_target_changed"
+
+
+def test_observation_scope_with_expected_id_accepts_that_document():
+    result = {"success": True, "data": {"ghDocumentId": DOC}}
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, DOC)):
+        assert observe_gh_document_id(result) == result
+
+
+def test_observation_scope_without_expected_id_takes_the_first_document_it_sees():
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, None)):
+        first = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
+        assert first == {INTERNAL_GH_SCOPE_FIELD: "observation"}
+
+        observe_gh_document_id({"success": True, "data": {"ghDocumentId": OTHER}})
+
+        second = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
+        assert second[INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD] == OTHER

@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from rook import server
+from rook.gh_document_custody import (
+    INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD,
+    INTERNAL_GH_SCOPE_FIELD,
+    GhDispatchContext,
+    GhToolClassification,
+    current_gh_dispatch_context,
+    gh_dispatch_scope,
+    project_current_gh_document_id,
+)
+
+DOC = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+ZERO = "00000000-0000-0000-0000-000000000000"
+MUTATION_OF_DOC = GhDispatchContext(GhToolClassification.MUTATION, DOC)
 
 
 def _receipt(
@@ -585,3 +601,321 @@ async def test_update_script_wait_exception_is_solve_readiness_and_stops(monkeyp
     assert result["data"]["phase"] == "solve_readiness"
     assert result["data"]["solve_readiness_receipt"] is pending
     assert calls[-1] == "/gh/wait-for-solve-readiness"
+
+
+# --- Document-scoped calls (chat panel locked to one document) ---
+
+
+def test_receipt_with_document_id_is_accepted():
+    receipt = {**_receipt(), "gh_document_id": DOC}
+    assert server._validated_solve_readiness_receipt(receipt) is receipt
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "",
+        "not-a-uuid",
+        ZERO,
+        "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+        DOC.replace("-", ""),
+        "{" + DOC + "}",
+        7,
+    ],
+)
+def test_receipt_with_bad_document_id_is_refused(bad):
+    receipt = {**_receipt(), "gh_document_id": bad}
+    assert server._validated_solve_readiness_receipt(receipt) is None
+
+
+def test_receipt_with_document_id_and_an_extra_field_is_refused():
+    receipt = {**_receipt(), "gh_document_id": DOC, "extra": 1}
+    assert server._validated_solve_readiness_receipt(receipt) is None
+
+
+def _with_id(value: dict[str, object], key: str, document_id: str | None):
+    return value if document_id is None else {**value, key: document_id}
+
+
+@pytest.mark.parametrize(
+    ("issued", "envelope", "waited"),
+    list(itertools.product((None, DOC), (None, DOC, OTHER), (None, DOC, OTHER))),
+)
+def test_wait_reply_must_name_the_issued_document_or_none(issued, envelope, waited):
+    reply = _ready_wait()
+    data = _with_id(reply["data"], "ghDocumentId", envelope)
+    data["receipt"] = _with_id(data["receipt"], "gh_document_id", waited)
+    reply["data"] = data
+
+    admitted = server._validated_ready_wait_receipt(
+        reply, _with_id(_receipt(), "gh_document_id", issued)
+    )
+
+    if (issued, envelope, waited) in {(None, None, None), (DOC, DOC, DOC)}:
+        assert admitted is data["receipt"]
+    else:
+        assert admitted is None
+
+
+@pytest.mark.parametrize("issued", [None, DOC])
+def test_wait_reply_with_an_extra_field_is_refused(issued):
+    reply = _ready_wait()
+    reply["data"]["receipt"] = _with_id(
+        reply["data"]["receipt"], "gh_document_id", issued
+    )
+    reply["data"] = {**_with_id(reply["data"], "ghDocumentId", issued), "extra": 1}
+
+    assert server._validated_ready_wait_receipt(
+        reply, _with_id(_receipt(), "gh_document_id", issued)
+    ) is None
+
+
+@pytest.mark.parametrize(
+    ("expected", "envelope", "written"),
+    list(itertools.product((None, DOC), (None, DOC, OTHER), (None, DOC, OTHER))),
+)
+def test_write_receipt_must_name_the_expected_and_replying_document(
+    expected, envelope, written
+):
+    receipt = _with_id(_receipt(), "gh_document_id", written)
+    data = _with_id(
+        {
+            "solve_relevant_mutation_committed": True,
+            "solve_readiness_receipt": receipt,
+        },
+        "ghDocumentId",
+        envelope,
+    )
+    context = (
+        None
+        if expected is None
+        else GhDispatchContext(GhToolClassification.MUTATION, expected)
+    )
+
+    with gh_dispatch_scope(context):
+        success, committed, raw, admitted = server._script_write_evidence(
+            {"success": True, "data": data}
+        )
+
+    assert (success, committed) == (True, True)
+    assert raw is receipt
+    # Without a scope only the receipt itself is checked, as before.
+    unscoped = expected is None and written is None
+    if unscoped or (expected, envelope, written) == (DOC, DOC, DOC):
+        assert admitted is receipt
+    else:
+        assert admitted is None
+
+
+class _Companion:
+    """Stand-in for the HTTP bridge that answers scoped requests like the companion."""
+
+    def __init__(self, *, receipt_document: str | None = DOC, wait_reply=None):
+        self.receipt_document = receipt_document
+        self.wait_reply = wait_reply
+        self.calls: list[tuple[str, str | None, str | None, dict[str, object]]] = []
+
+    async def __call__(
+        self,
+        endpoint,
+        method="GET",
+        data=None,
+        *,
+        port=None,
+        process_id=None,
+        timeout=None,
+        verified_instance=None,
+    ):
+        payload = dict(data or {})
+        scope = payload.pop(INTERNAL_GH_SCOPE_FIELD, None)
+        expected = payload.pop(INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD, None)
+        self.calls.append((endpoint, scope, expected, payload))
+        if endpoint == "/gh/wait-for-solve-readiness":
+            if scope not in (None, "observation"):
+                return {"success": False, "data": {"error": "invalid_arguments"}}
+            if self.wait_reply is not None:
+                return self.wait_reply
+        reply = self._reply(endpoint, payload)
+        if scope is not None:
+            reply["ghDocumentId"] = DOC
+        return {"success": True, "data": reply}
+
+    def _reply(self, endpoint, payload):
+        if endpoint == "/gh/create-component":
+            return {"guid": "component-guid"}
+        if endpoint == "/gh/script-params":
+            return {"guid": "component-guid"}
+        if endpoint == "/gh/script" and "script" in payload:
+            return {
+                "guid": "component-guid",
+                "solve_relevant_mutation_committed": True,
+                "solve_readiness_receipt": _with_id(
+                    _receipt(), "gh_document_id", self.receipt_document
+                ),
+            }
+        if endpoint == "/gh/script":
+            return {"Type": "GhPythonComponent", "guid": "component-guid"}
+        if endpoint == "/gh/component":
+            return {
+                "guid": "component-guid",
+                "Params": {"Inputs": [], "Outputs": []},
+            }
+        if endpoint == "/gh/wait-for-solve-readiness":
+            data = _ready_wait()["data"]
+            data["receipt"] = _with_id(
+                data["receipt"], "gh_document_id", self.receipt_document
+            )
+            return data
+        if endpoint == "/gh/errors":
+            return {"errors": [], "warnings": []}
+        raise AssertionError(f"unexpected route: {endpoint}")
+
+    def routes(self) -> list[str]:
+        return [endpoint for endpoint, _, _, _ in self.calls]
+
+    def scope_of(self, endpoint) -> tuple[str | None, str | None]:
+        (found,) = [call[1:3] for call in self.calls if call[0] == endpoint]
+        return found
+
+    def script_writes(self) -> int:
+        return sum(
+            endpoint == "/gh/script" and "script" in payload
+            for endpoint, _, _, payload in self.calls
+        )
+
+
+async def _run_update(**extra):
+    return await server._execute_gh_update_script(
+        {"guid": "C1", "code": "A = 2", "language": "python", **extra},
+        6011,
+    )
+
+
+async def _run_create(**options):
+    return await server._execute_gh_create_script(
+        "python",
+        {"code": "A = 1", "pins_in": [], "pins_out": ["A:int"]},
+        6011,
+        **options,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_run_update, _run_create])
+async def test_script_tool_succeeds_inside_a_mutation_scope(monkeypatch, run):
+    companion = _Companion()
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+
+    with gh_dispatch_scope(MUTATION_OF_DOC):
+        result = await run()
+        assert current_gh_dispatch_context() is MUTATION_OF_DOC
+        final = project_current_gh_document_id(result, MUTATION_OF_DOC)
+
+    assert final["success"] is True
+    assert final["data"]["ghDocumentId"] == DOC
+    assert final["data"]["solve_readiness_receipt"]["gh_document_id"] == DOC
+    assert companion.scope_of("/gh/wait-for-solve-readiness") == ("observation", DOC)
+    # The next request is a mutation again: the outer scope is back.
+    assert companion.scope_of("/gh/errors") == ("mutation", DOC)
+    assert companion.script_writes() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("run", "options"),
+    [
+        (_run_update, {"check_errors": False}),
+        (_run_create, {"defer_verification": True}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("receipt_document", "accepted"), [(DOC, True), (OTHER, False), (None, False)]
+)
+async def test_script_write_without_a_wait_still_checks_the_document(
+    monkeypatch, run, options, receipt_document, accepted
+):
+    companion = _Companion(receipt_document=receipt_document)
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+
+    with gh_dispatch_scope(MUTATION_OF_DOC):
+        result = await run(**options)
+
+    assert result["success"] is accepted
+    if not accepted:
+        assert result["data"]["error"] == "script_pipeline_incomplete"
+        assert result["data"]["phase"] == "solve_readiness"
+        assert result["data"]["final_write"]["success"] is True
+    assert "/gh/wait-for-solve-readiness" not in companion.routes()
+    assert companion.script_writes() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "wait_reply",
+    [
+        {"success": False, "data": {"error": "gh_target_changed"}},
+        {"success": True, "data": {**_ready_wait()["data"], "ghDocumentId": OTHER}},
+    ],
+    ids=["refused by the companion", "answered by another document"],
+)
+async def test_a_refused_wait_reaches_the_outer_scope(monkeypatch, wait_reply):
+    companion = _Companion(wait_reply=wait_reply)
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+
+    with gh_dispatch_scope(MUTATION_OF_DOC):
+        result = await _run_update()
+        assert current_gh_dispatch_context() is MUTATION_OF_DOC
+        final = project_current_gh_document_id(result, MUTATION_OF_DOC)
+
+    assert result["data"]["phase"] == "solve_readiness"
+    assert final["success"] is False
+    assert final["data"]["error"] == "gh_target_changed"
+    assert companion.routes()[-1] == "/gh/wait-for-solve-readiness"
+    assert companion.script_writes() == 1
+
+
+@pytest.mark.asyncio
+async def test_the_outer_scope_is_back_after_a_wait_that_raises(monkeypatch):
+    async def broken_bridge(*args, **kwargs):
+        raise TimeoutError("wait transport timed out")
+
+    monkeypatch.setattr(server, "_bridge_call_rhino", broken_bridge)
+
+    with gh_dispatch_scope(MUTATION_OF_DOC):
+        with pytest.raises(TimeoutError):
+            await server._wait_for_gh_solve_readiness("receipt-1", 6011)
+        assert current_gh_dispatch_context() is MUTATION_OF_DOC
+
+
+@pytest.mark.asyncio
+async def test_an_unscoped_wait_is_sent_as_before(monkeypatch):
+    sent = []
+
+    async def bridge(endpoint, method="GET", data=None, **kwargs):
+        sent.append((endpoint, method, data))
+        return _ready_wait()
+
+    monkeypatch.setattr(server, "_bridge_call_rhino", bridge)
+
+    assert await server._wait_for_gh_solve_readiness("receipt-1", 6011) == _ready_wait()
+    assert sent == [
+        (
+            "/gh/wait-for-solve-readiness",
+            "POST",
+            {"readiness_receipt_id": "receipt-1", "timeout_ms": 10_000},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_run_update, _run_create])
+async def test_script_tool_without_a_scope_still_succeeds(monkeypatch, run):
+    companion = _Companion(receipt_document=None)
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+
+    result = await run()
+
+    assert result["success"] is True
+    assert {call[1:3] for call in companion.calls} == {(None, None)}
+    assert companion.script_writes() == 1

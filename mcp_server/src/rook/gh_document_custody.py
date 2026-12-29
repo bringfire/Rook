@@ -156,6 +156,17 @@ _CURRENT_GH_CUSTODY_ERROR: ContextVar[str | None] = ContextVar(
 )
 
 
+def is_canonical_gh_document_id(value: Any) -> bool:
+    """Return whether ``value`` is a lowercase D-format UUID other than zero."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return parsed.int != 0 and value == str(parsed)
+
+
 def classify_gh_tool(name: str) -> GhToolClassification | None:
     """Classify one public Grasshopper tool, or return ``None`` for other tools."""
     return _GH_TOOL_CLASSIFICATIONS.get(name)
@@ -337,7 +348,10 @@ def observe_gh_document_id(result: Mapping[str, Any]) -> dict[str, Any]:
 
     observed = _CURRENT_GH_DOCUMENT_ID.get()
     expected = context.expected_gh_document_id
-    if context.classification is GhToolClassification.OBSERVATION:
+    if (
+        context.classification is GhToolClassification.OBSERVATION
+        and observed is not None
+    ):
         expected = observed
 
     if expected is not None and raw != expected:
@@ -400,7 +414,7 @@ def apply_gh_dispatch_to_http_data(
     projected[INTERNAL_GH_SCOPE_FIELD] = context.classification.value
     expected = context.expected_gh_document_id
     if context.classification is GhToolClassification.OBSERVATION:
-        expected = _CURRENT_GH_DOCUMENT_ID.get()
+        expected = _CURRENT_GH_DOCUMENT_ID.get() or expected
     if expected is not None:
         projected[INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD] = expected
     return projected
