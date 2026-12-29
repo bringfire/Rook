@@ -362,13 +362,37 @@ def can_remove_skill(source: Path, target: Path) -> bool:
         return False
 
 
-def _break_hard_link(path: Path) -> None:
-    """Remove a file that also exists under another name, so a copy cannot change that one too."""
+def _copy_file(source: Path, target: Path) -> None:
+    """Copy source over target without changing a file that shares target's contents by hard link."""
+    if not target.is_file() or os.lstat(target).st_nlink < 2:
+        shutil.copy2(source, target)
+        return
+    temp = target.with_name(f".{target.name}.rook-tmp-{os.getpid()}")
     try:
-        if os.lstat(path).st_nlink > 1:
-            path.unlink()
-    except FileNotFoundError:
-        pass
+        shutil.copy2(source, temp)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def missing_skills(skills_root: Path, names: tuple[str, ...]) -> tuple[list[str], bool]:
+    """Names without a readable SKILL.md, and whether all of those are behind a link.
+
+    Rook never writes behind a link the user made, so what is missing there is not a failed install.
+    """
+    missing: list[str] = []
+    behind_link = True
+    for name in names:
+        try:
+            present = (skills_root / name / "SKILL.md").is_file()
+        except OSError:
+            present = False
+        if not present:
+            missing.append(name)
+            behind_link = behind_link and (
+                _is_reparse_or_symlink(skills_root) or _is_reparse_or_symlink(skills_root / name)
+            )
+    return missing, bool(missing) and behind_link
 
 
 def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
@@ -383,8 +407,7 @@ def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
             if not _copy_dir_no_reparse(src_item, dst_item):
                 return False
         else:
-            _break_hard_link(dst_item)
-            shutil.copy2(src_item, dst_item)
+            _copy_file(src_item, dst_item)
     return True
 
 

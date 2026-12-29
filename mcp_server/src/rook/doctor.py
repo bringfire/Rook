@@ -632,10 +632,11 @@ def _write_antigravity_plugin(
         targets["antigravity_mcp"].unlink(missing_ok=True)
 
     if global_state == "exact_legacy" and isinstance(global_data, dict):
+        missing, behind_link = client_config.missing_skills(targets["antigravity_skills"], CURATED_AGENT_SKILLS)
         if (
             targets["antigravity_manifest"].is_file()
             and targets["antigravity_mcp"].is_file()
-            and all((targets["antigravity_skills"] / name / "SKILL.md").is_file() for name in CURATED_AGENT_SKILLS)
+            and (not missing or behind_link)
         ):
             updated_global = dict(global_data)
             updated_servers = dict(updated_global.get("mcpServers") or {})
@@ -1521,16 +1522,12 @@ def run_doctor(
                 )
             )
 
-            missing_skills = [name for name in CURATED_AGENT_SKILLS if not (ag_skills / name / "SKILL.md").is_file()]
-            # Rook never writes behind a link the user made, so what is missing there cannot fail an install.
-            behind_link = client_config._is_reparse_or_symlink(ag_skills) or all(
-                client_config._is_reparse_or_symlink(ag_skills / name) for name in missing_skills
-            )
+            missing_skills, behind_link = client_config.missing_skills(ag_skills, CURATED_AGENT_SKILLS)
             result.checks.append(
                 DoctorCheck(
                     name="Antigravity plugin skills",
                     ok=not missing_skills,
-                    severity="warning" if missing_skills and behind_link else "error",
+                    severity="warning" if behind_link else "error",
                     detail=f"missing curated skills: {', '.join(missing_skills)}" if missing_skills else None,
                     value=str(ag_skills),
                 )

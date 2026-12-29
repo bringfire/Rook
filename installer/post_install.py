@@ -1667,11 +1667,8 @@ def configure_antigravity(
 
     # Migrate recognized legacy Rook entry only AFTER plugin files are written and validated.
     if global_state == "exact_legacy" and isinstance(global_data, dict):
-        if (
-            paths["manifest"].is_file()
-            and paths["mcp_config"].is_file()
-            and all((paths["skills"] / name / "SKILL.md").is_file() for name in CURATED_AGENT_SKILLS)
-        ):
+        missing, behind_link = client_config.missing_skills(paths["skills"], CURATED_AGENT_SKILLS)
+        if paths["manifest"].is_file() and paths["mcp_config"].is_file() and (not missing or behind_link):
             updated_global = dict(global_data)
             updated_servers = dict(updated_global.get("mcpServers") or {})
             updated_servers.pop("rook", None)

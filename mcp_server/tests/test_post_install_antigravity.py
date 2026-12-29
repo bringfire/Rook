@@ -322,6 +322,58 @@ def test_antigravity_upgrade_does_not_write_through_a_hard_link(tmp_path, monkey
     assert (plugin_dir / "skills" / "chirp" / "SKILL.md").read_bytes() == b"# chirp v2"
 
 
+def test_failed_copy_keeps_a_hard_linked_skill_file(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    skill = plugin_dir / "skills" / "chirp" / "SKILL.md"
+    before = skill.read_bytes()
+    os.link(skill, tmp_path / "my-chirp.md")
+
+    copy2 = mod.shutil.copy2
+
+    def locked(source, target):
+        if Path(source).parent.name == "chirp":
+            raise PermissionError("source is locked")
+        return copy2(source, target)
+
+    monkeypatch.setattr(mod.client_config.shutil, "copy2", locked)
+    with pytest.raises(PermissionError):
+        install()
+    assert skill.read_bytes() == before
+
+
+def test_antigravity_linked_skills_folder_still_migrates_the_legacy_entry(tmp_path, monkeypatch):
+    mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
+    assert install() is True
+    mod.shutil.rmtree(plugin_dir / "skills")
+    elsewhere = tmp_path / "my-skills"
+    elsewhere.mkdir()
+    _junction(plugin_dir / "skills", elsewhere)
+    global_mcp = plugin_dir.parents[1] / "mcp_config.json"
+    global_mcp.write_text('{"mcpServers":{"rook":{"command":"old"}}}', encoding="utf-8")
+    monkeypatch.setattr(mod, "_is_exact_legacy_rook_global_entry", lambda *a, **k: True)
+
+    assert install() is True
+
+    # Otherwise Antigravity would start two Rook servers.
+    assert json.loads(global_mcp.read_text(encoding="utf-8"))["mcpServers"] == {}
+
+
+def test_missing_skills_treats_an_unreadable_link_as_missing_behind_a_link(tmp_path, monkeypatch):
+    from rook import rook_client_config as client_config
+
+    elsewhere = tmp_path / "private"
+    elsewhere.mkdir()
+    root = tmp_path / "skills"
+    _junction(root, elsewhere)
+
+    def denied(self):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert client_config.missing_skills(root, ("chirp",)) == (["chirp"], True)
+
+
 def test_antigravity_linked_skills_folder_is_left_alone(tmp_path, monkeypatch, capsys):
     mod, _, plugin_dir, install = _antigravity_install(tmp_path, monkeypatch)
     elsewhere = tmp_path / "my-skills"
