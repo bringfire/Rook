@@ -119,7 +119,7 @@ void HandleSetDisplayMode(const httplib::Request& req, httplib::Response& res)
         }
         else
         {
-            targetId = ResolveDisplayModeByName(modeName);
+            targetId = ResolveDisplayMode(modeName);
         }
 
         // Verify the UUID corresponds to a real display mode

@@ -49,23 +49,23 @@ def test_no_caller_text_reaches_a_command_line_in_viewport() -> None:
 
 
 def test_both_routes_share_one_display_mode_lookup() -> None:
-    assert "FindDisplayAttrsDesc(" in _code(_read(HELPER))
     for path in (VIEWPORT, DISPLAY_MODE):
         source = _code(_read(path))
-        assert "ResolveDisplayModeByName(" in source, path.name
+        assert "ResolveDisplayMode(" in source, path.name
         assert "FindDisplayAttrsDesc(" not in source, path.name
+        assert "CompareNoCase(pAttrs->" not in source, path.name
 
 
 def test_unknown_display_mode_is_refused_before_anything_changes() -> None:
     handler = _code(_handle_viewport())
-    resolved = handler.index("ResolveDisplayModeByName(")
+    resolved = handler.index(": ResolveDisplayMode(displayMode);")
 
     for change in ("create_directories(", "RunScript(", ".SetVP(", "ApplyDisplayMode("):
         assert resolved < handler.index(change), change
 
 
 def test_refusal_names_the_modes_and_the_next_call() -> None:
-    helper = _extract_function(_read(HELPER), "ResolveDisplayModeByName")
+    helper = _extract_function(_read(HELPER), "inline ON_UUID ResolveDisplayMode(")
 
     assert "throw std::invalid_argument(" in helper
     assert "DisplayModeNames()" in helper
@@ -77,11 +77,49 @@ def test_mode_is_set_before_the_view_and_the_capture_and_read_back_after() -> No
 
     apply = handler.index("ApplyDisplayMode(*view, requestedDisplayModeId);")
     capture = handler.index("captureCmd.c_str()")
-    read_back = handler.index(
-        "const std::string appliedDisplayMode = AppliedDisplayModeName(*view);"
-    )
+    read_back = handler.index("AppliedDisplayModeName(*view, *viewport)")
     assert apply < handler.index("viewCmd.c_str()") < capture < read_back
-    assert 'data["displayMode"] = appliedDisplayMode;' in handler
+
+
+def test_an_unidentified_mode_is_reported_as_unknown_not_as_a_mode_name() -> None:
+    """The response said "current", which reads like the name of a mode."""
+    assert '"current"' not in _code(_read(HELPER))
+
+    handler = _code(_handle_viewport())
+    assert "appliedDisplayMode.empty() ? nlohmann::json(nullptr)" in handler
+    assert "Rhino did not say which display mode" in handler
+
+
+def test_the_view_is_looked_up_again_after_the_commands() -> None:
+    """A command can run other code that closes the view or changes the detail."""
+    handler = _code(_handle_viewport())
+    after = handler[handler.index("captureCmd.c_str(), 0)"):]
+
+    view = after.index("view = CRhinoView::FromRuntimeSerialNumber(viewSn);")
+    viewport = after.index("CRhinoViewport::FromRuntimeSerialNumber(viewportSn)")
+    gone = after.index("if (!view || !viewport)")
+    restore = after.index("viewport->SetVP(savedVP, true);")
+    changed = after.index("view->ActiveViewport().RuntimeSerialNumber() != viewportSn")
+    assert view < viewport < gone < after.index("AppliedDisplayModeName(") < restore < changed
+    # The saved camera belongs to that viewport, never to the one active now.
+    assert "view->ActiveViewport().SetVP" not in after
+    assert "vpRestore" not in after
+
+
+def test_tier3_gets_a_checked_mode_id_instead_of_the_callers_text() -> None:
+    """The managed lookup takes the start of a name, and ignores an unknown one."""
+    handler = _code(_handle_viewport())
+    tier3 = handler[handler.index('if (captureBackend == "tier3")'):]
+    tier3 = tier3[: tier3.index("switch (invokeResult)")]
+
+    resolve = tier3.index("ResolveDisplayMode(requested)")
+    refuse = tier3.index("CRookServer::SendError(res, ex.what());")
+    invoke = tier3.index("InvokeViewportCaptureTier3WithBody(")
+    assert resolve < refuse < invoke
+    assert 'body["displayMode"] =' in tier3
+    assert "forwardBody" in tier3[invoke:]
+    # "current" keeps its meaning there: capture with the mode the view has.
+    assert 'IEquals(requested, "current")' in tier3
 
 
 def test_a_mode_rhino_did_not_take_is_an_error_on_both_routes() -> None:
@@ -95,9 +133,22 @@ def test_a_mode_rhino_did_not_take_is_an_error_on_both_routes() -> None:
 
 
 def test_a_mode_is_found_by_the_english_name_that_rook_lists() -> None:
-    """The SDK lookup takes the localized name; /display-modes lists the English one."""
-    helper = _code(_extract_function(_read(HELPER), "ResolveDisplayModeByName"))
-    assert "CompareNoCase(pAttrs->EnglishName()) == 0" in helper
+    """/display-modes lists the English name, so that one wins over a localized one."""
+    helper = _code(_extract_function(_read(HELPER), "inline ON_UUID ResolveDisplayMode("))
+    english = helper.index("CompareNoCase(pAttrs->EnglishName()) == 0")
+    local = helper.index("CompareNoCase(pAttrs->LocalName()) == 0")
+    assert english < local
+    assert "english.empty() ? local : english" in helper
+
+
+def test_a_name_that_two_modes_share_is_refused_with_their_ids() -> None:
+    helper = _extract_function(_read(HELPER), "inline ON_UUID ResolveDisplayMode(")
+    ambiguous = helper[helper.index("if (matches.size() > 1)"):]
+    ambiguous = ambiguous[: ambiguous.index("}")]
+
+    assert "throw std::invalid_argument(" in ambiguous
+    assert "DisplayModeIds(matches)" in ambiguous
+    assert "Nothing was changed" in ambiguous
 
 
 @pytest.mark.asyncio
@@ -107,3 +158,4 @@ async def test_tool_description_states_the_name_rule(monkeypatch) -> None:
 
     assert "rhino_display_modes" in text
     assert "refused" in text
+    assert "id" in text.split()

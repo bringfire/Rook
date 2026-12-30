@@ -23,6 +23,13 @@ pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
 
 _SIZE = {"width": 200, "height": 150}
 
+_CAMERA = """
+import scriptcontext as sc
+vp = sc.doc.Views.ActiveView.ActiveViewport
+print("|".join(str(v) for v in (vp.DisplayMode.Id, vp.IsParallelProjection,
+                                vp.CameraLocation, vp.CameraDirection, vp.CameraUp)))
+"""
+
 
 async def _call(name: str, arguments: dict[str, Any]) -> Any:
     from rook.server import _mcp_tool_executor
@@ -44,6 +51,26 @@ async def _modes() -> tuple[list[str], str]:
     return [m["name"] for m in modes], next(m["name"] for m in modes if m["isActive"])
 
 
+async def _ids() -> tuple[dict[str, str], str]:
+    """The id of each mode by name, and the active id."""
+    modes = (await _ok("rhino_display_modes", {}))["modes"]
+    return {m["name"]: m["id"] for m in modes}, next(m["id"] for m in modes if m["isActive"])
+
+
+async def _run(code: str) -> str:
+    return (await _ok("rhino_execute", {"code": code}))["output"].strip()
+
+
+async def _camera() -> str:
+    """Display mode id, projection and camera of the active viewport.
+
+    Not its name: a capture of "Top" leaves that name on the viewport.
+    """
+    state = await _run(_CAMERA)
+    assert state.count("|") == 4, state
+    return state
+
+
 async def _assert_idle() -> None:
     prompt = await _ok("rhino_command_interactive_prompt", {})
     assert prompt["is_active"] is False, prompt
@@ -51,13 +78,15 @@ async def _assert_idle() -> None:
 
 async def test_every_listed_mode_is_applied_and_reported() -> None:
     names, _ = await _modes()
+    ids, _ = await _ids()
+    assert len(ids) == len(names), "two modes share a name, so a name does not identify one"
     for name in names:
         # These two start a renderer, which is slow and not what is tested here.
         if name in ("Raytraced", "V-Ray Interactive"):
             continue
         captured = await _ok("rhino_viewport", {"displayMode": name, **_SIZE})
         assert captured["displayMode"] == name
-        assert (await _modes())[1] == name
+        assert (await _ids())[1] == ids[name]
         await _assert_idle()
 
     # The names that failed. A Rhino with only the stock modes has none.
@@ -88,16 +117,78 @@ async def test_mode_is_reported_when_none_was_requested() -> None:
     assert captured["displayMode"] == "Ghosted"
 
 
-@pytest.mark.parametrize("name", ["NoSuchMode", "No Such Mode", "Rend", "Shaded _Enter"])
-async def test_unknown_mode_is_refused_and_changes_nothing(name: str) -> None:
+async def test_mode_can_be_given_by_id() -> None:
     await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    ids, _ = await _ids()
+    captured = await _ok("rhino_viewport", {"displayMode": ids["Ghosted"], **_SIZE})
+    assert captured["displayMode"] == "Ghosted"
+    assert (await _ids())[1] == ids["Ghosted"]
 
-    refused = await _call("rhino_viewport", {"displayMode": name, "view": "Top", **_SIZE})
+
+async def test_the_camera_is_put_back_after_a_capture_of_another_view() -> None:
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    before = await _camera()
+    captured = await _ok("rhino_viewport", {"view": "Top", "zoomExtents": True, **_SIZE})
+    assert captured["viewName"] == "Top"
+    assert await _camera() == before
+
+
+async def test_a_layout_detail_is_captured_and_reported() -> None:
+    title = "RookDisplayModeTest"
+    opened = await _run(f"""
+import scriptcontext as sc, Rhino
+page = sc.doc.Views.AddPageView("{title}", 100, 100)
+detail = page.AddDetailView("d", Rhino.Geometry.Point2d(10, 10), Rhino.Geometry.Point2d(90, 90),
+                            Rhino.Display.DefinedViewportProjection.Perspective)
+sc.doc.Views.ActiveView = page
+print(page.SetActiveDetail(detail.Id))
+""")
+    try:
+        assert opened == "True"
+        before = await _camera()
+        captured = await _ok("rhino_viewport", {"displayMode": "Ghosted", "view": "Top", **_SIZE})
+        assert captured["displayMode"] == "Ghosted"
+        after = await _camera()
+        assert after.split("|")[1:] == before.split("|")[1:]
+        assert after.split("|")[0] == (await _ids())[0]["Ghosted"].strip("{}").lower()
+        await _assert_idle()
+    finally:
+        await _run(f"""
+import scriptcontext as sc
+for v in sc.doc.Views.GetPageViews():
+    if v.PageName == "{title}":
+        v.Close()
+sc.doc.Views.ActiveView = sc.doc.Views.Find("Perspective", False)
+""")
+
+
+@pytest.mark.parametrize("backend", ["legacy", "tier3"])
+@pytest.mark.parametrize("name", ["NoSuchMode", "No Such Mode", "Rend", "Shaded _Enter"])
+async def test_unknown_mode_is_refused_and_changes_nothing(name: str, backend: str) -> None:
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    before = await _camera()
+    assert before.split("|")[1] == "False", "this test needs a perspective view, to notice Top"
+
+    refused = await _call(
+        "rhino_viewport",
+        {"displayMode": name, "view": "Top", "captureBackend": backend, **_SIZE},
+    )
 
     assert _is_error(refused), refused
     message = str(refused)
     assert name in message
     assert "Wireframe" in message
     assert "rhino_display_modes" in message
-    assert (await _modes())[1] == "Shaded"
+    assert await _camera() == before
     await _assert_idle()
+
+
+async def test_tier3_takes_a_name_an_id_and_current() -> None:
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    ids, _ = await _ids()
+    for asked, expected in (("wireFRAME", "Wireframe"), (ids["Ghosted"], "Ghosted"),
+                            ("current", "Shaded")):
+        captured = await _ok(
+            "rhino_viewport", {"displayMode": asked, "captureBackend": "tier3", **_SIZE}
+        )
+        assert captured["displayMode"] == expected, asked

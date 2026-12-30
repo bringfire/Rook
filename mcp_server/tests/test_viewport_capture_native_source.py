@@ -84,7 +84,7 @@ def test_zoom_extents_is_fitted_to_the_shape_of_the_picture() -> None:
     """Rhino zooms to the shape of the viewport and cuts off the longer side."""
     handler = _handle_viewport()
     zoomed = handler.index("_-Zoom _All _Extents")
-    fitted = handler.index("ZoomOutToPictureShape(*view, width, height);")
+    fitted = handler.index("ZoomOutToPictureShape(*zoomedView, *zoomedViewport, width, height);")
     assert zoomed < fitted < handler.index("captureCmd.c_str()")
 
 
