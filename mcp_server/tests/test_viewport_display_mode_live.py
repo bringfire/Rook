@@ -11,6 +11,8 @@ to use with ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +75,14 @@ async def _camera() -> str:
 
 
 async def _assert_idle() -> None:
-    prompt = await _ok("rhino_command_interactive_prompt", {})
+    # Rook waits 250 ms for the prompt. Rhino can be busy for longer, for example after it
+    # has started or after a large picture, and then Rook reports the state as uncertain.
+    deadline = time.monotonic() + 10
+    prompt = await _call("rhino_command_interactive_prompt", {})
+    while "state_uncertain" in str(prompt) and time.monotonic() < deadline:
+        await asyncio.sleep(0.25)
+        prompt = await _call("rhino_command_interactive_prompt", {})
+    assert not _is_error(prompt), prompt
     assert prompt["is_active"] is False, prompt
 
 

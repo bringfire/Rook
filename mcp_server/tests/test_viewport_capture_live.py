@@ -137,6 +137,22 @@ bitmap.Dispose()
         return picture.convert("RGB")
 
 
+# Two pictures of one view can differ by 1 of 255 in a pixel. World axes make a difference of
+# 37, the grid and the axes of the construction plane more, and another display mode over 50.
+_SAME = 8
+
+
+def _difference(first: Image.Image, second: Image.Image) -> int:
+    """The largest difference of a colour, from 0 to 255."""
+    difference = ImageChops.difference(first.convert("RGB"), second.convert("RGB"))
+    return max(high for _low, high in difference.getextrema())
+
+
+def _looks_same(first: str, second: str) -> bool:
+    with Image.open(first) as a, Image.open(second) as b:
+        return _difference(a, b) <= _SAME
+
+
 async def test_grid_axes_and_transparency_reach_the_picture(tmp_path: Path) -> None:
     await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
     size = {"width": 300, "height": 200, "displayMode": "Shaded"}
@@ -152,8 +168,8 @@ async def test_grid_axes_and_transparency_reach_the_picture(tmp_path: Path) -> N
     for asked, name in options.items():
         reference = await _reference(tmp_path / f"{name}.png", name)
         # Each option draws its own thing, and not that of another one.
-        same = [a for a in options if ImageChops.difference(pictures[a], reference).getbbox() is None]
-        assert same == [asked]
+        differences = {a: _difference(pictures[a], reference) for a in options}
+        assert [a for a in options if differences[a] <= _SAME] == [asked], differences
 
     transparent = await _capture(**size, transparentBackground=True)
     assert _png(transparent["filePath"])[2] == _RGBA
@@ -161,20 +177,12 @@ async def test_grid_axes_and_transparency_reach_the_picture(tmp_path: Path) -> N
     plain = await _capture(**size)
     assert _png(plain["filePath"])[2] == _RGB
     with Image.open(plain["filePath"]) as picture:
-        assert ImageChops.difference(picture.convert("RGB"), pictures[None]).getbbox() is None
-
-
-def _looks_same(first: str, second: str) -> bool:
-    """Two pictures of one view can differ by 1 of 255 in a pixel. Another mode differs by over 50."""
-    with Image.open(first) as a, Image.open(second) as b:
-        difference = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
-    return max(high for _low, high in difference.getextrema()) <= 8
+        assert _difference(picture, pictures[None]) <= _SAME
 
 
 @pytest.mark.parametrize("zoom", [False, True])
 async def test_the_first_picture_after_a_mode_change_shows_the_new_mode(zoom: bool) -> None:
-    """A capture uses the mode that the view was last painted with."""
-    await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
+    """A capture uses the mode of the last paint, and Zoom Extents fits what that paint showed."""
 
     async def picture(mode: str) -> str:
         captured = await _capture(width=300, height=200, displayMode=mode, zoomExtents=zoom)
@@ -183,6 +191,9 @@ async def test_the_first_picture_after_a_mode_change_shows_the_new_mode(zoom: bo
 
     for before, after in (("Wireframe", "Shaded"), ("Shaded", "Wireframe"), ("Wireframe", "Ghosted")):
         await picture(before)
+        # A new object, never painted in the other mode: until then Zoom Extents fits its lines.
+        await _run("import rhinoscriptsyntax as rs\nrs.DeleteObjects(rs.AllObjects() or [])")
+        await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
         old, first, second = await picture(before), await picture(after), await picture(after)
         assert not _looks_same(first, old), f"{before} to {after}: the first picture shows {before}"
         assert _looks_same(first, second), f"{before} to {after}: the first two pictures differ"

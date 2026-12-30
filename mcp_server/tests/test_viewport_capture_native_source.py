@@ -98,33 +98,35 @@ def test_zoom_extents_is_fitted_to_the_shape_of_the_picture() -> None:
     restored = handler.index("viewport->SetVP(savedVP, false)")
     assert fitted < restored
     # Without it there is no picture, and the error comes after the camera is back.
-    assert handler.index("if (fitted && ") < handler.index("captureCmd.c_str()")
+    assert handler.index("if (fitted)") < handler.index("captureCmd.c_str()")
     assert restored < handler.index("if (!fitted)") < handler.index("ReadPngSize(")
 
 
-def test_the_view_is_painted_before_the_capture() -> None:
-    """A capture uses the display mode that the view was last painted with, and
-    Redraw only asks Rhino to paint later."""
+def test_the_view_is_painted_between_the_mode_and_everything_that_depends_on_it() -> None:
+    """A capture uses the display mode that the view was last painted with, Zoom Extents
+    fits what that paint showed, and Redraw only asks Rhino to paint later."""
     handler = _handle_viewport()
-    paint = handler.index("->UpdateWindow();")
-    for change in ("ApplyDisplayMode(", "viewCmd.c_str()", "SetVP(pNamedView->m_vp", "ZoomOutToPictureShape("):
-        assert handler.index(change) < paint, change
-    assert paint < handler.index("captureCmd.c_str()")
+    paint = handler.index("view->UpdateWindow();")
     # UpdateWindow paints only what a Redraw asked for, and other code can set a mode without one.
-    asked = handler.index("if (!modeOfLastPaintIfOther().empty())")
-    assert asked < handler.index("viewToPaint->Redraw();") < paint
+    asked = handler.index("if (!ModeOfLastPaintIfOther(*view, vp).empty())")
+    assert handler.index("ApplyDisplayMode(") < asked < handler.index("view->Redraw();") < paint
+    for later in ("viewCmd.c_str()", "SetVP(pNamedView->m_vp", "_-Zoom", "captureCmd.c_str()"):
+        assert paint < handler.index(later), later
+    # Painting can run other code, which can close the view.
+    closed = handler.index("closed while Rhino painted it")
+    assert paint < handler.index("FromRuntimeSerialNumber(viewSn)", paint) < closed
+    assert closed < handler.index("wrongMode = ModeOfLastPaintIfOther(")
 
 
 def test_a_view_that_would_show_another_mode_is_not_captured() -> None:
     """A minimized Rhino paints nothing."""
     handler = _handle_viewport()
-    checked = handler.index("wrongMode = modeOfLastPaintIfOther();")
-    assert handler.index("->UpdateWindow();") < checked
-    assert checked < handler.index("if (fitted && wrongMode.empty())") < handler.index("captureCmd.c_str()")
-    # The error comes after the camera is back.
-    assert handler.index("viewport->SetVP(savedVP, false)") < handler.index("if (!wrongMode.empty())")
-    # And before the zoom error, whose advice would lead to this one.
-    assert handler.index("if (!wrongMode.empty())") < handler.index("if (!fitted)")
+    checked = handler.index("wrongMode = ModeOfLastPaintIfOther(*view, vp);")
+    refused = handler.index("throw", handler.index("if (!wrongMode.empty())"))
+    assert handler.index("view->UpdateWindow();") < checked < refused
+    # Refused before the camera changes.
+    for change in ("RunScript(", "SetVP("):
+        assert refused < handler.index(change), change
     # The advice fits the reason. No live test can switch redrawing off: Rhino
     # switches it on again when the script ends.
     assert "WhyNotPainted()" in handler
