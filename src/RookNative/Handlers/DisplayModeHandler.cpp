@@ -113,7 +113,7 @@ void HandleSetDisplayMode(const httplib::Request& req, httplib::Response& res)
         if (!modeId.empty())
         {
             // Parse UUID directly
-            targetId = ON_UuidFromString(modeId.c_str());
+            targetId = ParseDisplayModeId(modeId);
             if (ON_UuidIsNil(targetId))
                 throw std::invalid_argument("Invalid UUID format: " + modeId);
         }

@@ -227,6 +227,7 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         // restore the full ON_Viewport snapshot after capture.
         CRhinoViewport& vp = view->ActiveViewport();
         ON_Viewport savedVP = vp.VP();  // snapshot entire camera state
+        const ON_3dPoint savedTarget = vp.Target();
         bool viewChanged = false;
         const unsigned int viewSn = view->RuntimeSerialNumber();
         const unsigned int viewportSn = vp.RuntimeSerialNumber();
@@ -306,7 +307,7 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         }
 
         // A command can run other code, which can close the view or activate
-        // another layout detail. Look both up again before using them.
+        // another one. Look everything up again before using it.
         view = CRhinoView::FromRuntimeSerialNumber(viewSn);
         CRhinoViewport* viewport = CRhinoViewport::FromRuntimeSerialNumber(viewportSn);
         if (!view || !viewport)
@@ -319,20 +320,25 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
 
         const std::string appliedDisplayMode = AppliedDisplayModeName(*view, *viewport);
 
-        // 5. Restore viewport state if we changed it
+        // 5. Restore viewport state if we changed it. SetVP restores the camera
+        //    and projection; the target, which the user orbits around, is separate.
+        const bool cameraRestored = !viewChanged || viewport->SetVP(savedVP, false);
         if (viewChanged)
         {
-            viewport->SetVP(savedVP, true);  // restore full camera/projection state
+            if (cameraRestored)
+                viewport->SetTarget(savedTarget, false);
             view->Redraw();
         }
 
-        if (view->ActiveViewport().RuntimeSerialNumber() != viewportSn)
+        CRhinoDoc* docNow = CRhinoDoc::FromRuntimeSerialNumber(docRuntimeSn);
+        CRhinoView* activeView = docNow ? docNow->ActiveView() : nullptr;
+        if (!activeView || activeView->RuntimeSerialNumber() != viewSn ||
+            view->ActiveViewport().RuntimeSerialNumber() != viewportSn)
         {
             throw std::runtime_error(
-                "Another layout detail became active during the capture, so the picture may "
-                "show the wrong one. The first detail has its camera back, but the one that is "
-                "active now may have a changed camera. Activate the detail to capture, then "
-                "call rhino_viewport again.");
+                "Another view or layout detail became active during the capture, so the picture "
+                "may show the wrong one, and the camera of the one that is active now may have "
+                "changed. Activate the one to capture, then call rhino_viewport again.");
         }
 
         // Verify the file was created
@@ -351,6 +357,12 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             data["displayModeNote"] =
                 "Rhino did not say which display mode this viewport has. "
                 "To be sure of the mode, request one with displayMode.";
+        }
+        if (!cameraRestored)
+        {
+            data["cameraNote"] =
+                "Rhino did not put the camera back after the capture. "
+                "The viewport still shows the view in the picture.";
         }
         data["savedToFile"] = true;
         data["filePath"] = filePathStr;

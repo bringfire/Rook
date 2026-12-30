@@ -98,12 +98,40 @@ def test_the_view_is_looked_up_again_after_the_commands() -> None:
     view = after.index("view = CRhinoView::FromRuntimeSerialNumber(viewSn);")
     viewport = after.index("CRhinoViewport::FromRuntimeSerialNumber(viewportSn)")
     gone = after.index("if (!view || !viewport)")
-    restore = after.index("viewport->SetVP(savedVP, true);")
+    restore = after.index("viewport->SetVP(savedVP, false)")
     changed = after.index("view->ActiveViewport().RuntimeSerialNumber() != viewportSn")
     assert view < viewport < gone < after.index("AppliedDisplayModeName(") < restore < changed
     # The saved camera belongs to that viewport, never to the one active now.
     assert "view->ActiveViewport().SetVP" not in after
     assert "vpRestore" not in after
+
+
+def test_a_picture_of_another_view_is_an_error() -> None:
+    """The first view can be open and unchanged while Rhino captured another one."""
+    handler = _code(_handle_viewport())
+    after = handler[handler.index("captureCmd.c_str(), 0)"):]
+
+    doc = after.index("CRhinoDoc::FromRuntimeSerialNumber(docRuntimeSn)")
+    active = after.index("activeView->RuntimeSerialNumber() != viewSn")
+    assert doc < active < after.index("Another view or layout detail became active")
+
+
+def test_the_target_is_restored_and_a_failed_restore_is_reported() -> None:
+    """SetVP can move the target, which is the point the user orbits around."""
+    handler = _code(_handle_viewport())
+    assert handler.index("savedTarget = vp.Target();") < handler.index("RunScript(")
+    assert "viewport->SetTarget(savedTarget, false);" in handler
+    assert 'data["cameraNote"] =' in handler[handler.index("if (!cameraRestored)"):]
+
+
+def test_an_id_must_be_complete_and_nothing_else() -> None:
+    """ON_UuidFromString ignores text after the id."""
+    parse = _extract_function(_read(HELPER), "inline ON_UUID ParseDisplayModeId(")
+    assert "IEquals(UuidToString(id), " in parse
+    for path in (HELPER, DISPLAY_MODE):
+        source = _code(_read(path)).replace(_code(parse), "")
+        assert "ParseDisplayModeId(" in source, path.name
+        assert "ON_UuidFromString(" not in source, path.name
 
 
 def test_tier3_gets_a_checked_mode_id_instead_of_the_callers_text() -> None:
@@ -116,7 +144,8 @@ def test_tier3_gets_a_checked_mode_id_instead_of_the_callers_text() -> None:
     refuse = tier3.index("CRookServer::SendError(res, ex.what());")
     invoke = tier3.index("InvokeViewportCaptureTier3WithBody(")
     assert resolve < refuse < invoke
-    assert 'body["displayMode"] =' in tier3
+    replaced = tier3.index('body["displayMode"] =')
+    assert replaced < tier3.index("forwardBody = body.dump();") < invoke
     assert "forwardBody" in tier3[invoke:]
     # "current" keeps its meaning there: capture with the mode the view has.
     assert 'IEquals(requested, "current")' in tier3
