@@ -110,6 +110,18 @@ async def test_grid_axes_and_transparency_reach_the_picture() -> None:
     assert _png(transparent["filePath"])[2] == _RGBA
 
 
+async def _frustum() -> list[float]:
+    result = await _ok(
+        "rhino_execute",
+        {
+            "code": "import scriptcontext as sc\nimport Rhino\n"
+            "c = Rhino.DocObjects.ViewportInfo(sc.doc.Views.ActiveView.ActiveViewport)\n"
+            "print('|'.join(repr(v) for v in (c.FrustumLeft, c.FrustumRight, c.FrustumBottom, c.FrustumTop)))\n"
+        },
+    )
+    return [float(value) for value in result["output"].strip().split("|")]
+
+
 @pytest.mark.parametrize("size", [(200, 600), (600, 200), (300, 300)])
 @pytest.mark.parametrize("box", [(100, 5), (5, 100)])
 async def test_zoom_extents_shows_everything_in_a_picture_of_any_shape(
@@ -120,10 +132,12 @@ async def test_zoom_extents_shows_everything_in_a_picture_of_any_shape(
         "rhino_create",
         {"type": "BOX", "origin": [0, 0, 0], "width": box[0], "depth": box[1], "height": 5},
     )
+    before = await _frustum()
     captured = await _capture(
         width=size[0], height=size[1], view="Top", displayMode="Shaded",
         zoomExtents=True, transparentBackground=True,
     )
+    assert await _frustum() == pytest.approx(before)
     with Image.open(captured["filePath"]) as picture:
         # Where the box is. Cut off, it would touch an edge.
         left, top, right, bottom = picture.convert("RGBA").getchannel("A").getbbox()

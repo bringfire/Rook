@@ -27,7 +27,8 @@ _CAMERA = """
 import scriptcontext as sc
 vp = sc.doc.Views.ActiveView.ActiveViewport
 print("|".join(str(v) for v in (vp.DisplayMode.Id, vp.IsParallelProjection,
-                                vp.CameraLocation, vp.CameraDirection, vp.CameraUp)))
+                                vp.CameraLocation, vp.CameraDirection, vp.CameraUp,
+                                vp.CameraTarget)))
 """
 
 
@@ -67,7 +68,7 @@ async def _camera() -> str:
     Not its name: a capture of "Top" leaves that name on the viewport.
     """
     state = await _run(_CAMERA)
-    assert state.count("|") == 4, state
+    assert state.count("|") == 5, state
     return state
 
 
@@ -181,6 +182,21 @@ async def test_unknown_mode_is_refused_and_changes_nothing(name: str, backend: s
     assert "rhino_display_modes" in message
     assert await _camera() == before
     await _assert_idle()
+
+
+@pytest.mark.parametrize("backend", ["legacy", "tier3"])
+async def test_an_id_with_text_after_it_is_refused(backend: str) -> None:
+    """Rhino's own id parser stops after the id and ignores the rest."""
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    ids, _ = await _ids()
+    before = await _camera()
+
+    refused = await _call(
+        "rhino_viewport",
+        {"displayMode": ids["Ghosted"] + " garbage", "captureBackend": backend, **_SIZE},
+    )
+    assert _is_error(refused), refused
+    assert await _camera() == before
 
 
 async def test_tier3_takes_a_name_an_id_and_current() -> None:

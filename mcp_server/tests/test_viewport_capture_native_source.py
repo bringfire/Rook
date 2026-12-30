@@ -86,6 +86,9 @@ def test_zoom_extents_is_fitted_to_the_shape_of_the_picture() -> None:
     zoomed = handler.index("_-Zoom _All _Extents")
     fitted = handler.index("ZoomOutToPictureShape(*zoomedView, *zoomedViewport, width, height);")
     assert zoomed < fitted < handler.index("captureCmd.c_str()")
+    # It changes the camera, so it must be undone with the rest.
+    assert handler.index("ON_Viewport savedVP = vp.VP();") < zoomed
+    assert fitted < handler.index("viewport->SetVP(savedVP, false)")
 
 
 @pytest.mark.asyncio

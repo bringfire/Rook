@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "Infrastructure/JsonHelpers.h"
 #include "Models/DocumentHelpers.h"
 
 #include <stdexcept>
@@ -48,6 +49,14 @@ inline std::string DisplayModeIds(const std::vector<const CDisplayPipelineAttrib
     return ids;
 }
 
+// The id in this text, or nil if the text is anything but one complete id.
+// ON_UuidFromString alone would ignore whatever follows the id.
+inline ON_UUID ParseDisplayModeId(const std::string& text)
+{
+    const ON_UUID id = ON_UuidFromString(text.c_str());
+    return IEquals(UuidToString(id), text) ? id : ON_nil_uuid;
+}
+
 // The id of the display mode with this name (case-insensitive) or this id.
 // The English name comes first, because that is the one GET /display-modes
 // lists; the localized name is what the Rhino menus show.
@@ -83,7 +92,7 @@ inline ON_UUID ResolveDisplayMode(const std::string& nameOrId)
     if (matches.size() == 1)
         return matches.front()->Id();
 
-    const ON_UUID id = ON_UuidFromString(nameOrId.c_str());
+    const ON_UUID id = ParseDisplayModeId(nameOrId);
     if (!ON_UuidIsNil(id) && CRhinoDisplayAttrsMgr::FindDisplayAttrs(id))
         return id;
 
