@@ -178,7 +178,6 @@ _GH_POST_ROUTES_WITHOUT_CHANGES = frozenset(
 # Routes whose success always means a change.
 _GH_ROUTES_THAT_ALWAYS_CHANGE = frozenset(
     {
-        "/gh/clear-reference",
         "/gh/cluster",
         "/gh/connect",
         "/gh/create-component",
@@ -368,6 +367,11 @@ def refuse_changed_gh_document() -> dict[str, Any]:
     return _gh_custody_failure("gh_target_changed")
 
 
+def _is_gh_custody_error(error: Any) -> bool:
+    # Other tools may report a dict or a list here.
+    return isinstance(error, str) and error in GH_CUSTODY_ERRORS
+
+
 def _gh_write_outcome(
     endpoint: str, payload: Mapping[str, Any], reply: Any, document_id: str | None
 ) -> str:
@@ -381,7 +385,7 @@ def _gh_write_outcome(
         return "unchanged" if nothing_to_undo and not success else "unknown"
     if success and data.get("ghDocumentId") != document_id:
         return "unknown"
-    if not success and data.get("error") in GH_CUSTODY_ERRORS:
+    if not success and _is_gh_custody_error(data.get("error")):
         return "unchanged"  # The companion checks the document before it acts.
 
     if "solve_relevant_mutation_committed" in data:
@@ -402,11 +406,14 @@ def _gh_write_outcome(
             return "unknown"
         if endpoint == "/gh/edit" and (source.get("errors") or payload.get("groups")):
             return "unknown"  # Group changes and failed operations are not counted.
-        if endpoint == "/gh/bake" and (
-            data.get("totalSkipped") != 0 or not data.get("totalUnchanged")
-        ):
-            return "unknown"  # The bake may still have added a layer.
+        if endpoint == "/gh/bake":
+            return "unknown"  # The reply does not say whether a layer was added.
         return "unchanged"
+
+    if endpoint == "/gh/clear-reference":
+        # The usual reply is the same whether or not there was anything to clear.
+        nothing_to_clear = data.get("message") == "No persistent data to clear"
+        return "unchanged" if success and nothing_to_clear else "unknown"
 
     if success and endpoint in _GH_ROUTES_THAT_ALWAYS_CHANGE:
         return "changed"
@@ -524,7 +531,7 @@ def shorten_gh_refusal(
     data = result.get("data")
     if (
         not isinstance(data, Mapping)
-        or data.get("error") not in GH_CUSTODY_ERRORS
+        or not _is_gh_custody_error(data.get("error"))
         or "change_status" not in data
         or not isinstance(data.get("tool_result"), Mapping)
     ):
@@ -575,7 +582,7 @@ def observe_gh_document_id(result: Mapping[str, Any]) -> dict[str, Any]:
         error = data.get("error") if isinstance(data, Mapping) else None
         if (
             context.classification is not GhToolClassification.TRANSITION
-            and error in GH_CUSTODY_ERRORS
+            and _is_gh_custody_error(error)
         ):
             _latch_gh_custody_error(error)
         return projected

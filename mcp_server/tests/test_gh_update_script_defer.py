@@ -1149,12 +1149,23 @@ _BAKED = {
         ("gh_set_reference", {"paramGuid": "C1", "rhinoObjectId": "R1"},
          "/gh/set-reference", {"guid": "C1"}, "changed"),
         ("gh_clear_reference", {"guid": "C1"}, "/gh/clear-reference",
-         {"guid": "C1", "message": "Cleared persistent references"}, "changed"),
+         {"guid": "C1", "message": "No persistent data to clear"}, "unchanged"),
+        # The companion answers this for an empty reference too.
+        ("gh_clear_reference", {"guid": "C1"}, "/gh/clear-reference",
+         {"guid": "C1", "message": "Cleared persistent references"}, "unknown"),
         ("gh_cluster", {"guids": ["C1", "C2"]}, "/gh/cluster", {"guid": "C3"}, "changed"),
         ("gh_bake_output", {"bakeAll": True}, "/gh/bake",
          {**_BAKED, "totalAdded": 1}, "changed"),
-        ("gh_bake_output", {"bakeAll": True}, "/gh/bake", _BAKED, "unchanged"),
-        # A bake that skipped its output may still have added a layer.
+        # A bake adds a layer for every output, also for an empty one, and does not
+        # report it.
+        ("gh_bake_output", {"bakeAll": True}, "/gh/bake", _BAKED, "unknown"),
+        ("gh_bake_output",
+         {"targets": [{"guid": "C1"}, {"guid": "C2"}], "clearExisting": True},
+         "/gh/bake",
+         {**_BAKED, "totalBaked": 1, "totalUnchanged": 1, "perTarget": [
+             {"instanceGuid": "C1", "unchangedCount": 1, "sublayer": "RookBake::A::O0"},
+             {"instanceGuid": "C2", "unchangedCount": 0, "sublayer": "RookBake::B::O0"},
+         ]}, "unknown"),
         ("gh_bake_output", {"bakeAll": True}, "/gh/bake",
          {**_BAKED, "totalUnchanged": 0, "totalSkipped": 1}, "unknown"),
     ],
@@ -1242,6 +1253,26 @@ async def test_a_created_component_is_named_when_its_inspection_is_refused(monke
     assert result["data"]["writes"] == [
         {"operation": "create-component", "outcome": "changed", "guid": "component-guid"}
     ]
+
+
+@pytest.mark.parametrize("public_mcp", [True, False])
+@pytest.mark.parametrize("error", [{"code": "provider_failed"}, ["provider_failed"]])
+@pytest.mark.parametrize("success", [True, False])
+def test_an_oversized_answer_with_a_structured_error_is_too_large(
+    monkeypatch, success, error, public_mcp
+):
+    # A failed video job is reported this way by a successful status request.
+    monkeypatch.setenv("ROOK_MCP_MAX_WIRE_BYTES", "2000")
+    result = {
+        "success": success,
+        "data": {"status": "failed", "error": error, "log": "x" * 5_000},
+    }
+
+    projected = server._project_tool_result(result, public_mcp=public_mcp)
+
+    text = (projected.content if public_mcp else projected)[0].text
+    data = json.loads(text.removeprefix("Error: "))
+    assert data["errorCode"] == "payload_too_large"
 
 
 @pytest.mark.asyncio

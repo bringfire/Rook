@@ -1317,3 +1317,14 @@ def test_a_known_document_change_is_not_replaced_by_another_refusal(first, secon
         projected = project_current_gh_document_id({"success": True, "data": {}}, context)
 
     assert projected["data"]["error"] == "gh_target_changed"
+
+
+def test_a_structured_error_in_a_reply_is_no_document_refusal():
+    reply = {"success": False, "data": {"error": {"code": "admission_failed"}}}
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.MUTATION, DOC)):
+        write = begin_gh_write("/gh/edit", "POST", {"epoch": 1})
+        finish_gh_write(write, reply)
+        observed = observe_gh_document_id(reply)
+
+    assert write["outcome"] == "unknown"
+    assert observed == reply
