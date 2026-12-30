@@ -44,9 +44,11 @@ def test_execute_types_nothing_at_a_prompt_its_script_left_open() -> None:
 
 def test_escape_is_sent_only_while_something_is_active() -> None:
     """At an idle command line Escape clears the user's selection."""
-    helper = _function(INTERACTIVE, "std::future<PromptRead> DispatchEscapeIfActive")
-    idle_return = helper.index("return state;")
+    helper = _function(INTERACTIVE, "std::future<EscapeProbe> DispatchEscapeIfActive")
+    idle_return = helper.index("return probe;")
     assert "IsCommandActive()" in helper[:idle_return]
+    # The dispatcher's own check also asks Rhino, for commands older than the plug-in.
+    assert "InCommand(false)" in helper[:idle_return]
     assert idle_return < helper.index("VK_ESCAPE")
     assert "DispatchPolicy::CommandControl" in helper
 
@@ -54,13 +56,27 @@ def test_escape_is_sent_only_while_something_is_active() -> None:
 def test_escape_is_repeated_until_the_prompt_is_idle() -> None:
     """A script can ask again after each Escape."""
     helper = _function(INTERACTIVE, "PromptCancelResult CancelActivePrompt")
-    loop = helper[helper.index("while (") :]
+    loop = helper[helper.index("for (;;)") :]
     assert "DispatchEscapeIfActive(" in loop
     assert "PromptReadState::Idle" in loop
 
 
 def test_no_escape_arrives_after_the_route_gave_up() -> None:
     cancel = _function(INTERACTIVE, "PromptCancelResult CancelActivePrompt")
-    send = _function(INTERACTIVE, "std::future<PromptRead> DispatchEscapeIfActive")
-    assert "abandoned->store(true" in cancel
-    assert send.index("abandoned->load(") < send.index("VK_ESCAPE")
+    send = _function(INTERACTIVE, "std::future<EscapeProbe> DispatchEscapeIfActive")
+    assert "session->stop.store(true" in cancel
+    assert send.index("session->stop.load(") < send.index("VK_ESCAPE")
+
+
+def test_a_command_started_after_the_cancelled_one_is_left_alone() -> None:
+    send = _function(INTERACTIVE, "std::future<EscapeProbe> DispatchEscapeIfActive")
+    assert send.index("CommandRunId()") < send.index("VK_ESCAPE")
+    dispatcher = _code(_read(NATIVE / "Threading" / "MainThreadDispatcher.cpp"))
+    # Only an outermost command is a new run: one script can run several commands.
+    assert dispatcher.count("if (m_commandDepth++ == 0)\n        ++m_commandRunId;") == 2
+
+
+def test_the_prompt_is_read_once_more_after_the_last_escape() -> None:
+    cancel = _function(INTERACTIVE, "PromptCancelResult CancelActivePrompt")
+    assert "if (lastLook)" in cancel
+    assert cancel.index("session->stop.store(lastLook") < cancel.index("DispatchEscapeIfActive(")

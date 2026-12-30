@@ -902,8 +902,9 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         if (result.promptLeftOpen)
         {
             const PromptCancelResult cancel = CancelActivePrompt();
-            result.data["cancelled"] = cancel.idle;
-            if (!cancel.idle)
+            const bool ended = cancel.idle || cancel.anotherStarted;
+            result.data["cancelled"] = ended;
+            if (!ended)
             {
                 result.data["state_uncertain"] = true;
                 result.data["recovery"] = "Rhino is still waiting at a prompt this "

@@ -21,10 +21,11 @@ struct PromptCancelResult
 {
     bool idle = false;          // No command is active any more.
     bool reachedRhino = false;  // Rhino's UI thread answered at least once.
+    bool anotherStarted = false;  // The command ended, but a new one is active.
     std::string prompt;         // The last prompt read.
 };
 
-// Press Escape until no Rhino command is active, for up to two seconds.
+// Press Escape until the active Rhino command has ended, for up to two seconds.
 // Does nothing if none is. Call from an HTTP worker thread, not the UI thread.
 PromptCancelResult CancelActivePrompt();
 

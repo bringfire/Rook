@@ -32,6 +32,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <future>
 #include <memory>
@@ -144,27 +145,53 @@ PromptRead TryReadPromptOnMain(std::chrono::milliseconds timeout)
     }
 }
 
+struct EscapeSession
+{
+    std::atomic<bool> stop{false};  // Read only, press nothing more.
+    // UI thread only: the command run to end.
+    bool started = false;
+    uint64_t commandRunId = 0;
+};
+
+struct EscapeProbe : PromptRead
+{
+    bool anotherStarted = false;
+};
+
 // Read the prompt and, if a command is active, press Escape in Rhino's window.
 //
 // Escape, not text: a prompt that takes text reads "_Cancel" as its answer, and
 // "!" does nothing at a prompt opened by a script.
 //
-// Never at an idle command line, where Escape clears the user's selection.
-std::future<PromptRead> DispatchEscapeIfActive(std::shared_ptr<std::atomic<bool>> abandoned)
+// Never at an idle command line, where Escape clears the user's selection, and
+// never at a command that started after the one to cancel had ended.
+std::future<EscapeProbe> DispatchEscapeIfActive(std::shared_ptr<EscapeSession> session)
 {
-    return CMainThreadDispatcher::Instance().Dispatch([abandoned]() -> PromptRead {
+    return CMainThreadDispatcher::Instance().Dispatch([session]() -> EscapeProbe {
+        auto& dispatcher = CMainThreadDispatcher::Instance();
         ON_wString prompt;
         RhinoApp().GetCommandPrompt(prompt);
-        PromptRead state = ClassifyPrompt(WideToUtf8(prompt));
+        EscapeProbe probe{ClassifyPrompt(WideToUtf8(prompt))};
         // A command can be running without a prompt. Rook refuses other calls then too.
-        if (CMainThreadDispatcher::Instance().IsCommandActive())
-            state.state = PromptReadState::Active;
-        if (state.state == PromptReadState::Idle || abandoned->load(std::memory_order_acquire))
-            return state;
+        if (dispatcher.IsCommandActive() || RhinoApp().InCommand(false) > 0)
+            probe.state = PromptReadState::Active;
+
+        const uint64_t runId = dispatcher.CommandRunId();
+        if (!session->started)
+        {
+            session->started = true;
+            session->commandRunId = runId;
+        }
+        probe.anotherStarted = probe.state == PromptReadState::Active
+            && runId != session->commandRunId;
+
+        if (probe.state == PromptReadState::Idle || probe.anotherStarted
+            || session->stop.load(std::memory_order_acquire))
+            return probe;
 
         if (HWND hWnd = RhinoApp().MainWnd())
             ::PostMessage(hWnd, WM_KEYDOWN, VK_ESCAPE, 0);
-        return state;
+        return probe;
     }, DispatchPolicy::CommandControl);
 }
 
@@ -179,7 +206,11 @@ nlohmann::json BuildCancelUnverifiedResult(
     data["error"] = error;
     data["prompt"] = cancel.prompt;
     data["is_active"] = cancel.reachedRhino;
-    data["recovery"] = cancel.reachedRhino
+    data["recovery"] = cancel.anotherStarted
+        ? "The command Rook was cancelling has ended, but another one has started and was "
+          "left alone. Read /command/prompt. To cancel that one too, call "
+          "/command/cancel again. /command remains blocked while state is uncertain."
+        : cancel.reachedRhino
         ? "Rook pressed Escape for two seconds and a Rhino command is still active. "
           "It may be busy, or a script that asks again after each Escape. Read "
           "/command/prompt, then retry /command/cancel. If it stays active, the user "
@@ -194,29 +225,34 @@ nlohmann::json BuildCancelUnverifiedResult(
 
 PromptCancelResult CancelActivePrompt()
 {
-    const auto deadline = std::chrono::steady_clock::now() + kCancelWindow;
-    auto abandoned = std::make_shared<std::atomic<bool>>(false);
+    const auto lastPress = std::chrono::steady_clock::now() + kCancelWindow;
+    auto session = std::make_shared<EscapeSession>();
     PromptCancelResult result;
 
     // One Escape ends one prompt, and a script can open another one after it.
-    while (std::chrono::steady_clock::now() < deadline)
+    for (;;)
     {
-        auto future = DispatchEscapeIfActive(abandoned);
-        if (future.wait_until(deadline) != std::future_status::ready)
+        // Read once more after the last Escape, without pressing again.
+        const bool lastLook = std::chrono::steady_clock::now() >= lastPress;
+        session->stop.store(lastLook, std::memory_order_release);
+
+        auto future = DispatchEscapeIfActive(session);
+        if (future.wait_until(lastPress + kPromptDispatchTimeout) != std::future_status::ready)
         {
             // Still queued: do not let it cancel something the user starts later.
-            abandoned->store(true, std::memory_order_release);
+            session->stop.store(true, std::memory_order_release);
             break;
         }
 
-        const PromptRead state = future.get();
+        const EscapeProbe probe = future.get();
         result.reachedRhino = true;
-        result.prompt = state.prompt;
-        if (state.state == PromptReadState::Idle)
-        {
-            result.idle = true;
+        result.prompt = probe.prompt;
+        result.idle = probe.state == PromptReadState::Idle;
+        result.anotherStarted = probe.anotherStarted;
+        if (result.idle || result.anotherStarted)
             break;
-        }
+        if (lastLook)
+            break;
         std::this_thread::sleep_for(kEscapeInterval);
     }
 
