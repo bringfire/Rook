@@ -23,6 +23,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <mutex>
 #include <sstream>
 #include <iomanip>
@@ -60,6 +62,29 @@ static std::string GenerateFilename()
     return oss.str();
 }
 
+// Read the picture size from the header of a PNG file.
+// Returns false if there is no readable PNG.
+static bool ReadPngSize(const fs::path& path, uint32_t& width, uint32_t& height)
+{
+    static const unsigned char kSignature[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+
+    unsigned char header[24] = {};
+    std::ifstream file(path, std::ios::binary);
+    if (!file.read(reinterpret_cast<char*>(header), sizeof(header)) ||
+        std::memcmp(header, kSignature, sizeof(kSignature)) != 0)
+        return false;
+
+    auto bigEndian = [&header](int at) {
+        return (static_cast<uint32_t>(header[at]) << 24) |
+            (static_cast<uint32_t>(header[at + 1]) << 16) |
+            (static_cast<uint32_t>(header[at + 2]) << 8) |
+            static_cast<uint32_t>(header[at + 3]);
+    };
+    width = bigEndian(16);
+    height = bigEndian(20);
+    return true;
+}
+
 // Map standard view name to a Rhino _SetView command.
 // Returns empty string if not a standard view name.
 static std::wstring ViewNameToCommand(const std::string& viewName)
@@ -72,6 +97,41 @@ static std::wstring ViewNameToCommand(const std::string& viewName)
     if (IEquals(viewName, "right"))       return L"_-SetView _World _Right";
     if (IEquals(viewName, "perspective")) return L"_-SetView _World _Perspective";
     return {};
+}
+
+static std::string SizeText(int width, int height, int scale)
+{
+    return "width " + std::to_string(width) + ", height " + std::to_string(height) +
+        ", scale " + std::to_string(scale);
+}
+
+// Zoom out until a picture of this shape shows all that the viewport shows.
+// ViewCaptureToFile keeps the shorter side of the viewport as the shorter side
+// of the picture. A picture of another shape would cut off the longer side.
+static void ZoomOutToPictureShape(CRhinoView& view, int width, int height)
+{
+    CRhinoViewport& viewport = view.ActiveViewport();
+    ON_Viewport camera = viewport.VP();
+    double left = 0.0, right = 0.0, bottom = 0.0, top = 0.0, nearDist = 0.0, farDist = 0.0;
+    if (!camera.GetFrustum(&left, &right, &bottom, &top, &nearDist, &farDist))
+        return;
+
+    const double viewWidth = right - left;
+    const double viewHeight = top - bottom;
+    const double shorter = (std::min)(viewWidth, viewHeight);
+    if (!(shorter > 0.0))
+        return;
+
+    const double aspect = static_cast<double>(width) / height;
+    const double pictureWidth = shorter * (std::max)(aspect, 1.0);
+    const double pictureHeight = shorter * (std::max)(1.0 / aspect, 1.0);
+    const double factor = (std::max)(viewWidth / pictureWidth, viewHeight / pictureHeight);
+    if (factor > 1.0 &&
+        camera.SetFrustum(left * factor, right * factor, bottom * factor, top * factor, nearDist, farDist))
+    {
+        viewport.SetVP(camera, true);
+        view.Redraw();
+    }
 }
 
 // ─── POST /viewport ─────────────────────────────────────────────────
@@ -156,6 +216,8 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     bool drawWorldAxes = body.value("drawWorldAxes", false);
     bool drawCPlaneAxes = body.value("drawCPlaneAxes", false);
 
+    const std::string requestedSize = SizeText(width, height, scale);
+
     // Clamp scale
     scale = (std::max)(1, (std::min)(scale, 10));
 
@@ -163,16 +225,10 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     width = (std::max)(100, (std::min)(width, 4000));
     height = (std::max)(100, (std::min)(height, 4000));
 
-    // Prepare output path
-    fs::path tempDir = fs::temp_directory_path() / "rook" / "viewports";
-    std::string filename = GenerateFilename();
-    fs::path filePath = tempDir / filename;
-    std::string filePathStr = filePath.string();
-
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, width, height, viewName, displayMode, zoomExtents,
          transparentBackground, scale, drawGrid, drawWorldAxes, drawCPlaneAxes,
-         filePathStr]() -> nlohmann::json
+         requestedSize]() -> nlohmann::json
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
@@ -186,8 +242,22 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             ? ON_nil_uuid
             : ResolveDisplayModeByName(displayMode);
 
-        // Create output directory
-        fs::create_directories(fs::path(filePathStr).parent_path());
+        // Create the output folder and try to write there. If Rhino cannot use
+        // the folder, it saves the picture on the desktop and reports success.
+        std::error_code ec;
+        const fs::path captureDir = fs::temp_directory_path(ec) / "rook" / "viewports";
+        const fs::path filePath = captureDir / GenerateFilename();
+        if (!ec)
+            fs::create_directories(captureDir, ec);
+        if (ec || !std::ofstream(filePath, std::ios::binary))
+        {
+            throw std::runtime_error(
+                "Cannot write the capture to the folder '" + WideToUtf8(captureDir.c_str()) +
+                "'. Nothing was changed. The folder comes from TMP or TEMP in Rhino's environment. "
+                "Make it writable, or set TMP and TEMP to a writable folder and restart Rhino, "
+                "then call rhino_viewport again.");
+        }
+        fs::remove(filePath, ec);
 
         // Save current viewport state for restoration after capture.
         // RunScript commands permanently modify the viewport, so we must
@@ -250,21 +320,28 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         if (zoomExtents)
         {
             RhinoApp().RunScript(docRuntimeSn, L"_-Zoom _All _Extents", 0);
+            ZoomOutToPictureShape(*view, width, height);
             viewChanged = true;
         }
 
-        // 4. Capture viewport to file using ViewCaptureToFile
+        // 4. Capture viewport to file using ViewCaptureToFile.
+        //    The command ends at the file name, so every option comes before it.
+        //    Unit and LockAspectRatio come first, because Rhino remembers them
+        //    from the last use: with Unit=Inches there is no Scale option, and
+        //    "_Scale=1" is taken as the file name; with LockAspectRatio=Yes the
+        //    height changes the width.
         {
-            ON_wString wFilePath = Utf8ToWide(filePathStr);
-            std::wstring captureCmd = L"_-ViewCaptureToFile \"" +
-                std::wstring(static_cast<const wchar_t*>(wFilePath)) +
-                L"\" _Width=" + std::to_wstring(width) +
+            std::wstring captureCmd = std::wstring(L"_-ViewCaptureToFile") +
+                L" _Unit=_Pixels" +
+                L" _LockAspectRatio=_No" +
+                L" _Width=" + std::to_wstring(width) +
                 L" _Height=" + std::to_wstring(height) +
                 L" _Scale=" + std::to_wstring(scale) +
-                L" _DrawGrid=" + (drawGrid ? L"Yes" : L"No") +
-                L" _DrawWorldAxes=" + (drawWorldAxes ? L"Yes" : L"No") +
-                L" _DrawCPlaneAxes=" + (drawCPlaneAxes ? L"Yes" : L"No") +
-                L" _TransparentBackground=" + (transparentBackground ? L"Yes" : L"No") +
+                L" _DrawGrid=" + (drawGrid ? L"_Yes" : L"_No") +
+                L" _DrawWorldAxes=" + (drawWorldAxes ? L"_Yes" : L"_No") +
+                L" _DrawCPlaneAxes=" + (drawCPlaneAxes ? L"_Yes" : L"_No") +
+                L" _TransparentBackground=" + (transparentBackground ? L"_Yes" : L"_No") +
+                L" \"" + filePath.native() + L"\"" +
                 L" _Enter";
 
             RhinoApp().RunScript(docRuntimeSn, captureCmd.c_str(), 0);
@@ -280,19 +357,51 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             view->Redraw();
         }
 
-        // Verify the file was created
-        if (!fs::exists(filePathStr))
-            throw std::runtime_error("Failed to capture viewport");
+        const std::string usedSize = SizeText(width, height, scale);
+        const std::string limitsNote = usedSize == requestedSize ? std::string() :
+            " The request was " + requestedSize + ", but the limits are 100-4000 for width "
+            "and height, and 1-10 for scale.";
+
+        // Report the size of the picture in the file, not the requested one.
+        uint32_t pngWidth = 0;
+        uint32_t pngHeight = 0;
+        if (!ReadPngSize(filePath, pngWidth, pngHeight))
+        {
+            const int fullWidth = width * scale;
+            const int fullHeight = height * scale;
+            // Measured in Rhino 8: 20000 x 20000 works, 24000 x 24000 does not.
+            const bool tooLarge = static_cast<int64_t>(fullWidth) * fullHeight > 20000LL * 20000LL;
+            throw std::runtime_error(
+                "Rhino did not write the picture of " + std::to_string(fullWidth) + " x " +
+                std::to_string(fullHeight) + " pixels (" + usedSize + ")." + limitsNote +
+                (tooLarge
+                    ? " Rhino cannot write pictures much larger than 20000 x 20000 pixels. "
+                      "Call rhino_viewport again with a smaller width, height or scale."
+                    : " Rhino gave no reason. Check that the disk with '" +
+                      WideToUtf8(captureDir.c_str()) +
+                      "' is not full, then call rhino_viewport again.") +
+                (displayMode.empty() ? std::string() :
+                    " The viewport now has the display mode '" + appliedDisplayMode + "'."));
+        }
+
+        std::string message = "Image saved to file. Use the Read tool to view the image." + limitsNote;
+        if (pngWidth != static_cast<uint32_t>(width * scale) ||
+            pngHeight != static_cast<uint32_t>(height * scale))
+        {
+            message += " Rhino wrote " + std::to_string(pngWidth) + " x " + std::to_string(pngHeight) +
+                " pixels instead of " + std::to_string(width * scale) + " x " +
+                std::to_string(height * scale) + ".";
+        }
 
         nlohmann::json data;
         data["format"] = "png";
-        data["width"] = width;
-        data["height"] = height;
+        data["width"] = pngWidth;
+        data["height"] = pngHeight;
         data["viewName"] = actualViewName;
         data["displayMode"] = appliedDisplayMode;
         data["savedToFile"] = true;
-        data["filePath"] = filePathStr;
-        data["message"] = "Image saved to file. Use the Read tool to view the image.";
+        data["filePath"] = WideToUtf8(filePath.c_str());
+        data["message"] = message;
         return data;
     });
 
