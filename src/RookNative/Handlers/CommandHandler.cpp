@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "Handlers/CommandHandler.h"
+#include "Handlers/CommandInteractiveHandler.h"
 #include "Infrastructure/UndoScope.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/ObjectDiffTracker.h"
@@ -377,6 +378,11 @@ namespace
     {
         unsigned int docSerial = 0;
         bool panelWasOpen = false;
+    };
+
+    struct ExecuteResult : WriteResult
+    {
+        bool promptLeftOpen = false;
     };
 
     bool VerifyPanelCommand(RookPanel panel, CommandResult& result)
@@ -781,7 +787,7 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         docSn = body.value("documentSerialNumber", 0u);
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, code]() -> WriteResult
+        [docSn, code]() -> ExecuteResult
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         UndoScope undo(pDoc, L"Execute Script");
@@ -819,8 +825,6 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         RhinoApp().GetCommandPrompt(prompt);
         const std::string promptStr = WideToUtf8(prompt);
         const bool isInteractive = IsInteractivePrompt(promptStr);
-        if (isInteractive)
-            RhinoApp().RunScript(docRuntimeSn, L"_Cancel", 0);
 
         // Count objects after execution
         int objectCountAfter = 0;
@@ -832,7 +836,8 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
                 ++objectCountAfter;
         }
 
-        WriteResult wr;
+        ExecuteResult wr;
+        wr.promptLeftOpen = isInteractive;
         auto newObjects = tracker.GetNewObjects();
         nlohmann::json objectIds = nlohmann::json::array();
         for (const auto& uuid : newObjects)
@@ -894,6 +899,18 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
     try
     {
         auto result = future.get();
+        if (result.promptLeftOpen)
+        {
+            const PromptCancelResult cancel = CancelActivePrompt();
+            result.data["cancelled"] = cancel.idle;
+            if (!cancel.idle)
+            {
+                result.data["state_uncertain"] = true;
+                result.data["recovery"] = "Rhino is still waiting at a prompt this "
+                    "script left open, and other calls are refused until it closes. "
+                    "Inspect it with /command/prompt, then retry /command/cancel.";
+            }
+        }
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
         else

@@ -30,9 +30,11 @@
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <memory>
 #include <thread>
 
 namespace Rook {
@@ -42,10 +44,9 @@ namespace Handlers {
 
 namespace {
 
-constexpr auto kCancelDispatchTimeout = std::chrono::milliseconds(500);
 constexpr auto kPromptDispatchTimeout = std::chrono::milliseconds(250);
-constexpr auto kPostCancelPollInterval = std::chrono::milliseconds(100);
-constexpr auto kPostCancelPollWindow = std::chrono::seconds(1);
+constexpr auto kEscapeInterval = std::chrono::milliseconds(200);
+constexpr auto kCancelWindow = std::chrono::seconds(2);
 
 enum class PromptReadState
 {
@@ -143,46 +144,84 @@ PromptRead TryReadPromptOnMain(std::chrono::milliseconds timeout)
     }
 }
 
-PromptRead PollForIdlePromptAfterCancel()
+// Read the prompt and, if a command is active, press Escape in Rhino's window.
+//
+// Escape, not text: a prompt that takes text reads "_Cancel" as its answer, and
+// "!" does nothing at a prompt opened by a script.
+//
+// Never at an idle command line, where Escape clears the user's selection.
+std::future<PromptRead> DispatchEscapeIfActive(std::shared_ptr<std::atomic<bool>> abandoned)
 {
-    if (ConsumeRunScriptSafetyTestHook("cancel_prompt_active"))
-        return {PromptReadState::Active, "test_hook_cancel_prompt_active"};
+    return CMainThreadDispatcher::Instance().Dispatch([abandoned]() -> PromptRead {
+        ON_wString prompt;
+        RhinoApp().GetCommandPrompt(prompt);
+        PromptRead state = ClassifyPrompt(WideToUtf8(prompt));
+        // A command can be running without a prompt. Rook refuses other calls then too.
+        if (CMainThreadDispatcher::Instance().IsCommandActive())
+            state.state = PromptReadState::Active;
+        if (state.state == PromptReadState::Idle || abandoned->load(std::memory_order_acquire))
+            return state;
 
-    const auto deadline = std::chrono::steady_clock::now() + kPostCancelPollWindow;
-    PromptRead lastProbe;
-
-    while (std::chrono::steady_clock::now() < deadline)
-    {
-        std::this_thread::sleep_for(kPostCancelPollInterval);
-
-        PromptRead probe = TryReadPromptOnMain(kPromptDispatchTimeout);
-        if (probe.state == PromptReadState::Idle)
-            return probe;
-        if (probe.state == PromptReadState::Active || !probe.prompt.empty())
-            lastProbe = probe;
-    }
-
-    return lastProbe;
+        if (HWND hWnd = RhinoApp().MainWnd())
+            ::PostMessage(hWnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        return state;
+    }, DispatchPolicy::CommandControl);
 }
 
 nlohmann::json BuildCancelUnverifiedResult(
     const std::string& error,
-    const PromptRead& promptState)
+    const PromptCancelResult& cancel)
 {
     nlohmann::json data;
     data["cancelled"] = false;
     data["verified"] = false;
     data["state_uncertain"] = true;
     data["error"] = error;
-    data["prompt"] = promptState.prompt;
-    data["is_active"] = promptState.state == PromptReadState::Active;
-    data["recovery"] = "Rook could not verify an idle Rhino command prompt after "
-        "the cancel attempt. Inspect Rhino manually and retry /command/cancel; "
-        "/command remains blocked while state is uncertain.";
+    data["prompt"] = cancel.prompt;
+    data["is_active"] = cancel.reachedRhino;
+    data["recovery"] = cancel.reachedRhino
+        ? "Rook pressed Escape for two seconds and a Rhino command is still active. "
+          "It may be busy, or a script that asks again after each Escape. Read "
+          "/command/prompt, then retry /command/cancel. If it stays active, the user "
+          "has to end it in Rhino. /command remains blocked while state is uncertain."
+        : "Rhino did not respond, so Rook could not cancel anything. It may be busy or "
+          "showing a dialog that the user has to close. Then retry /command/cancel. "
+          "/command remains blocked while state is uncertain.";
     return data;
 }
 
 } // anonymous namespace
+
+PromptCancelResult CancelActivePrompt()
+{
+    const auto deadline = std::chrono::steady_clock::now() + kCancelWindow;
+    auto abandoned = std::make_shared<std::atomic<bool>>(false);
+    PromptCancelResult result;
+
+    // One Escape ends one prompt, and a script can open another one after it.
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        auto future = DispatchEscapeIfActive(abandoned);
+        if (future.wait_until(deadline) != std::future_status::ready)
+        {
+            // Still queued: do not let it cancel something the user starts later.
+            abandoned->store(true, std::memory_order_release);
+            break;
+        }
+
+        const PromptRead state = future.get();
+        result.reachedRhino = true;
+        result.prompt = state.prompt;
+        if (state.state == PromptReadState::Idle)
+        {
+            result.idle = true;
+            break;
+        }
+        std::this_thread::sleep_for(kEscapeInterval);
+    }
+
+    return result;
+}
 
 // ─── GET /command/prompt ────────────────────────────────────────────
 
@@ -353,36 +392,29 @@ void HandleCommandCancel(const httplib::Request& /*req*/, httplib::Response& res
     {
         auto commandRunLock = AcquireCommandRunLifecycleLock();
 
-        // C24 fix: RunScript is asynchronous — reading the prompt immediately
-        // after _Cancel returns the OLD prompt because the cancel hasn't
-        // processed yet. We send the cancel, wait briefly, then re-read.
-        auto future = CMainThreadDispatcher::Instance().Dispatch([&]() {
-            CRhinoDoc* pDoc = GetDocument();
-            unsigned int docSn = pDoc ? pDoc->RuntimeSerialNumber() : 0;
+        PromptCancelResult cancel = CancelActivePrompt();
+        if (ConsumeRunScriptSafetyTestHook("cancel_prompt_active"))
+        {
+            cancel.idle = false;
+            cancel.prompt = "test_hook_cancel_prompt_active";
+        }
 
-            ON_wString cancelScript(L"_Cancel\n");
-            RhinoApp().RunScript(docSn, static_cast<const wchar_t*>(cancelScript), 0);
-        }, DispatchPolicy::CommandControl);
-
-        if (future.wait_for(kCancelDispatchTimeout) != std::future_status::ready)
+        if (!cancel.reachedRhino)
         {
             CRookServer::SendErrorData(
                 res,
                 BuildCancelUnverifiedResult(
                     "Cancel dispatch did not complete before timeout.",
-                    PromptRead{}));
+                    cancel));
             return;
         }
-        future.get();
-
-        PromptRead promptState = PollForIdlePromptAfterCancel();
-        if (promptState.state != PromptReadState::Idle)
+        if (!cancel.idle)
         {
             CRookServer::SendErrorData(
                 res,
                 BuildCancelUnverifiedResult(
                     "Cancel did not verify an idle Rhino command prompt.",
-                    promptState));
+                    cancel));
             return;
         }
 
@@ -390,7 +422,7 @@ void HandleCommandCancel(const httplib::Request& /*req*/, httplib::Response& res
         result["cancelled"] = true;
         result["verified"]  = true;
         result["is_active"] = false;
-        result["prompt"]    = promptState.prompt;
+        result["prompt"]    = cancel.prompt;
 
         ClearCommandStateUncertain();
 

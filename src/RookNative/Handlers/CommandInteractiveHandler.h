@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <string>
+
 namespace httplib { struct Request; struct Response; }
 
 namespace Rook {
@@ -14,6 +16,17 @@ void HandleCommandPrompt(const httplib::Request& req, httplib::Response& res);
 void HandleCommandStart(const httplib::Request& req, httplib::Response& res);
 void HandleCommandInput(const httplib::Request& req, httplib::Response& res);
 void HandleCommandCancel(const httplib::Request& req, httplib::Response& res);
+
+struct PromptCancelResult
+{
+    bool idle = false;          // No command is active any more.
+    bool reachedRhino = false;  // Rhino's UI thread answered at least once.
+    std::string prompt;         // The last prompt read.
+};
+
+// Press Escape until no Rhino command is active, for up to two seconds.
+// Does nothing if none is. Call from an HTTP worker thread, not the UI thread.
+PromptCancelResult CancelActivePrompt();
 
 } // namespace Handlers
 } // namespace Rook
