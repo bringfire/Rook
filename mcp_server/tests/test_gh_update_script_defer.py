@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 
 import pytest
 
@@ -716,12 +717,15 @@ class _Companion:
         *,
         receipt_document: str | None = DOC,
         wait_reply=None,
-        switches: dict[str, str] | None = None,
+        switches: dict[str, str | None] | None = None,
+        replies: dict[str, dict[str, object]] | None = None,
     ):
         self.receipt_document = receipt_document
         self.wait_reply = wait_reply
         # Route -> document that becomes active just before that route is called.
+        # None means that no document is open.
         self.switches = switches or {}
+        self.replies = replies or {}
         self.active = DOC
         self.calls: list[tuple[str, str | None, str | None, dict[str, object]]] = []
 
@@ -746,6 +750,8 @@ class _Companion:
                 return {"success": False, "data": {"error": "invalid_arguments"}}
             if self.wait_reply is not None:
                 return self.wait_reply
+        if self.active is None:
+            return {"success": False, "data": {"error": "gh_target_unavailable"}}
         if expected is not None and expected != self.active:
             return {"success": False, "data": {"error": "gh_target_changed"}}
         reply = self._reply(endpoint, payload)
@@ -754,6 +760,8 @@ class _Companion:
         return {"success": True, "data": reply}
 
     def _reply(self, endpoint, payload):
+        if endpoint in self.replies:
+            return dict(self.replies[endpoint])
         if endpoint == "/gh/create-component":
             return {"guid": "component-guid"}
         if endpoint == "/gh/script-params":
@@ -984,7 +992,13 @@ async def test_a_document_change_after_the_write_still_reports_the_write(
     assert result["success"] is False
     data = result["data"]
     assert data["error"] == "gh_target_changed"
-    assert f"already changed document {DOC}" in data["message"]
+    assert data["change_status"] == "changed"
+    assert f"already changed Grasshopper document {DOC}" in data["message"]
+    assert data["writes"][-1] == {
+        "operation": "script",
+        "outcome": "changed",
+        "guid": "component-guid",
+    }
     done = data["tool_result"]
     if _WAIT in switches:
         assert done["success"] is False
@@ -1014,5 +1028,260 @@ async def test_a_document_change_before_the_write_does_not_claim_a_write(monkeyp
 
     assert companion.script_writes() == 0
     assert result["data"]["error"] == "gh_target_changed"
-    assert "already changed" not in result["data"]["message"]
-    assert result["data"]["tool_result"]["data"]["final_write"]["dispatched"] is False
+    assert result["data"]["change_status"] == "unchanged"
+    assert "tool_result" not in result["data"]
+
+
+def _replaced_wait():
+    """The companion's reply when the document changes while it is waiting."""
+    reply = _ready_wait()
+    reply["data"]["wait_status"] = "terminal"
+    reply["data"]["ghDocumentId"] = DOC
+    reply["data"]["receipt"] = {
+        **_receipt(),
+        "gh_document_id": DOC,
+        "status": "document_replaced",
+        "reason": "document_replaced",
+        "completed_at": "2026-12-29T00:00:02Z",
+    }
+    return reply
+
+
+_UPDATE = ("gh_update_script", {"guid": "C1", "code": "A = 2", "language": "python"})
+_CREATE = (
+    "gh_create_script",
+    {"language": "python", "code": "A = 1", "pins_in": [], "pins_out": ["A:int"]},
+)
+
+
+async def _dispatch(monkeypatch, companion, tool, arguments):
+    monkeypatch.setattr(server, "_bridge_call_rhino", companion)
+    # Knowledge hints are not under test, and using one updates a tracked file.
+    monkeypatch.setattr(server, "should_inject", lambda *_args: False)
+    monkeypatch.setattr(
+        "rook.learning.gh_knowledge.gh_query_operation", lambda *_args: {}
+    )
+    return await server._call_tool_dispatch_with_gh_context(
+        tool, dict(arguments), context=MUTATION_OF_DOC, routed_port=6011
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool", "arguments"), [_UPDATE, _CREATE])
+async def test_a_document_replaced_while_waiting_is_a_document_change(
+    monkeypatch, tool, arguments
+):
+    # The document is active again for every later request.
+    companion = _Companion(wait_reply=_replaced_wait())
+
+    result = await _dispatch(monkeypatch, companion, tool, arguments)
+
+    assert _WAIT in companion.routes()
+    assert result["data"]["error"] == "gh_target_changed"
+    assert result["data"]["change_status"] == "changed"
+    assert result["data"]["tool_result"]["data"]["phase"] == "solve_readiness"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field", ["receipt_id", "document_session_id", "gh_document_id", "status"]
+)
+async def test_another_receipt_is_not_a_document_change(monkeypatch, field):
+    reply = _replaced_wait()
+    reply["data"]["receipt"][field] = {
+        "gh_document_id": OTHER,
+        "status": "superseded",
+    }.get(field, "another")
+
+    result = await _dispatch(monkeypatch, _Companion(wait_reply=reply), *_UPDATE)
+
+    assert result["data"]["error"] == "script_pipeline_incomplete"
+    assert result["data"]["phase"] == "solve_readiness"
+
+
+@pytest.mark.asyncio
+async def test_closing_the_document_later_keeps_the_first_reason(monkeypatch):
+    companion = _Companion(switches={_WAIT: OTHER, _RECORD: None})
+
+    result = await _dispatch(monkeypatch, companion, *_UPDATE)
+
+    assert companion.routes()[-2:] == [_WAIT, _RECORD]
+    assert result["data"]["error"] == "gh_target_changed"
+    assert result["data"]["change_status"] == "changed"
+
+
+_COUNTS = {
+    "created": 0, "deleted": 0, "values_set": 0, "connected": 0, "disconnected": 0,
+    "errors": None,
+}
+_BAKED = {
+    "totalBaked": 2, "totalAdded": 0, "totalReplaced": 0, "totalUnchanged": 2,
+    "totalRemoved": 0, "totalSkipped": 0, "perTarget": [],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments", "route", "reply", "status"),
+    [
+        ("gh_undo", {}, "/gh/undo",
+         {"message": "Undo successful", "epoch": 3, "snapshot": {}}, "changed"),
+        ("gh_clear", {}, "/gh/clear", {"cleared": True, "objectsRemoved": 4}, "changed"),
+        ("gh_clear", {}, "/gh/clear", {"cleared": True, "objectsRemoved": 0}, "unchanged"),
+        ("gh_edit", {"epoch": 1, "delete": ["C1"]}, "/gh/edit",
+         {"edit_summary": {**_COUNTS, "deleted": 1}}, "changed"),
+        ("gh_edit", {"epoch": 1, "delete": ["C1"]}, "/gh/edit",
+         {"edit_summary": _COUNTS}, "unchanged"),
+        # The companion does not count group changes.
+        ("gh_edit", {"epoch": 1, "groups": [{"name": "G", "members": ["C1"]}]},
+         "/gh/edit", {"edit_summary": _COUNTS}, "unknown"),
+        ("gh_move", {"positions": [{"guid": "C1", "x": 1, "y": 2}]}, "/gh/move",
+         {"moved": 1, "total": 1, "results": []}, "changed"),
+        ("gh_move", {"positions": [{"guid": "C1", "x": 1, "y": 2}]}, "/gh/move",
+         {"moved": 0, "total": 1, "results": []}, "unchanged"),
+        ("gh_connect", {"sourceGuid": "C1", "targetGuid": "C2"}, "/gh/connect",
+         {"connected": True, "source": {"guid": "C1", "index": 0},
+          "target": {"guid": "C2", "index": 0}}, "changed"),
+        ("gh_set_value", {"guid": "C1", "value": 2}, "/gh/value",
+         {"guid": "C1", "solve_relevant_mutation_committed": True}, "changed"),
+        ("gh_preview", {"guids": ["C1"], "enabled": False}, "/gh/preview",
+         {"modified": 1}, "changed"),
+        ("gh_set_reference", {"paramGuid": "C1", "rhinoObjectId": "R1"},
+         "/gh/set-reference", {"guid": "C1"}, "changed"),
+        ("gh_clear_reference", {"guid": "C1"}, "/gh/clear-reference",
+         {"guid": "C1", "message": "Cleared persistent references"}, "changed"),
+        ("gh_cluster", {"guids": ["C1", "C2"]}, "/gh/cluster", {"guid": "C3"}, "changed"),
+        ("gh_bake_output", {"bakeAll": True}, "/gh/bake",
+         {**_BAKED, "totalAdded": 1}, "changed"),
+        ("gh_bake_output", {"bakeAll": True}, "/gh/bake", _BAKED, "unchanged"),
+        # A bake that skipped its output may still have added a layer.
+        ("gh_bake_output", {"bakeAll": True}, "/gh/bake",
+         {**_BAKED, "totalUnchanged": 0, "totalSkipped": 1}, "unknown"),
+    ],
+)
+async def test_a_document_change_reports_what_each_tool_had_done(
+    monkeypatch, tool, arguments, route, reply, status
+):
+    companion = _Companion(switches={_RECORD: OTHER}, replies={route: reply})
+
+    result = await _dispatch(monkeypatch, companion, tool, arguments)
+
+    data = result["data"]
+    assert companion.routes().count(route) == 1
+    assert result["success"] is False
+    assert data["error"] == "gh_target_changed"
+    assert data["change_status"] == status
+    target = (
+        "the Rhino document"
+        if tool == "gh_bake_output"
+        else f"Grasshopper document {DOC}"
+    )
+    assert (f"already changed {target}" in data["message"]) is (status == "changed")
+    assert (f"may have changed {target}" in data["message"]) is (status == "unknown")
+    if status == "unchanged":
+        assert "Nothing was changed" in data["message"]
+        assert "tool_result" not in data
+    else:
+        assert data["writes"][0]["outcome"] == status
+        assert data["tool_result"]["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_refused_script_read_does_not_return_the_source(monkeypatch):
+    companion = _Companion(
+        switches={_RECORD: OTHER},
+        replies={"/gh/script": {"action": "get", "script": "SECRET = 1"}},
+    )
+
+    result = await _dispatch(monkeypatch, companion, "gh_set_script", {"guid": "C1"})
+
+    # The read keeps its mutation lock.
+    assert companion.scope_of("/gh/script") == ("mutation", DOC)
+    assert result["data"]["error"] == "gh_target_changed"
+    assert result["data"]["change_status"] == "unchanged"
+    assert "SECRET" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("dry_run", "status"), [(True, "unchanged"), (False, "changed")])
+async def test_a_refused_canvas_cleanup_reports_moves_only(monkeypatch, dry_run, status):
+    companion = _Companion(
+        switches={"/gh/groups" if dry_run else _RECORD: OTHER},
+        replies={
+            "/gh/query": {
+                "objects": [
+                    {"guid": "C1", "type": "Panel", "name": "SECRET", "x": 0, "y": 0}
+                ]
+            },
+            "/gh/connections?guid=C1": {"inputs": [], "outputs": []},
+            "/gh/groups": {"groups": []},
+            "/gh/move": {"moved": 1, "total": 1, "results": []},
+        },
+    )
+
+    result = await _dispatch(
+        monkeypatch, companion, "gh_canvas_cleanup", {"dry_run": dry_run}
+    )
+
+    assert ("/gh/move" in companion.routes()) is not dry_run
+    assert result["data"]["error"] == "gh_target_changed"
+    assert result["data"]["change_status"] == status
+    assert ("tool_result" in result["data"]) is not dry_run
+
+
+@pytest.mark.asyncio
+async def test_a_created_component_is_named_when_its_inspection_is_refused(monkeypatch):
+    companion = _Companion(switches={"/gh/component": OTHER})
+
+    result = await _dispatch(
+        monkeypatch, companion, "gh_explore_component", {"guid": "TYPE", "save": False}
+    )
+
+    assert result["data"]["error"] == "gh_target_changed"
+    assert result["data"]["change_status"] == "changed"
+    assert result["data"]["writes"] == [
+        {"operation": "create-component", "outcome": "changed", "guid": "component-guid"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("public_mcp", [True, False])
+async def test_an_oversized_refusal_still_says_what_was_done(monkeypatch, public_mcp):
+    monkeypatch.setenv("ROOK_MCP_MAX_WIRE_BYTES", "20000")
+    reply = {
+        "components": ["x" * 30_000],
+        "wires": ["y" * 25_000],
+        "edit_summary": {**_COUNTS, "deleted": 1},
+    }
+    companion = _Companion(switches={_RECORD: OTHER}, replies={"/gh/edit": reply})
+    result = await _dispatch(
+        monkeypatch, companion, "gh_edit", {"epoch": 1, "delete": ["C1"]}
+    )
+
+    projected = server._project_tool_result(result, public_mcp=public_mcp)
+
+    text = (projected.content if public_mcp else projected)[0].text
+    assert len(text) < 20_000
+    data = json.loads(text.removeprefix("Error: "))
+    assert data["error"] == "gh_target_changed"
+    assert data["change_status"] == "changed"
+    assert data["writes"] == [{"operation": "edit", "outcome": "changed"}]
+    assert data["tool_result"]["data"]["edit_summary"]["deleted"] == 1
+    assert data["tool_result_omitted"] == ["components", "wires"]
+    assert "components, wires" in data["message"]
+    if public_mcp:
+        assert projected.structuredContent == {"success": False, "data": data}
+
+
+@pytest.mark.asyncio
+async def test_a_result_that_fits_is_not_shortened(monkeypatch):
+    companion = _Companion(
+        switches={_RECORD: OTHER},
+        replies={"/gh/undo": {"message": "Undo successful", "snapshot": {"a": 1}}},
+    )
+    result = await _dispatch(monkeypatch, companion, "gh_undo", {})
+
+    projected = server._project_tool_result(result, public_mcp=True)
+
+    assert projected.structuredContent["data"] == result["data"]
+    assert "tool_result_omitted" not in result["data"]

@@ -109,14 +109,18 @@ from .gh_document_custody import (
     GhDocumentCustodyError,
     GhToolClassification,
     apply_gh_dispatch_to_http_data,
+    begin_gh_write,
     augment_gh_input_schema,
     clear_observed_gh_document_id,
     current_gh_dispatch_context,
+    finish_gh_write,
     gh_dispatch_scope,
     is_canonical_gh_document_id,
     observe_gh_document_id,
     prepare_public_gh_dispatch,
     project_current_gh_document_id,
+    refuse_changed_gh_document,
+    shorten_gh_refusal,
     validate_public_gh_dispatch,
 )
 from .mcp_tool_profiles import (
@@ -185,6 +189,7 @@ async def call_rhino(
 ) -> dict[str, Any]:
     """Project service-owned GH custody into bridge requests."""
     context = current_gh_dispatch_context()
+    write = begin_gh_write(endpoint, method, data)
     result = await _bridge_call_rhino(
         endpoint,
         method,
@@ -198,6 +203,8 @@ async def call_rhino(
         timeout=timeout,
         verified_instance=verified_instance,
     )
+    if write is not None:
+        finish_gh_write(write, result)
     if context is not None and endpoint.startswith("/gh/"):
         result = observe_gh_document_id(result)
     return result
@@ -1853,6 +1860,12 @@ _GH_SOLVE_RECEIPT_KEYS = frozenset({
 })
 # The companion adds this field when the receipt was issued in a document scope.
 _GH_SOLVE_RECEIPT_DOCUMENT_KEY = "gh_document_id"
+_GH_SOLVE_RECEIPT_IDENTITY_KEYS = (
+    "receipt_id",
+    "document_session_id",
+    "mutation_epoch",
+    _GH_SOLVE_RECEIPT_DOCUMENT_KEY,
+)
 _GH_SOLVE_RECEIPT_STATUSES = frozenset({
     "pending",
     "ready",
@@ -1996,11 +2009,35 @@ def _script_write_evidence(
     return success, committed, raw_receipt, admitted_receipt
 
 
+def _wait_says_document_was_replaced(
+    result: Any, issued_receipt: dict[str, Any]
+) -> bool:
+    """Recognize a wait that ended because its own document was replaced.
+
+    The companion names the document that was active when the wait began, so the
+    reply can still carry the expected ID.
+    """
+
+    data = result.get("data") if type(result) is dict else None
+    if type(data) is not dict or data.get("wait_status") != "terminal":
+        return False
+    receipt = _validated_solve_readiness_receipt(data.get("receipt"))
+    return (
+        receipt is not None
+        and receipt["status"] == "document_replaced"
+        and all(
+            receipt.get(key) == issued_receipt.get(key)
+            for key in _GH_SOLVE_RECEIPT_IDENTITY_KEYS
+        )
+    )
+
+
 async def _wait_for_gh_solve_readiness(
     receipt_id: str,
     port: int,
     *,
     timeout_ms: int = 10_000,
+    issued_receipt: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     transport_timeout = httpx.Timeout(
         connect=TIMEOUT.connect,
@@ -2032,6 +2069,10 @@ async def _wait_for_gh_solve_readiness(
         )
     ):
         result = await send()
+    if issued_receipt is not None and _wait_says_document_was_replaced(
+        result, issued_receipt
+    ):
+        return refuse_changed_gh_document()
     # The nested scope drops a refusal when it ends, so record it here as well.
     return observe_gh_document_id(result)
 
@@ -2062,12 +2103,7 @@ def _validated_ready_wait_receipt(
         return None
     if receipt.get("completed_solution_run_epoch") != receipt.get("solution_run_epoch"):
         return None
-    for key in (
-        "receipt_id",
-        "document_session_id",
-        "mutation_epoch",
-        _GH_SOLVE_RECEIPT_DOCUMENT_KEY,
-    ):
+    for key in _GH_SOLVE_RECEIPT_IDENTITY_KEYS:
         if receipt.get(key) != issued_receipt.get(key):
             return None
     return receipt
@@ -2192,6 +2228,7 @@ async def _execute_gh_update_script(arguments: dict[str, Any], port: int) -> dic
                 wait_result = await _wait_for_gh_solve_readiness(
                     solve_receipt["receipt_id"],
                     port,
+                    issued_receipt=solve_receipt,
                 )
             except Exception:
                 return incomplete("solve_readiness")
@@ -2663,6 +2700,7 @@ async def _execute_gh_create_script(
                 wait_result = await _wait_for_gh_solve_readiness(
                     solve_receipt["receipt_id"],
                     port,
+                    issued_receipt=solve_receipt,
                 )
             except Exception:
                 return incomplete("solve_readiness")
@@ -10954,6 +10992,23 @@ def _project_tool_result(
     if wire_bytes > max_wire_bytes:
         contents = _format_tool_result(result, compact=True)
         wire_bytes = _measure_wire_bytes(result, contents, public_mcp=public_mcp)
+    if wire_bytes > max_wire_bytes:
+
+        def compact_wire_bytes(candidate: dict[str, Any]) -> int:
+            return _measure_wire_bytes(
+                candidate,
+                _format_tool_result(candidate, compact=True),
+                public_mcp=public_mcp,
+            )
+
+        # A refusal must still say what was already changed.
+        shortened = shorten_gh_refusal(
+            result, lambda candidate: compact_wire_bytes(candidate) <= max_wire_bytes
+        )
+        if shortened is not None:
+            result = shortened
+            contents = _format_tool_result(result, compact=True)
+            wire_bytes = compact_wire_bytes(result)
     if wire_bytes > max_wire_bytes:
         safe_result: dict[str, Any] = {
             "success": False,
