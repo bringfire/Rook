@@ -13,6 +13,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace Rook {
 
@@ -34,40 +35,75 @@ inline std::string DisplayModeNames()
     return names;
 }
 
-// The id of the display mode with this name (case-insensitive).
-// Throws std::invalid_argument, naming the available modes, if there is none.
-inline ON_UUID ResolveDisplayModeByName(const std::string& name)
+// The ids and names of these modes, as one comma-separated line.
+inline std::string DisplayModeIds(const std::vector<const CDisplayPipelineAttributes*>& modes)
 {
-    const ON_wString wName = Utf8ToWide(name);
+    std::string ids;
+    for (const CDisplayPipelineAttributes* pAttrs : modes)
+    {
+        if (!ids.empty())
+            ids += ", ";
+        ids += UuidToString(pAttrs->Id()) + " (" + WideToUtf8(pAttrs->EnglishName()) + ")";
+    }
+    return ids;
+}
 
-    const DisplayAttrsMgrListDesc* pDesc =
-        CRhinoDisplayAttrsMgr::FindDisplayAttrsDesc(static_cast<const wchar_t*>(wName));
-    if (pDesc && pDesc->m_pAttrs)
-        return pDesc->m_pAttrs->Id();
+// The id of the display mode with this name (case-insensitive) or this id.
+// The English name comes first, because that is the one GET /display-modes
+// lists; the localized name is what the Rhino menus show.
+// Throws std::invalid_argument, naming the modes to choose from, if no mode or
+// more than one mode matches.
+inline ON_UUID ResolveDisplayMode(const std::string& nameOrId)
+{
+    const ON_wString wName = Utf8ToWide(nameOrId);
 
-    // The SDK looks up the localized name, but Rook lists the English one.
     DisplayAttrsMgrList modes;
     const int count = CRhinoDisplayAttrsMgr::GetDisplayAttrsList(modes);
+    std::vector<const CDisplayPipelineAttributes*> english;
+    std::vector<const CDisplayPipelineAttributes*> local;
     for (int i = 0; i < count; ++i)
     {
         const CDisplayPipelineAttributes* pAttrs = modes[i].m_pAttrs;
-        if (pAttrs && wName.CompareNoCase(pAttrs->EnglishName()) == 0)
-            return pAttrs->Id();
+        if (!pAttrs)
+            continue;
+        if (wName.CompareNoCase(pAttrs->EnglishName()) == 0)
+            english.push_back(pAttrs);
+        if (wName.CompareNoCase(pAttrs->LocalName()) == 0)
+            local.push_back(pAttrs);
     }
 
+    const std::vector<const CDisplayPipelineAttributes*>& matches =
+        english.empty() ? local : english;
+    if (matches.size() > 1)
+    {
+        throw std::invalid_argument(
+            "More than one display mode is named '" + nameOrId + "'. Nothing was changed. "
+            "Use the id of the one you want instead of the name: " + DisplayModeIds(matches));
+    }
+    if (matches.size() == 1)
+        return matches.front()->Id();
+
+    const ON_UUID id = ON_UuidFromString(nameOrId.c_str());
+    if (!ON_UuidIsNil(id) && CRhinoDisplayAttrsMgr::FindDisplayAttrs(id))
+        return id;
+
     throw std::invalid_argument(
-        "Display mode '" + name + "' not found. Nothing was changed. "
+        "Display mode '" + nameOrId + "' not found. Nothing was changed. "
         "Use one of these names exactly (rhino_display_modes lists them): " +
         DisplayModeNames());
 }
 
-// The name of the display mode the view's active viewport has now. On a layout
-// page that is the page itself, or the active detail; other details keep theirs.
-inline std::string AppliedDisplayModeName(const CRhinoView& view)
+// The name of the display mode this viewport of the view has now. On a layout
+// page the viewport is the page itself or one detail; other details keep theirs.
+// Empty if Rhino does not say, for example for a mode that is not installed here.
+inline std::string AppliedDisplayModeName(const CRhinoView& view, const CRhinoViewport& viewport)
 {
     const CDisplayPipelineAttributes* pAttrs =
-        CRhinoDisplayAttrsMgr::FindDisplayAttrs(view.ActiveViewport().m_v.m_display_mode_id);
-    return pAttrs ? WideToUtf8(pAttrs->EnglishName()) : "current";
+        CRhinoDisplayAttrsMgr::FindDisplayAttrs(viewport.m_v.m_display_mode_id);
+    // The view draws with these attributes. They say nothing about a detail.
+    if (!pAttrs && viewport.RuntimeSerialNumber() == view.MainViewport().RuntimeSerialNumber())
+        pAttrs = view.DisplayAttributes();
+    return pAttrs ? WideToUtf8(pAttrs->EnglishName()) : std::string();
 }
 
 // Sets the display mode of the view's active viewport.
@@ -79,9 +115,12 @@ inline void ApplyDisplayMode(CRhinoView& view, const ON_UUID& modeId)
 
     if (ON_UuidCompare(view.ActiveViewport().m_v.m_display_mode_id, modeId) != 0)
     {
+        const std::string applied = AppliedDisplayModeName(view, view.ActiveViewport());
         throw std::runtime_error(
-            "Rhino did not apply the display mode. The viewport still has '" +
-            AppliedDisplayModeName(view) + "'. Check it with rhino_display_modes.");
+            "Rhino did not apply the display mode. The viewport " +
+            (applied.empty() ? std::string("has a mode Rhino does not name")
+                             : "still has '" + applied + "'") +
+            ". Check it with rhino_display_modes.");
     }
 }
 

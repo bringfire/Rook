@@ -102,13 +102,46 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     {
         // Forward the full request body to the managed Tier 3 handler. The
         // managed side reads documentSerialNumber from the same body and
-        // pins the document via DocumentContext.WithDocument, so we do not
-        // need to rewrite the payload — just pass it through.
+        // pins the document via DocumentContext.WithDocument, so only the
+        // display mode is rewritten: the managed lookup also takes the start
+        // of a name, and captures in the current mode if nothing matches. It
+        // gets the id of a mode that exists instead.
+        std::string forwardBody = req.body.empty() ? body.dump() : req.body;
+        if (body.contains("displayMode") && !body["displayMode"].is_null())
+        {
+            if (!body["displayMode"].is_string())
+            {
+                CRookServer::SendError(res,
+                    "displayMode must be a string: a display mode name or id. "
+                    "Nothing was changed. rhino_display_modes lists them.");
+                return;
+            }
+            const std::string requested = body["displayMode"].get<std::string>();
+            // Empty and "current" both mean: the mode the view has.
+            if (!requested.empty() && !IEquals(requested, "current"))
+            {
+                try
+                {
+                    body["displayMode"] = CMainThreadDispatcher::Instance().Dispatch(
+                        [requested]() -> std::string
+                    {
+                        return UuidToString(ResolveDisplayMode(requested));
+                    }).get();
+                }
+                catch (const std::exception& ex)
+                {
+                    CRookServer::SendError(res, ex.what());
+                    return;
+                }
+                forwardBody = body.dump();
+            }
+        }
+
         std::string responseJson;
         int statusCode = 0;
         std::string invokeError;
         const auto invokeResult = InvokeViewportCaptureTier3WithBody(
-            req.body.empty() ? body.dump() : req.body,
+            forwardBody,
             responseJson,
             statusCode,
             invokeError);
@@ -184,7 +217,7 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         // Refuse an unknown display mode before anything is changed.
         const ON_UUID requestedDisplayModeId = displayMode.empty()
             ? ON_nil_uuid
-            : ResolveDisplayModeByName(displayMode);
+            : ResolveDisplayMode(displayMode);
 
         // Create output directory
         fs::create_directories(fs::path(filePathStr).parent_path());
@@ -195,6 +228,8 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         CRhinoViewport& vp = view->ActiveViewport();
         ON_Viewport savedVP = vp.VP();  // snapshot entire camera state
         bool viewChanged = false;
+        const unsigned int viewSn = view->RuntimeSerialNumber();
+        const unsigned int viewportSn = vp.RuntimeSerialNumber();
 
         std::string actualViewName = WideToUtf8(vp.Name());
 
@@ -270,14 +305,34 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             RhinoApp().RunScript(docRuntimeSn, captureCmd.c_str(), 0);
         }
 
-        const std::string appliedDisplayMode = AppliedDisplayModeName(*view);
+        // A command can run other code, which can close the view or activate
+        // another layout detail. Look both up again before using them.
+        view = CRhinoView::FromRuntimeSerialNumber(viewSn);
+        CRhinoViewport* viewport = CRhinoViewport::FromRuntimeSerialNumber(viewportSn);
+        if (!view || !viewport)
+        {
+            throw std::runtime_error(
+                "The view or layout detail was closed during the capture, so there is no "
+                "reliable picture of it. Activate the view to capture, then call "
+                "rhino_viewport again.");
+        }
+
+        const std::string appliedDisplayMode = AppliedDisplayModeName(*view, *viewport);
 
         // 5. Restore viewport state if we changed it
         if (viewChanged)
         {
-            CRhinoViewport& vpRestore = view->ActiveViewport();
-            vpRestore.SetVP(savedVP, true);  // restore full camera/projection state
+            viewport->SetVP(savedVP, true);  // restore full camera/projection state
             view->Redraw();
+        }
+
+        if (view->ActiveViewport().RuntimeSerialNumber() != viewportSn)
+        {
+            throw std::runtime_error(
+                "Another layout detail became active during the capture, so the picture may "
+                "show the wrong one. The first detail has its camera back, but the one that is "
+                "active now may have a changed camera. Activate the detail to capture, then "
+                "call rhino_viewport again.");
         }
 
         // Verify the file was created
@@ -289,7 +344,14 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         data["width"] = width;
         data["height"] = height;
         data["viewName"] = actualViewName;
-        data["displayMode"] = appliedDisplayMode;
+        data["displayMode"] = appliedDisplayMode.empty() ? nlohmann::json(nullptr)
+                                                         : nlohmann::json(appliedDisplayMode);
+        if (appliedDisplayMode.empty())
+        {
+            data["displayModeNote"] =
+                "Rhino did not say which display mode this viewport has. "
+                "To be sure of the mode, request one with displayMode.";
+        }
         data["savedToFile"] = true;
         data["filePath"] = filePathStr;
         data["message"] = "Image saved to file. Use the Read tool to view the image.";
