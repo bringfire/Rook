@@ -1,30 +1,50 @@
 """Live-Rhino tests: the picture ``rhino_viewport`` writes is the one asked for.
 
+These tests delete all objects, and change the views, the TMP folder and the
+capture settings of the Rhino they use. So they use only the Rhino named by
+ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID. Start one for testing, for example with
+``rhino_workbench_launch``, which returns both numbers. Never name a Rhino that
+somebody works in. Without the two variables every test is skipped, and if they do
+not name one running Rhino every test fails; in both cases nothing is sent to any
+Rhino. ``test_viewport_capture_live_guard.py`` proves that.
+
+That Rhino must run a RookNative built from this source.
+
 Run:
     pytest -m requires_rhino mcp_server/tests/test_viewport_capture_live.py
-
-Rhino must be running with a RookNative built from this source. Use a throwaway
-session: the tests delete all objects and change the capture settings Rhino remembers.
-If more than one Rhino is open, name the one to use with ROOK_RHINO_PORT and
-ROOK_RHINO_PROCESS_ID.
 """
 
 from __future__ import annotations
 
+import getpass
+import os
 import struct
+import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import pytest
-from PIL import Image
+import pytest_asyncio
+from PIL import Image, ImageChops
 
 from .conftest import _is_error
-from .test_viewport_display_mode_live import _assert_idle, _call, _modes, _ok
+from .test_runscript_safety_live import _assert_owned_runtime_binding
+from .test_viewport_display_mode_live import _assert_idle, _call, _camera, _modes, _ok, _run
 
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
 
 _RGB, _RGBA = 2, 6
+
+
+@pytest.fixture(autouse=True)
+def _only_a_rhino_started_for_testing() -> None:
+    """Runs before every test here, and sends nothing itself."""
+    missing = [n for n in ("ROOK_RHINO_PORT", "ROOK_RHINO_PROCESS_ID") if not os.environ.get(n)]
+    if missing:
+        pytest.skip(f"{' and '.join(missing)} not set: these tests delete all objects, "
+                    "so they need a Rhino that was started for testing")
+    _assert_owned_runtime_binding()
 
 
 def _png(path: str) -> tuple[int, int, int]:
@@ -70,12 +90,19 @@ async def test_picture_has_the_requested_size(asked: dict[str, Any], size: tuple
     captured = await _capture(**asked)
     assert (captured["width"], captured["height"]) == size
     assert "limits" not in captured["message"]
+    # Another Rhino can use the same folder.
+    assert f"_{os.environ['ROOK_RHINO_PROCESS_ID']}_" in Path(captured["filePath"]).name
 
 
-async def test_a_size_outside_the_limits_is_reported() -> None:
-    captured = await _capture(width=50, height=150, scale=0)
-    assert (captured["width"], captured["height"]) == (100, 150)
-    assert "width 50, height 150, scale 0" in captured["message"]
+@pytest.mark.parametrize(
+    ("width", "used"),
+    # As a 32-bit number, the last one is 200.
+    [(50, 100), (4294967496, 4000)],
+)
+async def test_a_size_outside_the_limits_is_reported(width: int, used: int) -> None:
+    captured = await _capture(width=width, height=150, scale=0)
+    assert (captured["width"], captured["height"]) == (used, 150)
+    assert f"width {width}, height 150, scale 0" in captured["message"]
     assert "limits" in captured["message"]
 
 
@@ -93,56 +120,194 @@ async def test_settings_rhino_remembers_do_not_change_the_picture(
     assert (captured["width"], captured["height"]) == (200, 190)
 
 
-async def test_grid_axes_and_transparency_reach_the_picture() -> None:
-    await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
-    size = {"width": 300, "height": 200, "displayMode": "Shaded"}
-    plain = await _capture(**size)
-    plain_bytes = Path(plain["filePath"]).read_bytes()
-    # Two plain pictures are the same, so a difference below means the option.
-    assert Path((await _capture(**size))["filePath"]).read_bytes() == plain_bytes
-    assert _png(plain["filePath"])[2] == _RGB
+async def _reference(path: Path, option: str | None) -> Image.Image:
+    """The same picture, taken by RhinoCommon instead of the command."""
+    await _run(f"""
+import scriptcontext as sc, Rhino, System.Drawing
+capture = Rhino.Display.ViewCapture()
+capture.Width, capture.Height = 300, 200
+capture.ScaleScreenItems = capture.Preview = capture.TransparentBackground = False
+for name in ("DrawGrid", "DrawAxes", "DrawGridAxes"):
+    setattr(capture, name, name == {option!r})
+bitmap = capture.CaptureToBitmap(sc.doc.Views.ActiveView)
+bitmap.Save({str(path)!r}, System.Drawing.Imaging.ImageFormat.Png)
+bitmap.Dispose()
+""")
+    with Image.open(path) as picture:
+        return picture.convert("RGB")
 
-    for option in ("drawGrid", "drawWorldAxes", "drawCPlaneAxes"):
-        captured = await _capture(**size, **{option: True})
-        assert Path(captured["filePath"]).read_bytes() != plain_bytes, option
+
+async def test_grid_axes_and_transparency_reach_the_picture(tmp_path: Path) -> None:
+    await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
+    # Set the mode first. The first picture in a call that changes it can still show the old one.
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    size = {"width": 300, "height": 200}
+    options = {None: None, "drawGrid": "DrawGrid", "drawWorldAxes": "DrawAxes",
+               "drawCPlaneAxes": "DrawGridAxes"}
+
+    pictures = {}
+    for asked in options:
+        captured = await _capture(**size, **({asked: True} if asked else {}))
+        assert _png(captured["filePath"])[2] == _RGB
+        with Image.open(captured["filePath"]) as picture:
+            pictures[asked] = picture.convert("RGB")
+    for asked, name in options.items():
+        reference = await _reference(tmp_path / f"{name}.png", name)
+        # Each option draws its own thing, and not that of another one.
+        same = [a for a in options if ImageChops.difference(pictures[a], reference).getbbox() is None]
+        assert same == [asked]
 
     transparent = await _capture(**size, transparentBackground=True)
     assert _png(transparent["filePath"])[2] == _RGBA
+    # Rhino remembers options, so the next plain picture must turn them off again.
+    plain = await _capture(**size)
+    assert _png(plain["filePath"])[2] == _RGB
+    with Image.open(plain["filePath"]) as picture:
+        assert ImageChops.difference(picture.convert("RGB"), pictures[None]).getbbox() is None
 
 
 async def _frustum() -> list[float]:
-    result = await _ok(
-        "rhino_execute",
-        {
-            "code": "import scriptcontext as sc\nimport Rhino\n"
-            "c = Rhino.DocObjects.ViewportInfo(sc.doc.Views.ActiveView.ActiveViewport)\n"
-            "print('|'.join(repr(v) for v in (c.FrustumLeft, c.FrustumRight, c.FrustumBottom, c.FrustumTop)))\n"
-        },
+    output = await _run(
+        "import scriptcontext as sc\nimport Rhino\n"
+        "c = Rhino.DocObjects.ViewportInfo(sc.doc.Views.ActiveView.ActiveViewport)\n"
+        "print('|'.join(repr(v) for v in (c.FrustumLeft, c.FrustumRight, c.FrustumBottom, c.FrustumTop)))\n"
     )
-    return [float(value) for value in result["output"].strip().split("|")]
+    return [float(value) for value in output.split("|")]
 
 
-@pytest.mark.parametrize("size", [(200, 600), (600, 200), (300, 300)])
-@pytest.mark.parametrize("box", [(100, 5), (5, 100)])
-async def test_zoom_extents_shows_everything_in_a_picture_of_any_shape(
-    size: tuple[int, int], box: tuple[int, int]
-) -> None:
-    await _ok("rhino_execute", {"code": "import rhinoscriptsyntax as rs\nrs.DeleteObjects(rs.AllObjects())"})
-    await _ok(
-        "rhino_create",
-        {"type": "BOX", "origin": [0, 0, 0], "width": box[0], "depth": box[1], "height": 5},
-    )
-    before = await _frustum()
+_WIDE, _TALL = (900, 300), (300, 600)
+_VIEW = "RookCaptureTest"
+
+
+async def _set_up_view(projection: str, shape: tuple[int, int]) -> None:
+    """One long box, seen from the side in a new view of a known shape and projection.
+
+    A new view, because making one of Rhino's own views float and docking it again
+    crashed Rhino 8 (stack overflow in RhinoCore.dll).
+    """
+    if shape == _WIDE:
+        box = (100, 5, 5)
+    else:
+        box = (5, 100, 5) if projection == "Top" else (5, 5, 100)
+    output = await _run(f"""
+import scriptcontext as sc, Rhino, System.Drawing
+import rhinoscriptsyntax as rs
+from Rhino.Geometry import Box, Interval, Plane, Point3d
+if rs.AllObjects():
+    rs.DeleteObjects(rs.AllObjects())
+box = {box!r}
+sc.doc.Objects.AddBox(Box(Plane.WorldXY, *[Interval(0, side) for side in box]))
+view = sc.doc.Views.Add({_VIEW!r}, Rhino.Display.DefinedViewportProjection.Perspective,
+                        System.Drawing.Rectangle(50, 50, {shape[0]}, {shape[1]}), True)
+view.Size = System.Drawing.Size({shape[0]}, {shape[1]})
+sc.doc.Views.ActiveView = view
+viewport = view.ActiveViewport
+if {projection!r} == "Top":
+    # With the name: without it Rhino calls the view "Top", and it is not closed afterwards.
+    viewport.SetProjection(Rhino.Display.DefinedViewportProjection.Top, {_VIEW!r}, False)
+else:
+    x, z = box[0] / 2.0, box[2] / 2.0
+    viewport.SetCameraLocations(Point3d(x, 2, z), Point3d(x + 20, -200, z + 20))
+    if {projection!r} == "TwoPoint":
+        viewport.ChangeToTwoPointPerspectiveProjection(50.0)
+view.Redraw()
+print(viewport.Size.Width, viewport.Size.Height, viewport.IsParallelProjection,
+      viewport.IsTwoPointPerspectiveProjection)
+""")
+    assert output == f"{shape[0]} {shape[1]} {projection == 'Top'} {projection == 'TwoPoint'}"
+
+
+@pytest_asyncio.fixture
+async def _view_closed_after(_only_a_rhino_started_for_testing: None) -> AsyncIterator[None]:
+    yield
+    await _run(f"""
+import scriptcontext as sc
+for view in list(sc.doc.Views):
+    if view.MainViewport.Name == {_VIEW!r}:
+        view.Close()
+sc.doc.Views.ActiveView = sc.doc.Views.Find("Perspective", False)
+""")
+
+
+async def _box_in_picture(width: int, height: int) -> tuple[int, int, int, int]:
     captured = await _capture(
-        width=size[0], height=size[1], view="Top", displayMode="Shaded",
-        zoomExtents=True, transparentBackground=True,
+        width=width, height=height, displayMode="Shaded", zoomExtents=True, transparentBackground=True
     )
-    assert await _frustum() == pytest.approx(before)
     with Image.open(captured["filePath"]) as picture:
-        # Where the box is. Cut off, it would touch an edge.
-        left, top, right, bottom = picture.convert("RGBA").getchannel("A").getbbox()
-    assert 0 < left < right < size[0]
-    assert 0 < top < bottom < size[1]
+        return picture.convert("RGBA").getchannel("A").getbbox()
+
+
+@pytest.mark.parametrize(
+    ("projection", "shape"),
+    [("Top", _WIDE), ("Top", _TALL), ("Perspective", _WIDE), ("Perspective", _TALL), ("TwoPoint", _WIDE)],
+)
+async def test_zoom_extents_shows_the_whole_view_in_a_picture_of_any_shape(
+    projection: str, shape: tuple[int, int], _view_closed_after: None
+) -> None:
+    await _set_up_view(projection, shape)
+    before = await _frustum()
+    # In the shape of the viewport nothing is corrected. This is what Rhino shows. In a
+    # perspective view it leaves almost no margin, so "touches no edge" would not do here.
+    whole = await _box_in_picture(*shape)
+    assert 0 < whole[0] < whole[2] < shape[0] and 0 < whole[1] < whole[3] < shape[1]
+
+    for width, height in ((300, 300), (200, 600), (600, 200)):
+        # The view, smaller, in the middle of the picture. Cut off, the box would be larger.
+        scale = min(width / shape[0], height / shape[1])
+        expected = [
+            (side - shape[i % 2] / 2) * scale + (width, height)[i % 2] / 2
+            for i, side in enumerate(whole)
+        ]
+        assert await _box_in_picture(width, height) == pytest.approx(expected, abs=2), (width, height)
+        assert await _frustum() == pytest.approx(before)
+
+
+async def test_the_corrected_camera_is_not_in_the_view_undo_list(_view_closed_after: None) -> None:
+    undo = "import rhinoscriptsyntax as rs\nrs.Command('_UndoView')"
+    zoom = "import rhinoscriptsyntax as rs\nrs.Command('_-Zoom {}')"
+    await _set_up_view("Top", _WIDE)
+
+    async def view_width() -> float:
+        left, right, _, _ = await _frustum()
+        return right - left
+
+    # UndoView works here: it brings back what was shown before a zoom.
+    await _run(zoom.format("_All _Extents"))
+    zoomed = await view_width()
+    await _run(zoom.format("_Factor 0.5"))
+    assert await view_width() == pytest.approx(2 * zoomed)
+    await _run(undo)
+    assert await view_width() == pytest.approx(zoomed)
+
+    # Zoom Extents shows the same width, so only the correction has another one.
+    await _capture(width=300, height=300, zoomExtents=True)
+    for _ in range(2):
+        await _run(undo)
+        assert await view_width() == pytest.approx(zoomed)
+
+
+async def test_zoom_extents_in_a_locked_view_is_refused_and_changes_nothing(_view_closed_after: None) -> None:
+    await _set_up_view("Perspective", _WIDE)
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    await _run("import scriptcontext as sc\nsc.doc.Views.ActiveView.ActiveViewport.LockedProjection = True")
+    camera, frustum = await _camera(), await _frustum()
+
+    refused = await _call(
+        "rhino_viewport",
+        {"width": 300, "height": 300, "zoomExtents": True, "displayMode": "Wireframe"},
+    )
+    assert _is_error(refused), refused
+    assert "locked" in str(refused)
+    assert "without zoomExtents" in str(refused)
+    # The camera text has the display mode in it.
+    assert await _camera() == camera
+    assert await _frustum() == frustum
+    await _assert_idle()
+
+    # The next call that the message names.
+    captured = await _capture(width=300, height=300)
+    assert (captured["width"], captured["height"]) == (300, 300)
+    assert await _camera() == camera
 
 
 async def test_the_largest_request_ends_without_a_prompt() -> None:
@@ -185,3 +350,29 @@ async def test_an_unusable_folder_is_refused_and_nothing_is_captured(tmp_path: P
         await _assert_idle()
     finally:
         await _set_temp(old)
+
+
+async def test_a_folder_that_forbids_deleting_is_refused_and_nothing_is_captured(tmp_path: Path) -> None:
+    folder = tmp_path / "rook" / "viewports"
+    folder.mkdir(parents=True)
+    user = getpass.getuser()
+    # Deleting a file is allowed by the file or by its folder, so forbid both.
+    for rule in (f"{user}:(DC)", f"{user}:(OI)(IO)(DE)"):
+        subprocess.run(["icacls", str(folder), "/deny", rule], check=True, capture_output=True)
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    old = await _set_temp(str(tmp_path))
+    try:
+        refused = await _call(
+            "rhino_viewport", {"width": 200, "height": 150, "displayMode": "Wireframe"}
+        )
+        assert _is_error(refused), refused
+        assert "cannot be deleted" in str(refused)
+        assert "TEMP" in str(refused)
+        assert (await _modes())[1] == "Shaded"
+        assert [f.stat().st_size for f in folder.iterdir()] == [0]
+        await _assert_idle()
+    finally:
+        await _set_temp(old)
+        subprocess.run(
+            ["icacls", str(folder), "/remove:d", user, "/T"], check=True, capture_output=True
+        )

@@ -6,7 +6,10 @@ never read, and the response repeated the requested size. The native plug-in
 only runs inside Rhino, so these tests pin the code that prevents this. They
 run without Rhino.
 
-The behavioural counterparts are in ``test_viewport_capture_live.py``.
+What needs no Rhino at all (limits, file name, folder, PNG and frustum) is in
+``ViewportCaptureChecks.h`` and is tested by ``ViewportCaptureChecksTests.cpp``,
+which every native build runs. The behavioural counterparts are in
+``test_viewport_capture_live.py``.
 """
 
 from __future__ import annotations
@@ -67,7 +70,10 @@ def test_capture_path_never_goes_through_the_ansi_code_page() -> None:
 def test_folder_is_tried_before_anything_changes() -> None:
     """Rhino saves on the desktop, and reports success, if it cannot use the folder."""
     handler = _handle_viewport()
-    tried = handler.index("std::ofstream(filePath")
+    tried = handler.index("TryCaptureFolder(filePath)")
+    refused = handler.index("if (trial != FolderTrial::Usable)")
+    assert tried < refused
+    tried = handler.index("throw", refused)
     for change in ("ApplyDisplayMode(", "RunScript(", ".SetVP("):
         assert tried < handler.index(change), change
 
@@ -85,10 +91,38 @@ def test_zoom_extents_is_fitted_to_the_shape_of_the_picture() -> None:
     handler = _handle_viewport()
     zoomed = handler.index("_-Zoom _All _Extents")
     fitted = handler.index("ZoomOutToPictureShape(*zoomedView, *zoomedViewport, width, height);")
+    assert "fitted = zoomedView && zoomedViewport &&" in handler
     assert zoomed < fitted < handler.index("captureCmd.c_str()")
     # It changes the camera, so it must be undone with the rest.
     assert handler.index("ON_Viewport savedVP = vp.VP();") < zoomed
-    assert fitted < handler.index("viewport->SetVP(savedVP, false)")
+    restored = handler.index("viewport->SetVP(savedVP, false)")
+    assert fitted < restored
+    # Without it there is no picture, and the error comes after the camera is back.
+    assert handler.index("if (fitted)") < handler.index("captureCmd.c_str()")
+    assert restored < handler.index("if (!fitted)") < handler.index("ReadPngSize(")
+
+
+def test_zoom_extents_in_a_locked_view_is_refused_before_anything_changes() -> None:
+    """Zoom Extents does nothing there, and Rhino takes no other camera."""
+    handler = _handle_viewport()
+    locked = handler.index("if (zoomExtents && view->ActiveViewport().m_v.m_bLockedProjection)")
+    refused = handler.index("throw", locked)
+    for change in ("TryCaptureFolder(", "ApplyDisplayMode(", "RunScript(", ".SetVP("):
+        assert refused < handler.index(change), change
+
+
+def test_the_corrected_camera_is_checked_and_stays_out_of_the_view_undo_list() -> None:
+    fit = _extract_function(_read(VIEWPORT), "static bool ZoomOutToPictureShape")
+    assert "!camera.GetFrustum(" in fit
+    assert "!camera.SetFrustum(" in fit
+    # The last argument is bAddToViewStack, which is true if it is left out.
+    assert "!viewport.SetVP(camera, true, false)" in fit
+
+
+def test_every_native_build_runs_the_checks_that_need_no_rhino() -> None:
+    build = _read(NATIVE.parents[1] / "build_native.ps1")
+    assert "ViewportCaptureChecksTests.cpp" in build
+    assert '"$viewportCaptureTestExecutable"\n' in build.replace("\r\n", "\n")
 
 
 @pytest.mark.asyncio
@@ -96,3 +130,4 @@ async def test_tool_description_states_what_the_reported_size_is(monkeypatch) ->
     tool = (await _public_tools(monkeypatch))["rhino_viewport"]
     assert "real size" in tool.description
     assert "width x scale" in tool.inputSchema["properties"]["scale"]["description"]
+    assert "locked" in tool.inputSchema["properties"]["zoomExtents"]["description"]

@@ -42,7 +42,7 @@ RHINO_GEOMETRY_CORE_TOOLS: tuple[Tool, ...] = (
                 "height": {"type": "integer", "description": "Image height in pixels (default 600, max 4000)"},
                 "view": {"type": "string", "description": "View to set before capture. Standard views: 'Top', 'Bottom', 'Front', 'Back', 'Left', 'Right', 'Perspective'. Also accepts named view names (use rhino_views to list)."},
                 "displayMode": {"type": "string", "description": "Display mode to set before capture, e.g. 'Shaded', 'Rendered', 'Arctic', or a custom mode by its full name or id (use rhino_display_modes to list). The viewport keeps this mode afterwards. An unknown name, or one that two modes share, is refused and nothing is changed."},
-                "zoomExtents": {"type": "boolean", "description": "Zoom to fit all objects before capture (default false)"},
+                "zoomExtents": {"type": "boolean", "description": "Zoom to fit all objects before capture (default false). The camera is put back afterwards. Refused if the projection of the view is locked."},
                 "transparentBackground": {"type": "boolean", "description": "Transparent PNG background (default false)"},
                 "scale": {"type": "integer", "description": "Output scale multiplier 1-10 (default 1). The picture is width x scale by height x scale pixels. Above about 20000 x 20000 pixels Rhino writes no picture and the call fails."},
                 "drawGrid": {"type": "boolean", "description": "Draw the grid in the capture (default false)"},

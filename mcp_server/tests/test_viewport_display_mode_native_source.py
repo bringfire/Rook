@@ -60,7 +60,7 @@ def test_unknown_display_mode_is_refused_before_anything_changes() -> None:
     handler = _code(_handle_viewport())
     resolved = handler.index(": ResolveDisplayMode(displayMode);")
 
-    for change in ("create_directories(", "RunScript(", ".SetVP(", "ApplyDisplayMode("):
+    for change in ("TryCaptureFolder(", "RunScript(", ".SetVP(", "ApplyDisplayMode("):
         assert resolved < handler.index(change), change
 
 
