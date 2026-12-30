@@ -59,6 +59,8 @@ async def _ok(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 async def _open_prompt(code: str, expected: str) -> asyncio.Task[Any]:
     """Start a script that asks for input, and wait until Rhino is asking."""
+    # The first script in a new Rhino starts Python, which can take many seconds.
+    await _ok("rhino_execute", {"code": "print('ready')"})
     script = asyncio.create_task(_call("rhino_execute", {"code": code}))
     deadline = time.monotonic() + 8
     state: Any = None
@@ -74,8 +76,14 @@ async def _cancel() -> None:
     cancelled = await _ok("rhino_command_interactive_cancel", {})
     assert cancelled["cancelled"] is True, cancelled
     assert cancelled["verified"] is True, cancelled
-    prompt = await _ok("rhino_command_interactive_prompt", {})
-    assert prompt["is_active"] is False, prompt
+    # A busy Rhino can miss the short time-out of a prompt read, so read again.
+    prompt: Any = None
+    for _ in range(10):
+        prompt = await _call("rhino_command_interactive_prompt", {})
+        if not _is_error(prompt):
+            break
+        await asyncio.sleep(0.2)
+    assert not _is_error(prompt) and prompt["is_active"] is False, prompt
 
 
 async def _output(script: asyncio.Task[Any]) -> list[str]:
