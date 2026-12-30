@@ -39,7 +39,7 @@ RHINO_GEOMETRY_CORE_TOOLS: tuple[Tool, ...] = (
                 "width": {"type": "integer", "description": "Image width in pixels (default 800, max 4000)"},
                 "height": {"type": "integer", "description": "Image height in pixels (default 600, max 4000)"},
                 "view": {"type": "string", "description": "View to set before capture. Standard views: 'Top', 'Bottom', 'Front', 'Back', 'Left', 'Right', 'Perspective'. Also accepts named view names (use rhino_views to list)."},
-                "displayMode": {"type": "string", "description": "Display mode override: 'Shaded', 'Rendered', 'Wireframe', 'Ghosted', 'Arctic', etc."},
+                "displayMode": {"type": "string", "description": "Display mode to set before capture, e.g. 'Shaded', 'Rendered', 'Arctic', or a custom mode by its full name or id (use rhino_display_modes to list). The viewport keeps this mode afterwards. An unknown name, or one that two modes share, is refused and nothing is changed."},
                 "zoomExtents": {"type": "boolean", "description": "Zoom to fit all objects before capture (default false)"},
                 "transparentBackground": {"type": "boolean", "description": "Transparent PNG background (default false)"},
                 "scale": {"type": "integer", "description": "Output scale multiplier 1-10 (default 1)"},

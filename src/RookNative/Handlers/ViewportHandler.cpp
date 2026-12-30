@@ -14,6 +14,7 @@
 #include "Handlers/ViewportLockPolicy.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
+#include "Models/DisplayModes.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -101,13 +102,46 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     {
         // Forward the full request body to the managed Tier 3 handler. The
         // managed side reads documentSerialNumber from the same body and
-        // pins the document via DocumentContext.WithDocument, so we do not
-        // need to rewrite the payload — just pass it through.
+        // pins the document via DocumentContext.WithDocument, so only the
+        // display mode is rewritten: the managed lookup also takes the start
+        // of a name, and captures in the current mode if nothing matches. It
+        // gets the id of a mode that exists instead.
+        std::string forwardBody = req.body.empty() ? body.dump() : req.body;
+        if (body.contains("displayMode") && !body["displayMode"].is_null())
+        {
+            if (!body["displayMode"].is_string())
+            {
+                CRookServer::SendError(res,
+                    "displayMode must be a string: a display mode name or id. "
+                    "Nothing was changed. rhino_display_modes lists them.");
+                return;
+            }
+            const std::string requested = body["displayMode"].get<std::string>();
+            // Empty and "current" both mean: the mode the view has.
+            if (!requested.empty() && !IEquals(requested, "current"))
+            {
+                try
+                {
+                    body["displayMode"] = CMainThreadDispatcher::Instance().Dispatch(
+                        [requested]() -> std::string
+                    {
+                        return UuidToString(ResolveDisplayMode(requested));
+                    }).get();
+                }
+                catch (const std::exception& ex)
+                {
+                    CRookServer::SendError(res, ex.what());
+                    return;
+                }
+                forwardBody = body.dump();
+            }
+        }
+
         std::string responseJson;
         int statusCode = 0;
         std::string invokeError;
         const auto invokeResult = InvokeViewportCaptureTier3WithBody(
-            req.body.empty() ? body.dump() : req.body,
+            forwardBody,
             responseJson,
             statusCode,
             invokeError);
@@ -176,27 +210,38 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
 
-        // Create output directory
-        fs::create_directories(fs::path(filePathStr).parent_path());
-
         CRhinoView* view = pDoc->ActiveView();
         if (!view)
             throw std::runtime_error("No active view available");
+
+        // Refuse an unknown display mode before anything is changed.
+        const ON_UUID requestedDisplayModeId = displayMode.empty()
+            ? ON_nil_uuid
+            : ResolveDisplayMode(displayMode);
+
+        // Create output directory
+        fs::create_directories(fs::path(filePathStr).parent_path());
 
         // Save current viewport state for restoration after capture.
         // RunScript commands permanently modify the viewport, so we must
         // restore the full ON_Viewport snapshot after capture.
         CRhinoViewport& vp = view->ActiveViewport();
         ON_Viewport savedVP = vp.VP();  // snapshot entire camera state
+        const ON_3dPoint savedTarget = vp.Target();
         bool viewChanged = false;
-        bool displayModeChanged = false;
+        const unsigned int viewSn = view->RuntimeSerialNumber();
+        const unsigned int viewportSn = vp.RuntimeSerialNumber();
 
         std::string actualViewName = WideToUtf8(vp.Name());
-        std::string actualDisplayMode = "current";
 
         // Apply view settings
 
-        // 1. Set view if requested — standard view names or named views
+        // 1. Set display mode if requested. First, so that nothing else has
+        //    changed if Rhino does not take it.
+        if (!ON_UuidIsNil(requestedDisplayModeId))
+            ApplyDisplayMode(*view, requestedDisplayModeId);
+
+        // 2. Set view if requested — standard view names or named views
         if (!viewName.empty())
         {
             std::wstring viewCmd = ViewNameToCommand(viewName);
@@ -237,17 +282,6 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             }
         }
 
-        // 2. Set display mode if requested
-        if (!displayMode.empty())
-        {
-            ON_wString wDisplayMode = Utf8ToWide(displayMode);
-            std::wstring cmd = L"_-SetDisplayMode " +
-                std::wstring(static_cast<const wchar_t*>(wDisplayMode));
-            RhinoApp().RunScript(docRuntimeSn, cmd.c_str(), 0);
-            actualDisplayMode = displayMode;
-            displayModeChanged = true;
-        }
-
         // 3. Zoom extents if requested
         if (zoomExtents)
         {
@@ -272,12 +306,39 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             RhinoApp().RunScript(docRuntimeSn, captureCmd.c_str(), 0);
         }
 
-        // 5. Restore viewport state if we changed it
+        // A command can run other code, which can close the view or activate
+        // another one. Look everything up again before using it.
+        view = CRhinoView::FromRuntimeSerialNumber(viewSn);
+        CRhinoViewport* viewport = CRhinoViewport::FromRuntimeSerialNumber(viewportSn);
+        if (!view || !viewport)
+        {
+            throw std::runtime_error(
+                "The view or layout detail was closed during the capture, so there is no "
+                "reliable picture of it. Activate the view to capture, then call "
+                "rhino_viewport again.");
+        }
+
+        const std::string appliedDisplayMode = AppliedDisplayModeName(*view, *viewport);
+
+        // 5. Restore viewport state if we changed it. SetVP restores the camera
+        //    and projection; the target, which the user orbits around, is separate.
+        const bool cameraRestored = !viewChanged || viewport->SetVP(savedVP, false);
         if (viewChanged)
         {
-            CRhinoViewport& vpRestore = view->ActiveViewport();
-            vpRestore.SetVP(savedVP, true);  // restore full camera/projection state
+            if (cameraRestored)
+                viewport->SetTarget(savedTarget, false);
             view->Redraw();
+        }
+
+        CRhinoDoc* docNow = CRhinoDoc::FromRuntimeSerialNumber(docRuntimeSn);
+        CRhinoView* activeView = docNow ? docNow->ActiveView() : nullptr;
+        if (!activeView || activeView->RuntimeSerialNumber() != viewSn ||
+            view->ActiveViewport().RuntimeSerialNumber() != viewportSn)
+        {
+            throw std::runtime_error(
+                "Another view or layout detail became active during the capture, so the picture "
+                "may show the wrong one, and the camera of the one that is active now may have "
+                "changed. Activate the one to capture, then call rhino_viewport again.");
         }
 
         // Verify the file was created
@@ -289,7 +350,20 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         data["width"] = width;
         data["height"] = height;
         data["viewName"] = actualViewName;
-        data["displayMode"] = actualDisplayMode;
+        data["displayMode"] = appliedDisplayMode.empty() ? nlohmann::json(nullptr)
+                                                         : nlohmann::json(appliedDisplayMode);
+        if (appliedDisplayMode.empty())
+        {
+            data["displayModeNote"] =
+                "Rhino did not say which display mode this viewport has. "
+                "To be sure of the mode, request one with displayMode.";
+        }
+        if (!cameraRestored)
+        {
+            data["cameraNote"] =
+                "Rhino did not put the camera back after the capture. "
+                "The viewport still shows the view in the picture.";
+        }
         data["savedToFile"] = true;
         data["filePath"] = filePathStr;
         data["message"] = "Image saved to file. Use the Read tool to view the image.";
