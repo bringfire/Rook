@@ -789,7 +789,7 @@ namespace Rook.Tests.Handlers
             constructorIl.Emit(OpCodes.Ret);
             DefineReadOnlyProperty(type, "InstanceGuid", typeof(Guid), guidField);
             DefineReadWriteProperty(type, "NickName", typeof(string), nickField);
-            DefineNullProperty(type, "Slider");
+            GhEditCreateSettingsTests.DefineSliderProperty(type);
             var expire = type.DefineMethod("ExpireSolution", MethodAttributes.Public, typeof(void), new[] { typeof(bool) });
             expire.GetILGenerator().Emit(OpCodes.Ret);
             type.CreateType();

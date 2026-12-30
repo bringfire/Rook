@@ -4056,3 +4056,38 @@ async def test_gh_create_script_unified_uses_unified_error_prefix(monkeypatch, p
     assert payload["data"].startswith("gh_create_script failed: "), (
         f"Unified tool exception prefix drifted; got: {payload['data']!r}"
     )
+
+
+@pytest.mark.asyncio
+async def test_gh_edit_schema_lists_the_optional_document_checks():
+    tool = next(tool for tool in await server.list_tools() if tool.name == "gh_edit")
+    require = tool.inputSchema["properties"]["require"]
+
+    assert require["additionalProperties"] is False
+    assert set(require["properties"]) == {"empty_document", "rhino_document_serial", "rhino_units"}
+    assert "require" not in tool.inputSchema["required"]
+
+
+@pytest.mark.asyncio
+async def test_gh_edit_schema_describes_expression_and_slider_settings():
+    tool = next(tool for tool in await server.list_tools() if tool.name == "gh_edit")
+    entry = tool.inputSchema["properties"]["create"]["items"]["properties"]
+
+    assert (entry["variables"]["minItems"], entry["variables"]["maxItems"]) == (1, 3)
+    assert (entry["decimals"]["minimum"], entry["decimals"]["maximum"]) == (0, 6)
+    assert entry["whole"]["type"] == "boolean"
+    assert entry["expression"]["type"] == "string"
+    for field in ("expression", "variables", "decimals", "whole"):
+        assert f'"{field}"' in tool.description
+
+
+@pytest.mark.asyncio
+async def test_gh_edit_tells_the_model_what_an_older_plugin_ignores():
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    edit = tools["gh_edit"]
+
+    for field in ("require", "expression", "variables", "decimals", "whole"):
+        assert f"'{field}'" in edit.description
+    assert "gh_edit_options" in edit.description
+    assert "before the new solution" in edit.description
+    assert edit.inputSchema["properties"]["require"]["minProperties"] == 1

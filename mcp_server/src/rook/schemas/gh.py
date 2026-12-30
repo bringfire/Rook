@@ -36,6 +36,13 @@ Response includes:
 - groups: All groups with member short IDs
 - diagnostics: Error/warning summary with component IDs
 - epoch: Version number for short ID mappings (required for gh_edit)
+- gh_edit_options: The optional gh_edit fields that the running plugin understands
+
+Settings and values worth knowing:
+- expression: On an Expression component, its formula and its input names in order
+- slider_settings: On a slider, its decimals and accuracy (Float, Integer, Even or Odd)
+- panel_output: On a panel with a wire and data, the text it shows. 'value' is only the text typed into it. Each text is cut after 200 characters and then ends in "…"; "truncated": true means more was left out because the canvas has too much panel text. Needs include_data
+- {"error": "unreadable"} in one of these three means Rook could not read it, not that it is empty
 
 Use gh_snapshot to understand the canvas, then gh_edit to apply ordered batch mutations and inspect partial-success results.""",
             inputSchema={
@@ -95,14 +102,35 @@ Create entry types:
 - By GUID: {"temp_id": "T1", "guid": "abc...", "pos": [300, 200]}
 - By name: {"temp_id": "T1", "name": "Sphere", "pos": [300, 200]}
 - Slider: {"temp_id": "T1", "type": "slider", "nick": "R", "min": 0, "max": 10, "value": 5, "pos": [100, 200]}
+- Slider with exact decimals: {"temp_id": "T1", "type": "slider", "min": 0, "max": 100, "value": 80.125, "decimals": 3}. Or "whole": true for whole numbers. Without either, Grasshopper may round the value.
+- Expression with named inputs: {"temp_id": "T1", "guid": "9df5e896-552d-4c8c-b9ca-4fc147ffa022", "expression": "w-a-r", "variables": ["w", "a", "r"]}. The inputs are I0, I1, I2 in that order.
 - Panel: {"temp_id": "T1", "type": "panel", "content": "Output", "pos": [600, 200]}
-- Toggle: {"temp_id": "T1", "type": "toggle", "value": true, "pos": [100, 300]}""",
+- Toggle: {"temp_id": "T1", "type": "toggle", "value": true, "pos": [100, 300]}
+
+Use 'require', 'expression', 'variables', 'decimals' or 'whole' only if gh_edit_options of gh_snapshot lists it: an older plugin ignores these fields without an error. All but 'require' work in 'create' only, not in 'set_values'. If one of them is wrong, the call is refused and nothing is changed.
+
+The returned snapshot has no output data, because it is taken before the new solution. For computed values, such as panel_output, wait for the solve and call gh_snapshot again.""",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "epoch": {
                         "type": "integer",
                         "description": "epoch from most recent gh_snapshot (required)"
+                    },
+                    "require": {
+                        "type": "object",
+                        "description": (
+                            "Optional checks on the open documents, made before the first change. If one "
+                            "fails, the call returns gh_edit_requirement_failed with the expected and actual "
+                            "values, and nothing is changed. Name at least one check."
+                        ),
+                        "minProperties": 1,
+                        "properties": {
+                            "empty_document": {"type": "boolean", "enum": [True], "description": "The definition has no objects, groups included"},
+                            "rhino_document_serial": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Serial number of the active Rhino document"},
+                            "rhino_units": {"type": "string", "description": "Units of the active Rhino document, by their exact Rhino name, e.g. Millimeters"}
+                        },
+                        "additionalProperties": False
                     },
                     "create": {
                         "type": "array",
@@ -125,7 +153,17 @@ Create entry types:
                                 "value": {"description": "Initial value (slider/panel/toggle)"},
                                 "min": {"type": "number", "description": "Min value (slider)"},
                                 "max": {"type": "number", "description": "Max value (slider)"},
-                                "content": {"type": "string", "description": "Text content (panel)"}
+                                "content": {"type": "string", "description": "Text content (panel)"},
+                                "expression": {"type": "string", "description": "Formula. Only for the Expression component, created by its guid, and only together with 'variables'"},
+                                "variables": {
+                                    "type": "array",
+                                    "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]*$"},
+                                    "minItems": 1,
+                                    "maxItems": 3,
+                                    "description": "The Expression's input names, in input order. Letters and digits only; names that differ only in case are refused"
+                                },
+                                "decimals": {"type": "integer", "minimum": 0, "maximum": 6, "description": "Decimals of a slider. Needs min, max and value; a number that does not fit these decimals is refused, not rounded"},
+                                "whole": {"type": "boolean", "description": "true makes a whole-number slider. Needs min, max and value, and no decimals other than 0"}
                             },
                             "required": ["temp_id"]
                         }

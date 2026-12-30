@@ -140,6 +140,7 @@ namespace Rook.Handlers
 
                 // Phase 2: Single pass — classify objects, extract components, groups, relays
                 var components = new List<object>();
+                var panelTextBudget = new PanelTextBudget();
                 var flows = new List<string>();
                 var groups = new List<object>();
                 var relayIds = new List<string>();
@@ -279,7 +280,8 @@ namespace Rook.Handlers
                         if (isSimpleParam)
                         {
                             // Build simple param entry (slider, panel, toggle, value list)
-                            var entry = BuildSimpleParamEntry(obj, shortId, typeName, pos, errors, warnings);
+                            var entry = BuildSimpleParamEntry(
+                                obj, shortId, typeName, pos, errors, warnings, includeData, maxPreviewItems, panelTextBudget);
                             if (entry != null) components.Add(entry);
 
                             // Extract flows for simple params with Sources (receiving data)
@@ -341,7 +343,8 @@ namespace Rook.Handlers
                     ["document"] = new { name = docName ?? "untitled", path = docPath ?? "", runtime_id = runtimeId },
                     ["epoch"] = epoch,
                     ["components"] = components,
-                    ["flows"] = flows
+                    ["flows"] = flows,
+                    ["gh_edit_options"] = GhEditOptions
                 };
 
                 if (groups.Count > 0)
@@ -416,7 +419,8 @@ namespace Rook.Handlers
         }
 
         private object? BuildSimpleParamEntry(object obj, string shortId, string typeName,
-            float[]? pos, List<string> errors, List<string> warnings)
+            float[]? pos, List<string> errors, List<string> warnings,
+            bool includeData, int maxPreviewItems, PanelTextBudget panelTextBudget)
         {
             var name = obj.GetType().GetProperty("Name")?.GetValue(obj)?.ToString();
             var nick = obj.GetType().GetProperty("NickName")?.GetValue(obj)?.ToString();
@@ -437,6 +441,16 @@ namespace Rook.Handlers
             var value = ExtractParamValue(obj, typeName);
             if (value != null)
                 entry["value"] = value;
+
+            if (typeName == "GH_NumberSlider")
+                entry["slider_settings"] = ReadOrUnreadable(() => ReadSliderSettings(obj));
+            if (typeName == "GH_Panel" && includeData)
+            {
+                // Beside the typed text in "value", which a wired panel does not show.
+                var output = ReadOrUnreadable(() => ReadPanelOutput(obj, maxPreviewItems, panelTextBudget));
+                if (output != null)
+                    entry["panel_output"] = output;
+            }
 
             if (errors.Count > 0) entry["errors"] = errors;
             if (warnings.Count > 0) entry["warnings"] = warnings;
@@ -520,6 +534,9 @@ namespace Rook.Handlers
 
             if (componentGuid != null)
                 entry["componentGuid"] = componentGuid;
+
+            if (string.Equals(componentGuid, ExpressionComponentGuid, StringComparison.OrdinalIgnoreCase))
+                entry["expression"] = ReadOrUnreadable(() => ReadExpressionSettings(obj));
 
             if (category != null)
                 entry["category"] = category;
@@ -654,18 +671,39 @@ namespace Rook.Handlers
             catch { return null; }
         }
 
-        private object? ExtractDataPreview(object param, int maxItems)
+        /// <summary>The data of a parameter, or null if it has none or can't be read.</summary>
+        private static object? ExtractDataPreview(object param, int maxItems) =>
+            TryReadDataPreview(param, maxItems, out var preview, out _) ? preview : null;
+
+        /// <summary>
+        /// Reads the data of a parameter. True with null means it has none; false means it can't be read.
+        /// Not complete means that a part Grasshopper always has was missing, and its default was used.
+        /// </summary>
+        private static bool TryReadDataPreview(
+            object param, int maxItems, out Dictionary<string, object?>? data, out bool complete)
         {
+            data = null;
+            complete = false;
             try
             {
                 var volatileData = param.GetType().GetProperty("VolatileData")?.GetValue(param);
-                if (volatileData == null) return null;
+                if (volatileData == null) return false;
 
-                var isEmpty = volatileData.GetType().GetProperty("IsEmpty")?.GetValue(volatileData) as bool? ?? true;
-                if (isEmpty) return null;
+                if (volatileData.GetType().GetProperty("IsEmpty")?.GetValue(volatileData) is not bool isEmpty)
+                    return false;
+                complete = isEmpty;
+                if (isEmpty) return true;
 
-                var pathCount = volatileData.GetType().GetProperty("PathCount")?.GetValue(volatileData) as int? ?? 0;
-                var dataCount = volatileData.GetType().GetProperty("DataCount")?.GetValue(volatileData) as int? ?? 0;
+                var allRead = true;
+                int ReadCount(string name)
+                {
+                    if (volatileData.GetType().GetProperty(name)?.GetValue(volatileData) is int number)
+                        return number;
+                    allRead = false;
+                    return 0;
+                }
+                var pathCount = ReadCount("PathCount");
+                var dataCount = ReadCount("DataCount");
 
                 string structure;
                 if (pathCount == 1 && dataCount == 1) structure = "single";
@@ -682,31 +720,119 @@ namespace Rook.Handlers
                     result["paths"] = pathCount;
 
                 // Get value previews
-                var allDataMethod = volatileData.GetType().GetMethod("AllData", new[] { typeof(bool) });
-                if (allDataMethod != null)
+                var allData = volatileData.GetType().GetMethod("AllData", new[] { typeof(bool) })
+                    ?.Invoke(volatileData, new object[] { false }) as System.Collections.IEnumerable;
+                if (allData == null)
                 {
-                    var allData = allDataMethod.Invoke(volatileData, new object[] { false })
-                        as System.Collections.IEnumerable;
-                    if (allData != null)
+                    allRead = false;
+                }
+                else
+                {
+                    var preview = new List<string>();
+                    int count = 0;
+                    foreach (var item in allData)
                     {
-                        var preview = new List<string>();
-                        int count = 0;
-                        foreach (var item in allData)
-                        {
-                            if (count >= maxItems) break;
-                            var valueProp = item?.GetType().GetProperty("Value");
-                            var value = valueProp?.GetValue(item);
-                            preview.Add(value?.ToString() ?? item?.ToString() ?? "null");
-                            count++;
-                        }
-                        if (preview.Count > 0)
-                            result["preview"] = preview;
+                        if (count >= maxItems) break;
+                        var valueProp = item?.GetType().GetProperty("Value");
+                        var value = valueProp?.GetValue(item);
+                        preview.Add(value?.ToString() ?? item?.ToString() ?? "null");
+                        count++;
                     }
+                    if (preview.Count > 0)
+                        result["preview"] = preview;
                 }
 
-                return result;
+                data = result;
+                complete = allRead;
+                return true;
             }
-            catch { return null; }
+            catch { return false; }
+        }
+
+        private const int MaxPanelTextLength = 200;
+
+        // The native side takes a reply of at most 1 MiB. Counted as sent, where one character can take six.
+        private const int MaxPanelTextTotal = 200_000;
+
+        private sealed class PanelTextBudget
+        {
+            public int Remaining { get; set; } = MaxPanelTextTotal;
+        }
+
+        private static readonly object Unreadable = new { error = "unreadable" };
+
+        private static object? ReadOrUnreadable(Func<object?> read)
+        {
+            try { return read(); }
+            catch { return Unreadable; }
+        }
+
+        private static object ReadExpressionSettings(object component)
+        {
+            static string ReadText(object source, string name) =>
+                source.GetType().GetProperty(name)?.GetValue(source) as string ??
+                throw new InvalidOperationException($"{name} can't be read.");
+
+            var formula = ReadText(component, "Expression");
+            var parameters = component.GetType().GetProperty("Params")!.GetValue(component)!;
+            var inputs = (System.Collections.IEnumerable)parameters.GetType().GetProperty("Input")!.GetValue(parameters)!;
+            var variables = inputs.Cast<object>()
+                .Select(input => ReadText(input, "NickName"))
+                .ToList();
+            return new { formula, variables };
+        }
+
+        private static object ReadSliderSettings(object obj)
+        {
+            var slider = obj.GetType().GetProperty("Slider")!.GetValue(obj)!;
+            return new
+            {
+                decimals = (int)slider.GetType().GetProperty("DecimalPlaces")!.GetValue(slider)!,
+                accuracy = slider.GetType().GetProperty("Type")!.GetValue(slider)!.ToString(),
+            };
+        }
+
+        /// <summary>What a wired panel shows. Null if it has no wire or no data.</summary>
+        private static object? ReadPanelOutput(object panel, int maxItems, PanelTextBudget budget)
+        {
+            var sources = (System.Collections.IEnumerable)panel.GetType().GetProperty("Sources")!.GetValue(panel)!;
+            if (!sources.Cast<object>().Any())
+                return null;
+            if (!TryReadDataPreview(panel, maxItems, out var data, out var complete) || !complete)
+                return Unreadable;
+            // A branch without items is not "empty" to Grasshopper, but the panel shows nothing.
+            if (data == null || data["count"] is 0)
+                return null;
+            if (!data.TryGetValue("preview", out var value) || value is not List<string> texts)
+                return data;
+
+            var shown = new List<string>();
+            foreach (var text in texts)
+            {
+                var cut = CutPanelText(text);
+                var size = JsonEncodedText.Encode(cut).EncodedUtf8Bytes.Length + 3; // quotes and comma
+                if (size > budget.Remaining)
+                {
+                    data["truncated"] = true;
+                    break;
+                }
+                budget.Remaining -= size;
+                shown.Add(cut);
+            }
+            if (shown.Count > 0)
+                data["preview"] = shown;
+            else
+                data.Remove("preview");
+            return data;
+        }
+
+        private static string CutPanelText(string text)
+        {
+            if (text.Length <= MaxPanelTextLength)
+                return text;
+            // Don't cut a character in two that takes two places in the string.
+            var length = char.IsHighSurrogate(text[MaxPanelTextLength - 1]) ? MaxPanelTextLength - 1 : MaxPanelTextLength;
+            return text.Substring(0, length) + "\u2026";
         }
 
         private sealed class FencedOutputProjection
@@ -1076,6 +1202,15 @@ namespace Rook.Handlers
                 };
             }
 
+            var requirementFailure = CheckEditRequirements(gh, args);
+            if (requirementFailure != null)
+                return requirementFailure;
+
+            var preparedObjects = new Dictionary<int, object>();
+            var preparationFailure = PrepareEditObjects(gh, args, preparedObjects);
+            if (preparationFailure != null)
+                return preparationFailure;
+
             var errors = new List<string>();
             var tempIdMap = new Dictionary<string, Guid>();
             int created = 0, deleted = 0, valuesSet = 0, connected = 0, disconnected = 0;
@@ -1150,11 +1285,14 @@ namespace Rook.Handlers
                 var createdObjects = new List<object>();
                 if (args.TryGetValue("create", out var createEl) && createEl.ValueKind == JsonValueKind.Array)
                 {
+                    var createIndex = -1;
                     foreach (var item in createEl.EnumerateArray())
                     {
+                        createIndex++;
                         try
                         {
-                            var result = EditCreateComponent(gh, item);
+                            preparedObjects.TryGetValue(createIndex, out var preparedObject);
+                            var result = EditCreateComponent(gh, item, preparedObject);
                             if (result.guid != null)
                             {
                                 var tempId = item.TryGetProperty("temp_id", out var tid)
@@ -1991,8 +2129,18 @@ namespace Rook.Handlers
                 }
             }
 
-            if (issues.Count == 0)
-                return null;
+            ValidateEditRequirements(args, AddIssue);
+            if (args.TryGetValue("create", out var createSettings))
+            {
+                foreach (var (path, code, value) in ValidateCreateSettings(createSettings))
+                    AddIssue(path, code, value);
+            }
+
+            return issues.Count == 0 ? null : EditAdmissionFailure(issues);
+        }
+
+        private static ApiResponse EditAdmissionFailure(List<Dictionary<string, object?>> issues)
+        {
             return new ApiResponse
             {
                 Success = false,
@@ -2053,8 +2201,11 @@ namespace Rook.Handlers
         /// Create a single component from a batch edit entry.
         /// Returns the new InstanceGuid, the component object (for undo recording), or an error message.
         /// </summary>
-        private (Guid? guid, object? component, string? error) EditCreateComponent(GrasshopperContext gh, JsonElement item)
+        private (Guid? guid, object? component, string? error) EditCreateComponent(GrasshopperContext gh, JsonElement item, object? prepared = null)
         {
+            if (prepared != null)
+                return AddCreatedObject(gh, prepared);
+
             float x = 100, y = 100;
             if (item.TryGetProperty("pos", out var posEl) && posEl.ValueKind == JsonValueKind.Array)
             {
@@ -2182,16 +2333,12 @@ namespace Rook.Handlers
             }
 
             // Position and add to document
-            var createAttrMethod = component!.GetType().GetMethod("CreateAttributes", BindingFlags.Public | BindingFlags.Instance);
-            createAttrMethod?.Invoke(component, null);
+            PlaceEditObject(component!, new PointF(x, y));
+            return AddCreatedObject(gh, component!);
+        }
 
-            var attrP = component.GetType().GetProperty("Attributes");
-            if (attrP != null)
-            {
-                var attr = attrP.GetValue(component);
-                attr?.GetType().GetProperty("Pivot")?.SetValue(attr, new PointF(x, y));
-            }
-
+        private (Guid? guid, object? component, string? error) AddCreatedObject(GrasshopperContext gh, object component)
+        {
             var guidResult = AddObjectToDocument(gh.Document!, component);
             if (guidResult == null) return (null, null, "AddObjectToDocument returned null");
 

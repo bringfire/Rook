@@ -1011,12 +1011,438 @@ namespace Rook.Tests.Handlers
             Assert.Equal(1, document.ScheduleCount);
         }
 
+        private static JsonElement[] RefusedRequirements(ApiResponse response, FakeDocument document, int objects)
+        {
+            Assert.False(response.Success);
+            var data = Element(response.Data);
+            Assert.Equal("gh_edit_requirement_failed", data.GetProperty("error").GetString());
+            Assert.EndsWith("Nothing was changed.", data.GetProperty("message").GetString());
+            Assert.False(data.TryGetProperty("solve_readiness_receipt", out _));
+            Assert.Equal(0, document.ScheduleCount);
+            Assert.Equal(objects, document.ObjectsWithoutObservation.Count);
+            return data.GetProperty("failed").EnumerateArray().ToArray();
+        }
+
+        private static string Failure(JsonElement failed) =>
+            $"{failed.GetProperty("requirement").GetString()}|{failed.GetProperty("expected").GetRawText()}|{failed.GetProperty("actual").GetRawText()}";
+
+        private static string EditBody(int epoch, string require) =>
+            "{\"epoch\":" + epoch + ",\"require\":" + require + ",\"create\":[{\"temp_id\":\"T1\",\"type\":\"slider\"}]}";
+
+        private const string AllRequirements =
+            "{\"empty_document\":true,\"rhino_document_serial\":12,\"rhino_units\":\"Millimeters\"}";
+
+        [Fact]
+        public void ApplyEdit_RequireEmpty_RefusesDocumentWithObjects()
+        {
+            var document = new FakeDocument(new GH_NumberSlider(Guid.NewGuid()));
+            var handler = CreateHandler(document);
+            var epoch = Element(handler.TakeSnapshot(null).Data).GetProperty("epoch").GetInt32();
+
+            var response = handler.ApplyEdit(EditBody(epoch, "{\"empty_document\":true}"));
+
+            Assert.Equal("empty_document|0|1", Failure(Assert.Single(RefusedRequirements(response, document, 1))));
+        }
+
+        [Fact]
+        public void ApplyEdit_RequireEmpty_RefusesUnreadableDocument()
+        {
+            var document = new FakeDocument();
+            var handler = CreateHandler(document);
+            var epoch = Element(handler.TakeSnapshot(null).Data).GetProperty("epoch").GetInt32();
+            document.ThrowOnObjectsRead = true;
+
+            var response = handler.ApplyEdit(EditBody(epoch, "{\"empty_document\":true}"));
+
+            Assert.Equal("empty_document|0|null", Failure(Assert.Single(RefusedRequirements(response, document, 0))));
+        }
+
+        [Fact]
+        public void ApplyEdit_RequireRhino_RefusesOtherSerial()
+        {
+            var document = new FakeDocument();
+            var handler = CreateHandler(document, activeRhinoDocument: () => (13u, "Millimeters"));
+
+            var response = handler.ApplyEdit(EditBody(0, AllRequirements));
+
+            Assert.Equal("rhino_document_serial|12|13", Failure(Assert.Single(RefusedRequirements(response, document, 0))));
+        }
+
+        [Fact]
+        public void ApplyEdit_RequireRhino_RefusesOtherUnits()
+        {
+            var document = new FakeDocument();
+            var handler = CreateHandler(document, activeRhinoDocument: () => (12u, "Inches"));
+
+            var response = handler.ApplyEdit(EditBody(0, AllRequirements));
+
+            Assert.Equal("rhino_units|\"Millimeters\"|\"Inches\"", Failure(Assert.Single(RefusedRequirements(response, document, 0))));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ApplyEdit_RequireRhino_RefusesWhenNoRhinoDocument(bool throws)
+        {
+            var document = new FakeDocument();
+            var handler = CreateHandler(
+                document,
+                activeRhinoDocument: () => throws ? throw new InvalidOperationException("no Rhino") : null);
+
+            var response = handler.ApplyEdit(EditBody(0, AllRequirements));
+
+            Assert.Equal(
+                new[] { "rhino_document_serial|12|null", "rhino_units|\"Millimeters\"|null" },
+                RefusedRequirements(response, document, 0).Select(Failure).ToArray());
+        }
+
+        [Fact]
+        public void ApplyEdit_Require_ReportsEveryFailure()
+        {
+            var document = new FakeDocument(new GH_NumberSlider(Guid.NewGuid()));
+            var handler = CreateHandler(document, activeRhinoDocument: () => (13u, "Inches"));
+            var epoch = Element(handler.TakeSnapshot(null).Data).GetProperty("epoch").GetInt32();
+
+            var response = handler.ApplyEdit(EditBody(epoch, AllRequirements));
+
+            Assert.Equal(
+                new[] { "empty_document|0|1", "rhino_document_serial|12|13", "rhino_units|\"Millimeters\"|\"Inches\"" },
+                RefusedRequirements(response, document, 1).Select(Failure).ToArray());
+        }
+
+        [Theory]
+        [InlineData("{\"empty_doc\":true}", "/require/empty_doc", "unknown_requirement")]
+        [InlineData("{\"empty_document\":\"yes\"}", "/require/empty_document", "invalid_requirement")]
+        [InlineData("{\"empty_document\":false}", "/require/empty_document", "invalid_requirement")]
+        [InlineData("{\"rhino_document_serial\":0}", "/require/rhino_document_serial", "invalid_requirement")]
+        [InlineData("{\"rhino_document_serial\":4294967296}", "/require/rhino_document_serial", "invalid_requirement")]
+        [InlineData("{\"rhino_document_serial\":1.5}", "/require/rhino_document_serial", "invalid_requirement")]
+        [InlineData("{\"rhino_units\":\"mm\"}", "/require/rhino_units", "invalid_requirement")]
+        [InlineData("{\"rhino_units\":\"millimeters\"}", "/require/rhino_units", "invalid_requirement")]
+        [InlineData("{\"rhino_units\":\"2\"}", "/require/rhino_units", "invalid_requirement")]
+        [InlineData("[]", "/require", "invalid_requirement")]
+        [InlineData("null", "/require", "invalid_requirement")]
+        [InlineData("{}", "/require", "invalid_requirement")]
+        public void ApplyEdit_Require_RefusesAWrongRequest(string require, string path, string code)
+        {
+            var document = new FakeDocument { ThrowOnObjectsRead = true };
+            var handler = CreateHandler(document);
+
+            var response = handler.ApplyEdit(EditBody(0, require));
+
+            Assert.False(response.Success);
+            var data = Element(response.Data);
+            Assert.Equal("gh_edit_admission_failed", data.GetProperty("error").GetString());
+            var issue = Assert.Single(data.GetProperty("issues").EnumerateArray());
+            Assert.Equal(path, issue.GetProperty("path").GetString());
+            Assert.Equal(code, issue.GetProperty("code").GetString());
+            Assert.Equal(0, document.ObjectsReadCount);
+            Assert.Equal(0, document.ScheduleCount);
+        }
+
+        [Theory]
+        [InlineData("requires")]
+        [InlineData("Require")]
+        [InlineData("requirements")]
+        public void ApplyEdit_MisspelledRequire_IsRefused(string field)
+        {
+            var document = new FakeDocument(new GH_NumberSlider(Guid.NewGuid()));
+            var handler = CreateHandler(document);
+            var epoch = Element(handler.TakeSnapshot(null).Data).GetProperty("epoch").GetInt32();
+
+            var response = handler.ApplyEdit(
+                EditBody(epoch, "{\"empty_document\":true}").Replace("\"require\"", $"\"{field}\""));
+
+            Assert.False(response.Success);
+            var issue = Assert.Single(Element(response.Data).GetProperty("issues").EnumerateArray());
+            Assert.Equal($"/{field}", issue.GetProperty("path").GetString());
+            Assert.Equal("unknown_field_use_require", issue.GetProperty("code").GetString());
+            Assert.Single(document.ObjectsWithoutObservation);
+        }
+
+        [Fact]
+        public void ApplyEdit_RequireMet_Proceeds()
+        {
+            var document = new FakeDocument();
+            var handler = CreateHandler(document, activeRhinoDocument: () => (12u, "Millimeters"));
+
+            var response = handler.ApplyEdit(EditBody(0, AllRequirements));
+
+            Assert.True(response.Success);
+            Assert.Equal(1, Element(response.Data).GetProperty("edit_summary").GetProperty("created").GetInt32());
+            Assert.Single(document.ObjectsWithoutObservation);
+        }
+
+        [Theory]
+        [InlineData("{\"epoch\":0,\"create\":[{\"temp_id\":\"T1\",\"type\":\"slider\"}]}")]
+        [InlineData("{\"epoch\":0,\"require\":{\"empty_document\":true},\"create\":[{\"temp_id\":\"T1\",\"type\":\"slider\"}]}")]
+        public void ApplyEdit_WithoutRhinoRequirement_NeverReadsRhino(string body)
+        {
+            var reads = 0;
+            var document = new FakeDocument();
+            var handler = CreateHandler(document, activeRhinoDocument: () => { reads++; return (12u, "Millimeters"); });
+
+            var response = handler.ApplyEdit(body);
+
+            Assert.True(response.Success);
+            Assert.Single(document.ObjectsWithoutObservation);
+            Assert.Equal(0, reads);
+        }
+
+        private sealed class NullObjectsDocument { public object? Objects => null; }
+        private sealed class NumberObjectsDocument { public object? Objects => 3; }
+        private sealed class ThrowingObjectsDocument { public object? Objects => throw new InvalidOperationException("unreadable"); }
+
+        [Fact]
+        public void TryCountObjects_FailsOnUnreadableState()
+        {
+            var unreadable = new object[]
+            {
+                new object(),
+                new NullObjectsDocument(),
+                new NumberObjectsDocument(),
+                new ThrowingObjectsDocument(),
+            };
+
+            Assert.All(unreadable, item => Assert.False(GrasshopperHandler.TryCountObjects(item, out _)));
+        }
+
+        [Fact]
+        public void TryCountObjects_CountsGroups()
+        {
+            Assert.True(GrasshopperHandler.TryCountObjects(new FakeDocument(new GH_Group(Guid.NewGuid())), out var count));
+            Assert.Equal(1, count);
+        }
+
+        [Fact]
+        public void TakeSnapshot_ListsGhEditOptions()
+        {
+            var data = Element(CreateHandler(new FakeDocument()).TakeSnapshot(null).Data);
+
+            Assert.Contains("require", data.GetProperty("gh_edit_options").EnumerateArray().Select(item => item.GetString()));
+        }
+
+        private const string ExpressionEntry =
+            "\"guid\":\"9df5e896-552d-4c8c-b9ca-4fc147ffa022\",\"expression\":\"d/2\",\"variables\":[\"d\"]";
+        private const string SliderEntry =
+            "\"type\":\"slider\",\"min\":10,\"max\":120.5,\"value\":80.000125,\"decimals\":6";
+
+        private static string CreateBody(params string[] entries) =>
+            "{\"epoch\":0,\"create\":[" +
+            string.Join(",", entries.Select((entry, index) => $"{{\"temp_id\":\"T{index + 1}\",{entry}}}")) + "]}";
+
+        private static void AssertRefusedUntouched(ApiResponse response, FakeDocument document, string path, string code)
+        {
+            Assert.False(response.Success);
+            var data = Element(response.Data);
+            Assert.Equal("gh_edit_admission_failed", data.GetProperty("error").GetString());
+            var issue = Assert.Single(data.GetProperty("issues").EnumerateArray());
+            Assert.Equal(path, issue.GetProperty("path").GetString());
+            Assert.Equal(code, issue.GetProperty("code").GetString());
+            Assert.NotEqual(JsonValueKind.Null, issue.GetProperty("value").ValueKind);
+            Assert.False(data.TryGetProperty("solve_readiness_receipt", out _));
+            Assert.Empty(document.ObjectsWithoutObservation);
+            Assert.Equal(0, document.ScheduleCount);
+            Assert.Equal(0, document.EnabledSetCount);
+        }
+
+        [Theory]
+        [InlineData("throws")]
+        [InlineData("null")]
+        [InlineData("other component")]
+        [InlineData("formula not kept")]
+        public void ApplyEdit_SecondExpressionFails_ChangesNothing(string failure)
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => ++made == 1
+                ? new GhEditCreateSettingsTests.FakeExpression()
+                : failure switch
+                {
+                    "throws" => throw new InvalidOperationException("no component"),
+                    "null" => null,
+                    "other component" => new GhEditCreateSettingsTests.FakeExpression { ComponentGuid = Guid.NewGuid() },
+                    _ => new GhEditCreateSettingsTests.FakeExpression { IgnoreFormula = true },
+                });
+
+            var response = handler.ApplyEdit(CreateBody(ExpressionEntry, ExpressionEntry));
+
+            AssertRefusedUntouched(response, document, "/create/1/expression", "expression_setup_failed");
+            Assert.Equal(2, made);
+        }
+
+        [Fact]
+        public void ApplyEdit_SecondSliderFails_ChangesNothing()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => new GH_NumberSlider(
+                Guid.NewGuid(),
+                new GhEditCreateSettingsTests.RoundingSlider { AlwaysThreeDecimals = ++made == 2 }));
+
+            var response = handler.ApplyEdit(CreateBody(SliderEntry, SliderEntry));
+
+            AssertRefusedUntouched(response, document, "/create/1/decimals", "slider_setup_failed");
+        }
+
+        [Theory]
+        [InlineData("\"nick\":42", "nick", "invalid_nick")]
+        [InlineData("\"pos\":[300,\"bad\"]", "pos", "invalid_pos")]
+        [InlineData("\"pos\":[300]", "pos", "invalid_pos")]
+        [InlineData("\"pos\":[1e60,0]", "pos", "invalid_pos")]
+        [InlineData("\"pos\":\"left\"", "pos", "invalid_pos")]
+        public void ApplyEdit_SecondEntryWithBadNickOrPosition_ChangesNothing(string extra, string field, string code)
+        {
+            foreach (var second in new[] { ExpressionEntry, SliderEntry })
+            {
+                var document = new FakeDocument();
+                var handler = CreateHandler(document, editObjectFactory: MakeFake);
+
+                var response = handler.ApplyEdit(CreateBody(SliderEntry, second + "," + extra));
+
+                AssertRefusedUntouched(response, document, $"/create/1/{field}", code);
+            }
+        }
+
+        [Fact]
+        public void ApplyEdit_SecondEntryWithoutAttributes_ChangesNothing()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) =>
+                new GhEditCreateSettingsTests.FakeExpression { ThrowOnCreateAttributes = ++made == 2 });
+
+            var response = handler.ApplyEdit(CreateBody(ExpressionEntry, ExpressionEntry));
+
+            AssertRefusedUntouched(response, document, "/create/1/expression", "expression_setup_failed");
+        }
+
+        [Fact]
+        public void ApplyEdit_RefusedCreateSetting_IssuesNoReceipt()
+        {
+            var issued = 0;
+            var registry = new GhSolveReceiptRegistry(idFactory: () => $"receipt-{++issued}");
+            var handler = CreateHandler(new FakeDocument(), registry: registry, editObjectFactory: (_, _) => null);
+
+            Assert.False(handler.ApplyEdit(CreateBody(ExpressionEntry)).Success);
+            Assert.Equal(0, issued);
+
+            // The same registry does count an edit that goes ahead.
+            Assert.True(handler.ApplyEdit(CreateBody("\"type\":\"slider\"")).Success);
+            Assert.NotEqual(0, issued);
+        }
+
+        private static object MakeFake(GrasshopperHandler.EditObjectKind kind, Assembly assembly) =>
+            kind == GrasshopperHandler.EditObjectKind.Expression
+                ? new GhEditCreateSettingsTests.FakeExpression()
+                : new GH_NumberSlider(Guid.NewGuid(), new GhEditCreateSettingsTests.RoundingSlider());
+
+        [Fact]
+        public void ApplyEdit_InvalidCreateSetting_NeverMakesAnObject()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => { made++; return null; });
+
+            var response = handler.ApplyEdit(CreateBody(
+                ExpressionEntry, "\"type\":\"slider\",\"min\":0,\"max\":10,\"value\":5,\"decimals\":7"));
+
+            Assert.Equal(
+                "/create/1/decimals",
+                Assert.Single(Element(response.Data).GetProperty("issues").EnumerateArray()).GetProperty("path").GetString());
+            Assert.Equal(0, made);
+        }
+
+        [Fact]
+        public void ApplyEdit_AddsThePreparedObjects()
+        {
+            var document = new FakeDocument();
+            var made = new List<object>();
+            var handler = CreateHandler(document, editObjectFactory: (kind, _) =>
+            {
+                made.Add(kind == GrasshopperHandler.EditObjectKind.Expression
+                    ? new GhEditCreateSettingsTests.FakeExpression()
+                    : new GH_NumberSlider(Guid.NewGuid(), new GhEditCreateSettingsTests.RoundingSlider()));
+                return made.Last();
+            });
+
+            var response = handler.ApplyEdit(CreateBody(
+                ExpressionEntry + ",\"nick\":\"half\",\"pos\":[300,40]",
+                SliderEntry + ",\"nick\":\"width\",\"pos\":[20,60]"));
+
+            Assert.True(response.Success);
+            var summary = Element(response.Data).GetProperty("edit_summary");
+            Assert.Equal(2, summary.GetProperty("created").GetInt32());
+            Assert.Equal(JsonValueKind.Null, summary.GetProperty("errors").ValueKind);
+            foreach (var map in new[] { "temp_id_map", "instance_guids" })
+                Assert.Equal(new[] { "T1", "T2" }, summary.GetProperty(map).EnumerateObject().Select(item => item.Name));
+            Assert.Equal(2, made.Count);
+            Assert.Equal(2, document.ObjectsWithoutObservation.Count);
+            Assert.Same(made[0], document.ObjectsWithoutObservation[0]);
+            Assert.Same(made[1], document.ObjectsWithoutObservation[1]);
+            var expression = (GhEditCreateSettingsTests.FakeExpression)made[0];
+            Assert.Equal(("half", 300f, 40f), (expression.NickName, expression.Attributes!.Pivot.X, expression.Attributes.Pivot.Y));
+            var slider = (GH_NumberSlider)made[1];
+            Assert.Equal(("width", 20f, 60f), (slider.NickName, slider.Attributes!.Pivot.X, slider.Attributes.Pivot.Y));
+            Assert.Equal(80.000125m, ((GhEditCreateSettingsTests.RoundingSlider)slider.Slider).Value);
+        }
+
+        [Fact]
+        public void ApplyEdit_PlainEntries_TakeTodaysPath()
+        {
+            var document = new FakeDocument();
+            var made = 0;
+            var handler = CreateHandler(document, editObjectFactory: (_, _) => { made++; return null; });
+
+            var response = handler.ApplyEdit(CreateBody(
+                "\"guid\":\"9df5e896-552d-4c8c-b9ca-4fc147ffa022\"",
+                "\"type\":\"slider\",\"value\":5"));
+
+            var summary = Element(response.Data).GetProperty("edit_summary");
+            Assert.Equal(1, summary.GetProperty("created").GetInt32());
+            Assert.Single(summary.GetProperty("errors").EnumerateArray());
+            Assert.Equal(0, made);
+        }
+
+        [Fact]
+        public void ApplyEdit_SliderWithoutTheNewFields_IsSetUpAsBefore()
+        {
+            var slider = new GhEditCreateSettingsTests.RoundingSlider();
+            GhEditCreateSettingsTests.SliderOfNewObjects = slider;
+            try
+            {
+                var response = CreateHandler(new FakeDocument()).ApplyEdit(CreateBody(
+                    "\"type\":\"slider\",\"nick\":\"w\",\"min\":10,\"max\":100,\"value\":80.1254"));
+
+                Assert.True(response.Success);
+            }
+            finally
+            {
+                GhEditCreateSettingsTests.SliderOfNewObjects = null;
+            }
+
+            // Rounded by the slider to its own three decimals, not refused.
+            Assert.Equal((10m, 100m, 80.125m, 3), (slider.Minimum, slider.Maximum, slider.Value, slider.DecimalPlaces));
+        }
+
+        [Fact]
+        public void TakeSnapshot_ListsTheCreateSettings()
+        {
+            var data = Element(CreateHandler(new FakeDocument()).TakeSnapshot(null).Data);
+
+            Assert.Equal(
+                new[] { "require", "expression", "variables", "decimals", "whole" },
+                data.GetProperty("gh_edit_options").EnumerateArray().Select(item => item.GetString()));
+        }
+
         private static GrasshopperHandler CreateHandler(
             object document,
             bool globalSolutionsEnabled = true,
             GhSolveReceiptRegistry? registry = null,
             bool throwOnRefresh = false,
-            ReadyCore? bridgeCore = null)
+            ReadyCore? bridgeCore = null,
+            Func<(uint Serial, string Units)?>? activeRhinoDocument = null,
+            Func<GrasshopperHandler.EditObjectKind, Assembly, object?>? editObjectFactory = null)
         {
             FakeDocument.EnableSolutions = globalSolutionsEnabled;
             ActiveCanvasProperty.SetValue(null, new FakeCanvas(document) { ThrowOnRefresh = throwOnRefresh });
@@ -1025,7 +1451,9 @@ namespace Rook.Tests.Handlers
                 runningAsRhinoInside: () => false,
                 solveReceiptRegistry: registry ?? new GhSolveReceiptRegistry(),
                 solutionLifecycleAdapter: new GhSolutionLifecycleAdapter(),
-                canvasDocumentLifecycleAdapter: new GhCanvasDocumentLifecycleAdapter());
+                canvasDocumentLifecycleAdapter: new GhCanvasDocumentLifecycleAdapter(),
+                activeRhinoDocument: activeRhinoDocument,
+                editObjectFactory: editObjectFactory);
         }
 
         private static JsonElement Element(object? value) => JsonSerializer.SerializeToElement(value);
@@ -1121,7 +1549,7 @@ namespace Rook.Tests.Handlers
             constructorIl.Emit(OpCodes.Ret);
             DefineReadOnlyProperty(type, "InstanceGuid", typeof(Guid), guidField);
             DefineReadWriteProperty(type, "NickName", typeof(string), nickField);
-            DefineNullProperty(type, "Slider");
+            GhEditCreateSettingsTests.DefineSliderProperty(type);
             var expire = type.DefineMethod("ExpireSolution", MethodAttributes.Public, typeof(void), new[] { typeof(bool) });
             expire.GetILGenerator().Emit(OpCodes.Ret);
             return type.CreateType()!;
@@ -1351,7 +1779,9 @@ namespace Rook.Tests.Handlers
             public static bool EnableSolutions { get; set; } = true;
             public Guid DocumentID { get; set; } = Guid.NewGuid();
             public ulong RuntimeID { get; set; }
-            public bool Enabled { get; set; } = true;
+            private bool _enabled = true;
+            public int EnabledSetCount { get; private set; }
+            public bool Enabled { get => _enabled; set { _enabled = value; EnabledSetCount++; } }
             public bool ThrowOnObjectsRead { get; set; }
             public int? ThrowOnObjectsReadAt { get; set; }
             public int ObjectsReadCount { get; private set; }
@@ -1435,6 +1865,9 @@ namespace Rook.Tests.Handlers
             public object Slider { get; }
             public FakeSlider? TypedSlider { get; }
             public bool ThrowOnExpire { get; set; }
+            public string NickName { get; set; } = "";
+            public GhEditCreateSettingsTests.FakeAttributes? Attributes { get; private set; }
+            public void CreateAttributes() => Attributes = new GhEditCreateSettingsTests.FakeAttributes();
 
             public void ExpireSolution(bool recompute)
             {
