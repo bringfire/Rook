@@ -351,13 +351,31 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             viewChanged = true;
         }
 
-        // 4. Capture viewport to file using ViewCaptureToFile.
+        // 4. Paint the view now. Redraw only asks Rhino to paint later, and the
+        //    capture uses the display mode of the last paint. Rhino can still
+        //    paint nothing, for example while it is minimized, so check it.
+        auto modeOfLastPaintIfOther = [viewSn, viewportSn]() -> std::string {
+            const CRhinoView* paintedView = CRhinoView::FromRuntimeSerialNumber(viewSn);
+            const CRhinoViewport* paintedViewport = CRhinoViewport::FromRuntimeSerialNumber(viewportSn);
+            return paintedView && paintedViewport
+                ? ModeOfLastPaintIfOther(*paintedView, *paintedViewport) : std::string();
+        };
+        if (CRhinoView* viewToPaint = CRhinoView::FromRuntimeSerialNumber(viewSn))
+        {
+            // Other code may have set the mode without asking for a paint.
+            if (!modeOfLastPaintIfOther().empty())
+                viewToPaint->Redraw();
+            viewToPaint->UpdateWindow();
+        }
+        const std::string wrongMode = modeOfLastPaintIfOther();
+
+        // 5. Capture viewport to file using ViewCaptureToFile.
         //    The command ends at the file name, so every option comes before it.
         //    Unit and LockAspectRatio come first, because Rhino remembers them
         //    from the last use: with Unit=Inches there is no Scale option, and
         //    "_Scale=1" is taken as the file name; with LockAspectRatio=Yes the
         //    height changes the width.
-        if (fitted)
+        if (fitted && wrongMode.empty())
         {
             std::wstring captureCmd = std::wstring(L"_-ViewCaptureToFile") +
                 L" _Unit=_Pixels" +
@@ -389,7 +407,7 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
 
         const std::string appliedDisplayMode = AppliedDisplayModeName(*view, *viewport);
 
-        // 5. Restore viewport state if we changed it. SetVP restores the camera
+        // 6. Restore viewport state if we changed it. SetVP restores the camera
         //    and projection; the target, which the user orbits around, is separate.
         const bool cameraRestored = !viewChanged || viewport->SetVP(savedVP, false);
         if (viewChanged)
@@ -414,6 +432,18 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             std::to_string(width), std::to_string(height), std::to_string(scale));
         const std::string displayModeNote = displayMode.empty() ? std::string() :
             " The viewport keeps the display mode that was set for this capture.";
+
+        // Before the next error: its advice would lead to this one.
+        if (!wrongMode.empty())
+        {
+            throw std::runtime_error(
+                "The picture would show the display mode '" + wrongMode + "' instead of '" +
+                appliedDisplayMode + "', because Rhino has not painted the view since the mode "
+                "changed. Nothing was captured" +
+                (!viewChanged ? "." : cameraRestored ? ", and the camera was put back."
+                                    : ", and Rhino did not put the camera back.") +
+                displayModeNote + " " + WhyNotPainted() + ", then call rhino_viewport again.");
+        }
 
         if (!fitted)
         {

@@ -139,9 +139,7 @@ bitmap.Dispose()
 
 async def test_grid_axes_and_transparency_reach_the_picture(tmp_path: Path) -> None:
     await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
-    # Set the mode first. The first picture in a call that changes it can still show the old one.
-    await _ok("rhino_display_mode_set", {"name": "Shaded"})
-    size = {"width": 300, "height": 200}
+    size = {"width": 300, "height": 200, "displayMode": "Shaded"}
     options = {None: None, "drawGrid": "DrawGrid", "drawWorldAxes": "DrawAxes",
                "drawCPlaneAxes": "DrawGridAxes"}
 
@@ -166,6 +164,75 @@ async def test_grid_axes_and_transparency_reach_the_picture(tmp_path: Path) -> N
         assert ImageChops.difference(picture.convert("RGB"), pictures[None]).getbbox() is None
 
 
+def _looks_same(first: str, second: str) -> bool:
+    """Two pictures of one view can differ by 1 of 255 in a pixel. Another mode differs by over 50."""
+    with Image.open(first) as a, Image.open(second) as b:
+        difference = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+    return max(high for _low, high in difference.getextrema()) <= 8
+
+
+@pytest.mark.parametrize("zoom", [False, True])
+async def test_the_first_picture_after_a_mode_change_shows_the_new_mode(zoom: bool) -> None:
+    """A capture uses the mode that the view was last painted with."""
+    await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
+
+    async def picture(mode: str) -> str:
+        captured = await _capture(width=300, height=200, displayMode=mode, zoomExtents=zoom)
+        assert captured["displayMode"] == mode
+        return captured["filePath"]
+
+    for before, after in (("Wireframe", "Shaded"), ("Shaded", "Wireframe"), ("Wireframe", "Ghosted")):
+        await picture(before)
+        old, first, second = await picture(before), await picture(after), await picture(after)
+        assert not _looks_same(first, old), f"{before} to {after}: the first picture shows {before}"
+        assert _looks_same(first, second), f"{before} to {after}: the first two pictures differ"
+
+
+async def _show_rhino(command: int) -> None:
+    await _run(f"""
+import ctypes, Rhino
+from ctypes import wintypes
+show = ctypes.windll.user32.ShowWindow
+show.argtypes = [wintypes.HWND, ctypes.c_int]
+show(int(Rhino.RhinoApp.MainWindowHandle().ToInt64()), {command})
+Rhino.RhinoApp.Wait()
+""")
+
+
+async def test_a_mode_that_a_minimized_rhino_cannot_show_is_refused() -> None:
+    """Rhino paints nothing while it is minimized, so the picture would show the old mode."""
+    await _ok("rhino_create", {"type": "SPHERE", "center": [0, 0, 0], "radius": 5})
+    size = {"width": 300, "height": 200}
+    shaded = await _capture(**size, displayMode="Shaded")
+    folder = Path(shaded["filePath"]).parent
+    minimize, restore = 7, 4  # without taking the focus from the person at the computer
+    await _show_rhino(minimize)
+    try:
+        # Nothing to paint, so this one is right.
+        same = await _capture(**size)
+        assert _looks_same(same["filePath"], shaded["filePath"])
+
+        own = f"*_{os.environ['ROOK_RHINO_PROCESS_ID']}_*.png"  # another Rhino can use the folder
+        frustum, files = await _frustum(), set(folder.glob(own))
+        refused = await _call(
+            "rhino_viewport", {**size, "displayMode": "Wireframe", "zoomExtents": True}
+        )
+        assert _is_error(refused), refused
+        assert "minimized" in str(refused)
+        assert "'Shaded'" in str(refused) and "'Wireframe'" in str(refused)
+        assert set(folder.glob(own)) == files
+        assert await _frustum() == frustum
+        await _assert_idle()
+        # Also if the mode was set by an earlier call.
+        assert _is_error(await _call("rhino_viewport", size))
+    finally:
+        await _show_rhino(restore)
+    # The next call that the message names.
+    captured = await _capture(**size)
+    assert captured["displayMode"] == "Wireframe"
+    assert not _looks_same(captured["filePath"], shaded["filePath"])
+
+
 async def _frustum() -> list[float]:
     output = await _run(
         "import scriptcontext as sc\nimport Rhino\n"
@@ -176,7 +243,10 @@ async def _frustum() -> list[float]:
 
 
 _WIDE, _TALL = (900, 300), (300, 600)
-_VIEW = "RookCaptureTest"
+# The title of the view that is active before and after. When another view becomes active,
+# Rhino's Properties panel sometimes gives it the title of the view before. With one title
+# for both, that changes nothing.
+_VIEW = "Perspective"
 
 
 async def _set_up_view(projection: str, shape: tuple[int, int]) -> None:
@@ -197,13 +267,14 @@ if rs.AllObjects():
     rs.DeleteObjects(rs.AllObjects())
 box = {box!r}
 sc.doc.Objects.AddBox(Box(Plane.WorldXY, *[Interval(0, side) for side in box]))
-view = sc.doc.Views.Add({_VIEW!r}, Rhino.Display.DefinedViewportProjection.Perspective,
+perspective = Rhino.Display.DefinedViewportProjection.Perspective
+view = sc.doc.Views.Add({_VIEW!r}, perspective,
                         System.Drawing.Rectangle(50, 50, {shape[0]}, {shape[1]}), True)
 view.Size = System.Drawing.Size({shape[0]}, {shape[1]})
 sc.doc.Views.ActiveView = view
 viewport = view.ActiveViewport
 if {projection!r} == "Top":
-    # With the name: without it Rhino calls the view "Top", and it is not closed afterwards.
+    # With the title: without it Rhino calls the view "Top".
     viewport.SetProjection(Rhino.Display.DefinedViewportProjection.Top, {_VIEW!r}, False)
 else:
     x, z = box[0] / 2.0, box[2] / 2.0
@@ -222,10 +293,11 @@ async def _view_closed_after(_only_a_rhino_started_for_testing: None) -> AsyncIt
     yield
     await _run(f"""
 import scriptcontext as sc
-for view in list(sc.doc.Views):
-    if view.MainViewport.Name == {_VIEW!r}:
+views = list(sc.doc.Views)
+sc.doc.Views.ActiveView = [v for v in views if v.MainViewport.Name == {_VIEW!r} and not v.Floating][0]
+for view in views:
+    if view.Floating:
         view.Close()
-sc.doc.Views.ActiveView = sc.doc.Views.Find("Perspective", False)
 """)
 
 

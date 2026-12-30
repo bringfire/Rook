@@ -98,8 +98,38 @@ def test_zoom_extents_is_fitted_to_the_shape_of_the_picture() -> None:
     restored = handler.index("viewport->SetVP(savedVP, false)")
     assert fitted < restored
     # Without it there is no picture, and the error comes after the camera is back.
-    assert handler.index("if (fitted)") < handler.index("captureCmd.c_str()")
+    assert handler.index("if (fitted && ") < handler.index("captureCmd.c_str()")
     assert restored < handler.index("if (!fitted)") < handler.index("ReadPngSize(")
+
+
+def test_the_view_is_painted_before_the_capture() -> None:
+    """A capture uses the display mode that the view was last painted with, and
+    Redraw only asks Rhino to paint later."""
+    handler = _handle_viewport()
+    paint = handler.index("->UpdateWindow();")
+    for change in ("ApplyDisplayMode(", "viewCmd.c_str()", "SetVP(pNamedView->m_vp", "ZoomOutToPictureShape("):
+        assert handler.index(change) < paint, change
+    assert paint < handler.index("captureCmd.c_str()")
+    # UpdateWindow paints only what a Redraw asked for, and other code can set a mode without one.
+    asked = handler.index("if (!modeOfLastPaintIfOther().empty())")
+    assert asked < handler.index("viewToPaint->Redraw();") < paint
+
+
+def test_a_view_that_would_show_another_mode_is_not_captured() -> None:
+    """A minimized Rhino paints nothing."""
+    handler = _handle_viewport()
+    checked = handler.index("wrongMode = modeOfLastPaintIfOther();")
+    assert handler.index("->UpdateWindow();") < checked
+    assert checked < handler.index("if (fitted && wrongMode.empty())") < handler.index("captureCmd.c_str()")
+    # The error comes after the camera is back.
+    assert handler.index("viewport->SetVP(savedVP, false)") < handler.index("if (!wrongMode.empty())")
+    # And before the zoom error, whose advice would lead to this one.
+    assert handler.index("if (!wrongMode.empty())") < handler.index("if (!fitted)")
+    # The advice fits the reason. No live test can switch redrawing off: Rhino
+    # switches it on again when the script ends.
+    assert "WhyNotPainted()" in handler
+    why = _extract_function(_read(NATIVE / "Models" / "DisplayModes.h"), "inline std::string WhyNotPainted")
+    assert why.index("IsDrawingEnabled()") < why.index("RedrawEnabled = True") < why.index("IsIconic(")
 
 
 def test_zoom_extents_in_a_locked_view_is_refused_before_anything_changes() -> None:
@@ -131,3 +161,4 @@ async def test_tool_description_states_what_the_reported_size_is(monkeypatch) ->
     assert "real size" in tool.description
     assert "width x scale" in tool.inputSchema["properties"]["scale"]["description"]
     assert "locked" in tool.inputSchema["properties"]["zoomExtents"]["description"]
+    assert "minimized" in tool.inputSchema["properties"]["displayMode"]["description"]
