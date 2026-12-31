@@ -13,6 +13,9 @@ from rook.gh_document_custody import (
     INTERNAL_GH_SCOPE_FIELD,
     GhDispatchContext,
     GhToolClassification,
+    apply_gh_dispatch_to_http_data,
+    begin_gh_write,
+    finish_gh_write,
     classify_gh_tool,
     current_gh_dispatch_context,
     gh_dispatch_scope,
@@ -1119,3 +1122,209 @@ async def test_learn_directory_requires_identity_from_its_final_observation(
 
     assert result["success"] is False
     assert result["data"]["error"] == "gh_target_unavailable"
+
+
+DOC = "11111111-1111-4111-8111-111111111111"
+OTHER_DOC = "22222222-2222-4222-8222-222222222222"
+OTHER = "22222222-2222-4222-8222-222222222222"
+
+
+def test_observation_scope_with_expected_id_sends_it_and_refuses_another_document():
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, DOC)):
+        sent = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
+        reply = observe_gh_document_id(
+            {"success": True, "data": {"ghDocumentId": OTHER}}
+        )
+
+    assert sent == {
+        INTERNAL_GH_SCOPE_FIELD: "observation",
+        INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD: DOC,
+    }
+    assert reply["success"] is False
+    assert reply["data"]["error"] == "gh_target_changed"
+
+
+def test_observation_scope_with_expected_id_accepts_that_document():
+    result = {"success": True, "data": {"ghDocumentId": DOC}}
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, DOC)):
+        assert observe_gh_document_id(result) == result
+
+
+def test_observation_scope_without_expected_id_takes_the_first_document_it_sees():
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.OBSERVATION, None)):
+        first = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
+        assert first == {INTERNAL_GH_SCOPE_FIELD: "observation"}
+
+        observe_gh_document_id({"success": True, "data": {"ghDocumentId": OTHER}})
+
+        second = apply_gh_dispatch_to_http_data("/gh/snapshot", {})
+        assert second[INTERNAL_EXPECTED_GH_DOCUMENT_ID_FIELD] == OTHER
+
+
+def _refused_after(write, *, error="gh_target_changed", scope=None, result=None):
+    """Project a result after one request and a later refusal."""
+    context = scope or GhDispatchContext(GhToolClassification.MUTATION, DOC)
+    endpoint, payload, reply = write
+    with gh_dispatch_scope(context):
+        entry = begin_gh_write(endpoint, "POST", payload)
+        if entry is not None and reply is not None:
+            finish_gh_write(entry, reply)
+        observe_gh_document_id({"success": False, "data": {"error": error}})
+        return project_current_gh_document_id(
+            result or {"success": False, "data": "tool text"}, context
+        )["data"]
+
+
+def _done(**data):
+    return {"success": True, "data": {**data, "ghDocumentId": DOC}}
+
+
+@pytest.mark.parametrize("error", ["gh_target_changed", "gh_target_unavailable"])
+@pytest.mark.parametrize(
+    ("endpoint", "reply", "status"),
+    [
+        ("/gh/script", _done(solve_relevant_mutation_committed=True), "changed"),
+        ("/gh/script", _done(solve_relevant_mutation_committed=False), "unchanged"),
+        ("/gh/script", _done(solve_relevant_mutation_committed=None), "unknown"),
+        (
+            "/gh/script",
+            {"success": False, "data": {"solve_relevant_mutation_committed": True}},
+            "changed",
+        ),
+        (
+            "/gh/edit",
+            {"success": False, "data": {"edit_summary": {"created": 1}}},
+            "changed",
+        ),
+        ("/gh/edit", _done(edit_summary={"created": 0, "errors": ["x"]}), "unknown"),
+        ("/gh/undo", {"success": False, "data": "Nothing to undo"}, "unchanged"),
+        ("/gh/undo", {"success": False, "data": "Undo failed: x"}, "unknown"),
+        ("/gh/move", {"success": False, "data": "MoveObjects failed: x"}, "unknown"),
+        ("/gh/move", {"success": False, "data": {"error": "gh_target_changed"}}, "unchanged"),
+        ("/gh/clear", _done(cleared=True), "unknown"),
+        ("/gh/a-new-route", _done(ok=True), "unknown"),
+        # The reply came from another document, or from one it does not name.
+        ("/gh/undo", {"success": True, "data": {"ghDocumentId": OTHER_DOC}}, "unknown"),
+        ("/gh/undo", {"success": True, "data": {}}, "unknown"),
+        # The request was sent, but no reply arrived.
+        ("/gh/undo", None, "unknown"),
+    ],
+)
+def test_a_refusal_reports_the_outcome_of_the_write(error, endpoint, reply, status):
+    data = _refused_after((endpoint, {"script": "x"}, reply), error=error)
+
+    assert data["error"] == error
+    assert data["change_status"] == status
+    assert ("tool_result" in data) is (status != "unchanged")
+    assert ("already changed" in data["message"]) is (status == "changed")
+    assert ("may have changed" in data["message"]) is (status == "unknown")
+
+
+def test_one_confirmed_change_outweighs_an_unknown_one():
+    context = GhDispatchContext(GhToolClassification.MUTATION, DOC)
+    with gh_dispatch_scope(context):
+        finish_gh_write(begin_gh_write("/gh/create-panel", "POST", {}), _done(guid="P1"))
+        begin_gh_write("/gh/connect", "POST", {})
+        observe_gh_document_id({"success": False, "data": {"error": "gh_target_changed"}})
+        data = project_current_gh_document_id(
+            {"success": False, "data": "x"}, context
+        )["data"]
+
+    assert data["change_status"] == "changed"
+    assert data["writes"] == [
+        {"operation": "create-panel", "outcome": "changed", "guid": "P1"},
+        {"operation": "connect", "outcome": "unknown"},
+    ]
+
+
+def test_a_long_list_of_writes_is_shortened_and_says_so():
+    context = GhDispatchContext(GhToolClassification.MUTATION, DOC)
+    with gh_dispatch_scope(context):
+        for number in range(60):
+            finish_gh_write(
+                begin_gh_write("/gh/create-panel", "POST", {}), _done(guid=f"P{number}")
+            )
+        observe_gh_document_id({"success": False, "data": {"error": "gh_target_changed"}})
+        data = project_current_gh_document_id(
+            {"success": False, "data": "x"}, context
+        )["data"]
+
+    assert len(data["writes"]) == 50
+    assert data["writes_omitted"] == 10
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "method", "payload"),
+    [
+        ("/gh/component", "GET", {}),
+        ("/gh/script", "POST", {"guid": "C1"}),
+        ("/gh/snapshot", "POST", {}),
+        ("/gh/canvas/focus", "POST", {}),
+        ("/gh/solve", "POST", {}),
+        ("/document", "POST", {}),
+    ],
+)
+def test_requests_that_change_no_document_are_not_writes(endpoint, method, payload):
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.MUTATION, DOC)):
+        assert begin_gh_write(endpoint, method, payload) is None
+
+
+@pytest.mark.parametrize(
+    "scope", [None, GhDispatchContext(GhToolClassification.OBSERVATION, DOC)]
+)
+def test_only_a_mutation_records_writes(scope):
+    with gh_dispatch_scope(scope):
+        assert begin_gh_write("/gh/undo", "POST", {}) is None
+
+
+def test_a_mutation_that_was_itself_refused_has_changed_nothing():
+    refusal = {"success": False, "data": {"error": "gh_target_changed"}}
+
+    assert _refused_after(("/gh/undo", {}, refusal), result=refusal) == {
+        "error": "gh_target_changed",
+        "change_status": "unchanged",
+        "message": (
+            "The active Grasshopper document changed before dispatch."
+            " Nothing was changed."
+        ),
+    }
+
+
+def test_a_refused_observation_does_not_return_what_it_read():
+    data = _refused_after(
+        ("/gh/undo", {}, None),
+        scope=GhDispatchContext(GhToolClassification.OBSERVATION, None),
+        result={"success": True, "data": {"components": ["C1"]}},
+    )
+
+    assert set(data) == {"error", "message"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("gh_target_changed", "gh_target_unavailable"),
+        ("gh_target_unavailable", "gh_target_changed"),
+    ],
+)
+def test_a_known_document_change_is_not_replaced_by_another_refusal(first, second):
+    context = GhDispatchContext(GhToolClassification.MUTATION, DOC)
+    with gh_dispatch_scope(context):
+        for error in (first, second):
+            observe_gh_document_id({"success": False, "data": {"error": error}})
+        # A later reply without an identity is a refusal as well.
+        observe_gh_document_id({"success": True, "data": {}})
+        projected = project_current_gh_document_id({"success": True, "data": {}}, context)
+
+    assert projected["data"]["error"] == "gh_target_changed"
+
+
+def test_a_structured_error_in_a_reply_is_no_document_refusal():
+    reply = {"success": False, "data": {"error": {"code": "admission_failed"}}}
+    with gh_dispatch_scope(GhDispatchContext(GhToolClassification.MUTATION, DOC)):
+        write = begin_gh_write("/gh/edit", "POST", {"epoch": 1})
+        finish_gh_write(write, reply)
+        observed = observe_gh_document_id(reply)
+
+    assert write["outcome"] == "unknown"
+    assert observed == reply
