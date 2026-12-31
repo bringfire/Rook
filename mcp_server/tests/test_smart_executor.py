@@ -321,6 +321,24 @@ class TestKnownCommandExecution:
         assert refusal["recovery"]
         assert calls == []
 
+    def test_plain_text_refusal_leaves_response_data_unset(self):
+        executor = SmartExecutor(
+            http_caller=make_caller(),
+            command_knowledge_store=safe_command_store(),
+        )
+        plan = ExecutionPlan(
+            intent="zoom",
+            operation="command:Zoom",
+            execution_route="known_command",
+            command="Zoom",
+            syntax="Zoom",
+        )
+        result = run(executor.execute(plan))
+
+        assert result.success is False
+        assert "must start with '_'" in result.failure.error_detail
+        assert result.failure.response_data is None
+
 
 # ---------------------------------------------------------------------------
 # Interactive execution

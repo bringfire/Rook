@@ -195,7 +195,7 @@ class SmartExecutor:
                 detail,
                 FailureLayer.ROUTING,
                 "Use typed Rook tools or a known-safe fully scripted command.",
-                response_data=refusal,
+                response_data=refusal if isinstance(refusal, dict) else None,
             )
 
         try:
