@@ -1078,7 +1078,7 @@ Types:
             description="""Perform document operations using an action parameter. The operation alias is also accepted.
 
 Available actions:
-- open: Open an existing .3dm file (requires 'path' parameter). Returns document name, units, object count. Refused with errorCode 'unsaved_changes' when the current document has unsaved changes, also when it is the same file.
+- open: Open an existing .3dm file (requires 'path' parameter). Returns document name, units, object count. Refused with errorCode 'unsaved_changes' when the current document has unsaved changes, also when it is the same file. A .3dm file or a backup of one (.3dmbak, .3dm.bak) is checked first and refused, with the current document kept, for 'not_a_rhino_file', 'file_damaged' (incomplete), 'newer_rhino_file' (saved by a newer Rhino) or 'file_not_readable' (in use, no permission, or its drive stopped answering). Damage inside the geometry only shows while Rhino reads it: then 'open_failed', and the current document may have been replaced by an empty one; 'error' says which. A 'warning' means the file opened although part of it, other than the objects, is missing or damaged.
 - new: Create a new blank document. Refused in the same way.
 - save: Save the document to a file (requires 'path' parameter, optional 'small': true for SaveSmall without render meshes)
 - save_copy: Write the active document to a target path WITHOUT retargeting the document, changing its modified flag, or touching its undo stack (requires 'path'). Includes render meshes.

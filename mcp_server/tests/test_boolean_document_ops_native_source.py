@@ -11,6 +11,9 @@ Faults seen with Rook 1.9.1 in Rhino 8 and 9:
 A review then found that document ``open`` silently discarded unsaved changes,
 and that a boolean changed Rhino's remembered DeleteInput setting.
 
+Later: opening a file that is not a ``.3dm`` raised a dialog that blocks Rhino,
+and one from a newer Rhino reported success with an empty document.
+
 The native plug-in only runs inside Rhino, so these tests pin the code that
 prevents this. The behavioural counterparts are in
 ``test_boolean_document_ops_live.py``.
@@ -130,6 +133,35 @@ def test_open_refuses_unsaved_work_before_touching_it() -> None:
     # Leave to discard names one document and is checked against the active one.
     assert "pOldDoc->GetPathName()).CompareNoCase(discardChangesIn) == 0" in handler[:refuse]
     assert refuse < handler.index("SetModifiedFlag(false)") < handler.index("RunScript(")
+
+
+def test_open_checks_the_file_before_rhino_is_asked() -> None:
+    handler = _document_op("Open")
+
+    # On the main thread: the check can write to an error log that all of Rhino shares.
+    check = handler.index("!RhinoCanRead(widePath, failure, partMissing)")
+    assert handler.index("Dispatch(") < check < handler.index("IsModified()") < handler.index("RunScript(")
+
+    readable = _code(_extract_function(_read(DOCUMENT_OPS), "bool RhinoCanRead("))
+    for code in ("file_not_readable", "not_a_rhino_file", "newer_rhino_file", "file_damaged"):
+        assert f'"{code}"' in readable
+    # The live tests can make a read fail, but not a seek.
+    failed = readable.index("SeekFailedDuringReading")
+    assert readable.index("std::ferror(") < failed
+    # Asked after the header and after the tables, before the file is called damaged.
+    header, tables = [match.start() for match in re.finditer(r"if \(readingFailed\(\)\)", readable)]
+    assert failed < header < readable.index('"not_a_rhino_file"')
+    assert readable.index("TCODE_HISTORYRECORD_TABLE") < tables < readable.index("return true;", tables)
+    # The running Rhino's own limit, not a version number of the build.
+    assert "ON_BinaryArchive::CurrentArchiveVersion()" in readable
+
+
+def test_open_does_not_report_success_for_the_empty_document_rhino_leaves() -> None:
+    handler = _document_op("Open")
+    after = handler[handler.index("RunScript(") :]
+
+    given_up = after.index("ON_wString(pNewDoc->GetTitle()).IsEmpty()")
+    assert given_up < after.index("now shows an empty, unnamed one") < after.rindex("wr.success = true;")
 
 
 @pytest.mark.parametrize("name", ["New", "Open"])
