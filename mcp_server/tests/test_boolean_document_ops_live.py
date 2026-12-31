@@ -10,6 +10,8 @@ Covers, against a real document:
   - ``new`` and ``open`` refuse a document with unsaved changes and leave it
     alone
   - ``open`` accepts forward slashes
+  - ``open`` refuses a file Rhino cannot read before Rhino raises a dialog or
+    replaces the document, and still opens files from older Rhinos
   - ``save`` and ``save_copy`` that cannot work return a structured error with
     the reason at once instead of raising a dialog
 
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -450,6 +453,178 @@ async def test_open_accepts_any_slashes(fresh_document, tmp_path, slashes):
     assert not _is_error(result), result
     assert result["objectCount"] == 2
     assert os.path.normcase((await _document())["path"]) == os.path.normcase(path)
+    await reset_document()  # release the file
+
+
+async def _saved_boxes(tmp_path: Path) -> bytes:
+    """Save two boxes, leave that document active and return its file's bytes."""
+    await _boxes()
+    path = tmp_path / "current.3dm"
+    saved = await _tool("rhino_document_ops", {"action": "save", "path": str(path)})
+    assert not _is_error(saved), saved
+    return path.read_bytes()
+
+
+def _table(data: bytes, typecode: int) -> tuple[int, int]:
+    """Where a table of a .3dm file (version 5 or later) starts and ends."""
+    start = 32
+    while start < len(data):
+        found, length = struct.unpack_from("<Iq", data, start)
+        end = start + 12 + length
+        if found == typecode:
+            return start, end
+        start = end
+    raise AssertionError(f"no table {typecode:#x}")
+
+
+GEOMETRY, HISTORY = 0x10000013, 0x10000026
+
+
+def _cut_in_geometry(data: bytes) -> bytes:
+    return data[: sum(_table(data, GEOMETRY)) // 2]
+
+
+def _newer(data: bytes) -> bytes:
+    """The same file, marked as saved by the next Rhino version."""
+    return data[:24] + b"%8d" % (int(data[24:32]) + 10) + data[32:]
+
+
+async def _open_bytes(path: Path, data: bytes) -> Any:
+    path.write_bytes(data)
+    return await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
+
+
+@pytest.mark.parametrize(
+    ("damage", "code"),
+    [
+        (lambda data: b"This is not a Rhino file.\r\n" * 20, "not_a_rhino_file"),
+        (lambda data: b"", "not_a_rhino_file"),
+        (lambda data: bytes(5000), "not_a_rhino_file"),
+        (lambda data: data[:32], "not_a_rhino_file"),
+        (lambda data: data[:100], "file_damaged"),
+        (_cut_in_geometry, "file_damaged"),
+        # Rhino also gives up when only the history table is missing.
+        (lambda data: data[: _table(data, GEOMETRY)[1]], "file_damaged"),
+        # An interrupted download that reserved the full size.
+        (lambda data: _cut_in_geometry(data).ljust(len(data), b"\0"), "file_damaged"),
+        (_newer, "newer_rhino_file"),
+    ],
+    ids=["text", "empty", "zeros", "header-only", "cut-in-header", "cut-in-geometry",
+         "cut-before-history", "zero-filled", "newer"],
+)
+async def test_open_refuses_a_file_rhino_cannot_read(fresh_document, tmp_path, damage, code):
+    data = damage(await _saved_boxes(tmp_path))
+    before = await _document()
+    assert before["count"] == 2 and before["path"] and not before["modified"]
+
+    result = await _open_bytes(tmp_path / "bad.3dm", data)
+
+    _failure(result, code)
+    assert await _document() == before
+    await reset_document()  # release the file
+
+
+async def test_open_checks_a_backup_file_too(fresh_document, tmp_path):
+    data = await _saved_boxes(tmp_path)
+    before = await _document()
+
+    _failure(await _open_bytes(tmp_path / "bad.3dmbak", b"no Rhino file"), "not_a_rhino_file")
+    assert await _document() == before
+
+    opened = await _open_bytes(tmp_path / "good.3dmbak", data)
+    assert not _is_error(opened), opened
+    assert opened["objectCount"] == 2
+    await reset_document()  # release the file
+
+
+async def test_open_names_the_unreadable_file_before_the_unsaved_changes(fresh_document, tmp_path):
+    """Saving first would not help."""
+    await _boxes()
+    before = await _document()
+    assert before["modified"]
+
+    _failure(await _open_bytes(tmp_path / "bad.3dm", b"no Rhino file"), "not_a_rhino_file")
+
+    assert await _document() == before
+
+
+async def test_open_refuses_a_file_in_use(fresh_document, tmp_path):
+    import ctypes
+
+    await _saved_boxes(tmp_path)
+    before = await _document()
+    path = tmp_path / "in use.3dm"
+    path.write_bytes((tmp_path / "current.3dm").read_bytes())
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    # Open for reading, shared with nobody.
+    handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+    assert handle != ctypes.c_void_p(-1).value
+    try:
+        result = await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+    _failure(result, "file_not_readable")
+    assert await _document() == before
+    await reset_document()  # release the file
+
+
+async def test_open_warns_when_only_the_end_of_the_file_is_missing(fresh_document, tmp_path):
+    """Rhino reads the geometry of such a file, so it is not refused."""
+    data = await _saved_boxes(tmp_path)
+
+    for number, end in enumerate((_table(data, HISTORY)[1], len(data) - 1)):
+        result = await _open_bytes(tmp_path / f"cut{number}.3dm", data[:end])
+
+        assert not _is_error(result), result
+        assert result["objectCount"] == 2
+        assert "end of the file is missing" in result["warning"]
+    await reset_document()  # release the file
+
+
+async def test_open_reports_damage_that_only_rhino_finds(fresh_document, tmp_path):
+    """The tables are complete, so Rhino is asked. It then shows an empty document."""
+    data = bytearray(await _saved_boxes(tmp_path))
+    middle = sum(_table(bytes(data), GEOMETRY)) // 2
+    data[middle - 200 : middle + 200] = bytes(b ^ 0x5A for b in data[middle - 200 : middle + 200])
+
+    result = await _open_bytes(tmp_path / "bad.3dm", bytes(data))
+
+    failure = _failure(result, "open_failed")
+    assert "empty" in failure["error"]
+    assert str(tmp_path / "current.3dm") in failure["next_action"]
+    after = await _document()
+    assert after["count"] == 0 and after["path"] == "None"
+
+
+async def test_open_still_reads_files_from_older_rhinos(fresh_document, tmp_path):
+    current = int((await _saved_boxes(tmp_path))[24:32]) // 10
+    versions = range(2, current + 1)
+    await _script(
+        f"""
+import Rhino
+for version in {list(versions)}:
+    options = Rhino.FileIO.FileWriteOptions()
+    options.FileVersion = version
+    options.UpdateDocumentPath = False
+    options.SuppressDialogBoxes = True
+    assert Rhino.RhinoDoc.ActiveDoc.WriteFile("{tmp_path.as_posix()}/v%d.3dm" % version, options)
+"""
+    )
+
+    for version in versions:
+        path = tmp_path / f"v{version}.3dm"
+        written = int(path.read_bytes()[24:32])
+        assert written in (version, version * 10)
+        result = await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
+        assert not _is_error(result), result
+        assert result["objectCount"] == 2
+        assert "warning" not in result
+        if version >= 5:
+            data = path.read_bytes()
+            cut = await _open_bytes(tmp_path / "cut.3dm", data[: _table(data, GEOMETRY)[1]])
+            _failure(cut, "file_damaged")
     await reset_document()  # release the file
 
 
