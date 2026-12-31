@@ -620,9 +620,44 @@ def _newer(data: bytes) -> bytes:
     return data[:24] + b"%8d" % (int(data[24:32]) + 10) + data[32:]
 
 
+def _zero_filled(data: bytes, typecode: int) -> bytes:
+    """An interrupted download that reserved the full size and ends inside this table's first record."""
+    return data[: _table(data, typecode)[0] + 4].ljust(len(data), b"\0")
+
+
+def _without(data: bytes, *typecodes: int) -> bytes:
+    """The file without these tables. Its end mark is still there."""
+    for typecode in typecodes:
+        start, end = _table(data, typecode)
+        data = data[:start] + data[end:]
+    return data
+
+
+def _garbled_geometry(data: bytes) -> bytes:
+    """Damage inside a table, which only shows when Rhino reads the objects."""
+    middle = sum(_table(data, GEOMETRY)) // 2
+    garbled = bytes(b ^ 0x5A for b in data[middle - 200 : middle + 200])
+    return data[: middle - 200] + garbled + data[middle + 200 :]
+
+
 async def _open_bytes(path: Path, data: bytes) -> Any:
     path.write_bytes(data)
     return await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
+
+
+async def _opened(before: dict[str, Any], path: Path, count: int = 2) -> dict[str, Any]:
+    """Assert that `path` has replaced the document `before`, and return the new one.
+
+    Every file here holds the same boxes, so the count alone would not show it.
+    """
+    after = await _document()
+    assert after["serial"] != before["serial"]
+    assert after["count"] == count
+    if path.suffix == ".3dm":
+        assert os.path.normcase(after["path"]) == os.path.normcase(str(path))
+    else:
+        assert after["path"] == "None"  # Rhino opens a backup as a document without a name
+    return after
 
 
 @pytest.mark.parametrize(
@@ -638,10 +673,16 @@ async def _open_bytes(path: Path, data: bytes) -> Any:
         (lambda data: data[: _table(data, GEOMETRY)[1]], "file_damaged"),
         # An interrupted download that reserved the full size.
         (lambda data: _cut_in_geometry(data).ljust(len(data), b"\0"), "file_damaged"),
+        (lambda data: _zero_filled(data, GEOMETRY), "file_damaged"),
+        (lambda data: _zero_filled(data, HISTORY), "file_damaged"),
+        (lambda data: _without(data, GEOMETRY), "file_damaged"),
+        (lambda data: _without(data, HISTORY), "file_damaged"),
+        (lambda data: _without(data, GEOMETRY, HISTORY), "file_damaged"),
         (_newer, "newer_rhino_file"),
     ],
     ids=["text", "empty", "zeros", "header-only", "cut-in-header", "cut-in-geometry",
-         "cut-before-history", "zero-filled", "newer"],
+         "cut-before-history", "zero-filled", "zero-filled-geometry", "zero-filled-history",
+         "no-geometry", "no-history", "no-tables", "newer"],
 )
 async def test_open_refuses_a_file_rhino_cannot_read(fresh_document, tmp_path, damage, code):
     data = damage(await _saved_boxes(tmp_path))
@@ -665,6 +706,23 @@ async def test_open_checks_a_backup_file_too(fresh_document, tmp_path):
     opened = await _open_bytes(tmp_path / "good.3dmbak", data)
     assert not _is_error(opened), opened
     assert opened["objectCount"] == 2
+    await _opened(before, tmp_path / "good.3dmbak")
+    await reset_document()  # release the file
+
+
+@pytest.mark.parametrize("name", ["empty.3dm", "empty.3dmbak", "empty_RhinoAutosave.3dm"])
+async def test_open_of_a_file_without_objects_is_no_failure(fresh_document, tmp_path, name):
+    path = tmp_path / "blank.3dm"
+    saved = await _tool("rhino_document_ops", {"action": "save_copy", "path": str(path)})
+    assert not _is_error(saved), saved
+    await _saved_boxes(tmp_path)
+    before = await _document()
+
+    result = await _open_bytes(tmp_path / name, path.read_bytes())
+
+    assert not _is_error(result), result
+    assert result["objectCount"] == 0
+    await _opened(before, tmp_path / name, count=0)
     await reset_document()  # release the file
 
 
@@ -706,21 +764,23 @@ async def test_open_warns_when_only_the_end_of_the_file_is_missing(fresh_documen
     data = await _saved_boxes(tmp_path)
 
     for number, end in enumerate((_table(data, HISTORY)[1], len(data) - 1)):
-        result = await _open_bytes(tmp_path / f"cut{number}.3dm", data[:end])
+        before = await _document()
+        path = tmp_path / f"cut{number}.3dm"
+        result = await _open_bytes(path, data[:end])
 
         assert not _is_error(result), result
         assert result["objectCount"] == 2
-        assert "end of the file is missing" in result["warning"]
+        assert "missing or damaged" in result["warning"]
+        await _opened(before, path)
     await reset_document()  # release the file
 
 
-async def test_open_reports_damage_that_only_rhino_finds(fresh_document, tmp_path):
+@pytest.mark.parametrize("name", ["bad.3dm", "bad.3dmbak"])
+async def test_open_reports_damage_that_only_rhino_finds(fresh_document, tmp_path, name):
     """The tables are complete, so Rhino is asked. It then shows an empty document."""
-    data = bytearray(await _saved_boxes(tmp_path))
-    middle = sum(_table(bytes(data), GEOMETRY)) // 2
-    data[middle - 200 : middle + 200] = bytes(b ^ 0x5A for b in data[middle - 200 : middle + 200])
+    data = await _saved_boxes(tmp_path)
 
-    result = await _open_bytes(tmp_path / "bad.3dm", bytes(data))
+    result = await _open_bytes(tmp_path / name, _garbled_geometry(data))
 
     failure = _failure(result, "open_failed")
     assert "empty" in failure["error"]
@@ -748,10 +808,12 @@ for version in {list(versions)}:
         path = tmp_path / f"v{version}.3dm"
         written = int(path.read_bytes()[24:32])
         assert written in (version, version * 10)
+        before = await _document()
         result = await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
         assert not _is_error(result), result
         assert result["objectCount"] == 2
         assert "warning" not in result
+        await _opened(before, path)
         if version >= 5:
             data = path.read_bytes()
             cut = await _open_bytes(tmp_path / "cut.3dm", data[: _table(data, GEOMETRY)[1]])

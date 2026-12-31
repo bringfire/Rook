@@ -138,8 +138,9 @@ def test_open_refuses_unsaved_work_before_touching_it() -> None:
 def test_open_checks_the_file_before_rhino_is_asked() -> None:
     handler = _document_op("Open")
 
-    check = handler.index("if (!RhinoCanRead(widePath, failure, endMissing))")
-    assert check < handler.index("Dispatch(") < handler.index("RunScript(")
+    # On the main thread: the check can write to an error log that all of Rhino shares.
+    check = handler.index("!RhinoCanRead(widePath, failure, endMissing)")
+    assert handler.index("Dispatch(") < check < handler.index("IsModified()") < handler.index("RunScript(")
 
     readable = _code(_extract_function(_read(DOCUMENT_OPS), "bool RhinoCanRead("))
     for code in ("file_not_readable", "not_a_rhino_file", "newer_rhino_file", "file_damaged"):
@@ -152,7 +153,7 @@ def test_open_does_not_report_success_for_the_empty_document_rhino_leaves() -> N
     handler = _document_op("Open")
     after = handler[handler.index("RunScript(") :]
 
-    given_up = after.index("ON_wString(pNewDoc->GetPathName()).IsEmpty()")
+    given_up = after.index("ON_wString(pNewDoc->GetTitle()).IsEmpty()")
     assert given_up < after.index("now shows an empty, unnamed one") < after.rindex("wr.success = true;")
 
 

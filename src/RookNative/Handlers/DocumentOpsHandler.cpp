@@ -178,7 +178,9 @@ static WriteResult WriteFailure(const ON_wString& path, const CRhinoFileWriteOpt
 //
 // Returns false and fills 'failure' for such a file. 'endMissing' is set when only
 // what follows the geometry is cut off, which Rhino reads without.
-// Reads headers only, never the contents of a table; needs no document.
+// Reads where the tables start and end, not what is in them; needs no document.
+// Call it on the main thread: openNURBS notes unreadable files in an error log and
+// a counter that all of Rhino shares.
 static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& endMissing)
 {
     const std::string name = WideToUtf8(path);
@@ -213,12 +215,14 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& end
     if (version > newestReadable)
     {
         const std::string savedBy = std::to_string(version / 10);
-        const std::string running = std::to_string(newestReadable / 10);
+        // An early test build of a new Rhino still uses the format before its own.
+        const std::string newestFormat = std::to_string(newestReadable / 10);
         failure = OpFailure("newer_rhino_file",
             "No file was opened: " + name + " was saved in the format of Rhino " + savedBy +
-                ", which Rhino " + running + " cannot read.",
+                ", but the running Rhino " + std::to_string(RhinoApp().ExeVersion()) +
+                " reads formats up to Rhino " + newestFormat + " only.",
             "Open it in Rhino " + savedBy + " or later, or have it saved there as a Rhino " +
-                running + " file and open that one.");
+                newestFormat + " file and open that one.");
         return false;
     }
 
@@ -226,12 +230,12 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& end
     if (version == 1)
         return true;
 
-    // Tables follow one another up to an end mark. Rhino gives up unless all of them
-    // up to the last one it needs are there: the history table, which files have since
-    // version 4, or else the object table.
-    const unsigned int lastNeeded =
-        version >= 4 ? TCODE_HISTORYRECORD_TABLE : TCODE_OBJECT_TABLE;
-    bool haveNeeded = false;
+    // Tables follow one another up to an end mark. Rhino gives up unless the object
+    // table is there and, since version 4, the history table. Each of them ends with a
+    // mark of its own, also when it is empty.
+    const std::uintmax_t markSize = version >= 50 ? 12 : 8;  // a type code and a length
+    bool haveObjects = false;
+    bool haveHistory = version < 4;
     for (;;)
     {
         unsigned int typecode = 0;
@@ -244,20 +248,32 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& end
         const bool isComplete = isTable && (isShort || (length >= 0 && position <= fileSize &&
             static_cast<std::uintmax_t>(length) <= fileSize - position));
         if (isComplete && typecode == TCODE_ENDOFFILE)
-            return true;
-        if (!isComplete || !archive.EndRead3dmChunk(true))
+        {
+            endMissing = false;
             break;
-        haveNeeded = haveNeeded || typecode == lastNeeded;
+        }
+        endMissing = true;
+        if (!isComplete)
+            break;
+
+        if (typecode == TCODE_OBJECT_TABLE || typecode == TCODE_HISTORYRECORD_TABLE)
+        {
+            unsigned int mark = 0;
+            if (static_cast<std::uintmax_t>(length) < markSize ||
+                !archive.SeekForward(static_cast<std::uintmax_t>(length) - markSize) ||
+                !archive.ReadInt(&mark) || mark != TCODE_ENDOFTABLE)
+                break;
+            (typecode == TCODE_OBJECT_TABLE ? haveObjects : haveHistory) = true;
+        }
+        if (!archive.EndRead3dmChunk(true))
+            break;
     }
 
-    if (haveNeeded)
-    {
-        endMissing = true;
+    if (haveObjects && haveHistory)
         return true;
-    }
     failure = OpFailure("file_damaged",
-        "No file was opened: " + name + " is incomplete. Part of its geometry or of what "
-        "Rhino needs to read it is missing, as after an interrupted copy or download.",
+        "No file was opened: " + name + " is incomplete or damaged. Part of its geometry or of "
+        "what Rhino needs to read it is missing, as after an interrupted copy or download.",
         "Get a complete copy or an earlier one, such as the .3dmbak file beside it. If there is "
         "none, the user can try Rhino's Rescue3dmFile command on it.");
     return false;
@@ -317,20 +333,11 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
 
     const std::wstring extension =
         std::filesystem::path(static_cast<const wchar_t*>(widePath)).extension().wstring();
-    const bool isModelFile = _wcsicmp(extension.c_str(), L".3dm") == 0;
-    bool endMissing = false;
-    if (isModelFile || _wcsicmp(extension.c_str(), L".3dmbak") == 0)
-    {
-        WriteResult failure;
-        if (!RhinoCanRead(widePath, failure, endMissing))
-        {
-            CRookServer::SendErrorData(res, failure.data);
-            return;
-        }
-    }
+    const bool isModelFile = _wcsicmp(extension.c_str(), L".3dm") == 0 ||
+        _wcsicmp(extension.c_str(), L".3dmbak") == 0;
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, filePath, widePath, discardChangesIn, isModelFile, endMissing]() -> WriteResult
+        [docSn, filePath, widePath, discardChangesIn, isModelFile]() -> WriteResult
     {
         // Capture current doc BEFORE open — used to detect whether open actually changed the doc
         CRhinoDoc* pOldDoc = RhinoApp().ActiveDoc();
@@ -338,6 +345,11 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         const std::string oldPath = pOldDoc ? WideToUtf8(pOldDoc->GetPathName()) : std::string();
         WriteResult failure;
         if (IsNotActive(docSn, pOldDoc, "No file was opened", failure))
+            return failure;
+
+        // Here and not before: the file could change while this waits for the main thread.
+        bool endMissing = false;
+        if (isModelFile && !RhinoCanRead(widePath, failure, endMissing))
             return failure;
 
         // Opening replaces the current document, also when it is the same file.
@@ -408,10 +420,11 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
                     kReadRhinoMessages);
             }
         }
-        else if (isModelFile && ON_wString(pNewDoc->GetPathName()).IsEmpty() &&
+        else if (isModelFile && ON_wString(pNewDoc->GetTitle()).IsEmpty() &&
                  countObjects(pNewDoc) == 0)
         {
-            // What Rhino leaves when it gives up on a file after it began to read it.
+            // What Rhino leaves when it gives up on a file after it began to read it. An
+            // empty backup that it did read has no path either, but the title "Untitled".
             wr = OpFailure("open_failed",
                 "Rhino could not read " + WideToUtf8(widePath) + ". It closed the previous "
                 "document and now shows an empty, unnamed one.",
@@ -429,9 +442,9 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
             wr.data["path"] = filePath;
             if (endMissing)
             {
-                wr.data["warning"] = "The end of the file is missing. Rhino read the geometry, "
-                    "but what follows it, such as data stored by plug-ins, may be lost. Compare "
-                    "with another copy before saving over this file.";
+                wr.data["warning"] = "The end of the file, after the geometry, is missing or damaged. "
+                    "What is stored there, such as data of plug-ins, may be lost. Compare with "
+                    "another copy before saving over this file.";
             }
         }
         return wr;
