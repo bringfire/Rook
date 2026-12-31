@@ -115,6 +115,34 @@ inline std::string AppliedDisplayModeName(const CRhinoView& view, const CRhinoVi
     return pAttrs ? WideToUtf8(pAttrs->EnglishName()) : std::string();
 }
 
+// Rhino captures a view with the display mode it was last painted with. Returns
+// the name of that mode if the viewport has another one by now, else empty.
+// A detail on a layout page always draws with its own mode.
+inline std::string ModeOfLastPaintIfOther(const CRhinoView& view, const CRhinoViewport& viewport)
+{
+    const ON_UUID modeId = viewport.m_v.m_display_mode_id;
+    const CDisplayPipelineAttributes* painted = view.DisplayAttributes();
+    if (!painted ||
+        viewport.RuntimeSerialNumber() != view.MainViewport().RuntimeSerialNumber() ||
+        ON_UuidCompare(painted->Id(), modeId) == 0 ||
+        !CRhinoDisplayAttrsMgr::FindDisplayAttrs(modeId))   // not installed: Rhino uses another
+        return {};
+
+    const std::string name = WideToUtf8(painted->EnglishName());
+    return name.empty() ? std::string("another display mode") : name;
+}
+
+// Why Rhino did not paint a view, and what to do about it.
+inline std::string WhyNotPainted()
+{
+    if (!CRhinoView::IsDrawingEnabled())
+        return "Redrawing is switched off in this Rhino. Switch it on "
+               "(scriptcontext.doc.Views.RedrawEnabled = True in rhino_execute)";
+    if (::IsIconic(RhinoApp().MainWnd()))
+        return "Rhino paints nothing while its window is minimized. Restore the Rhino window";
+    return "Rhino gave no reason. Make sure that the view is visible and Windows is not locked";
+}
+
 // Sets the display mode of the view's active viewport.
 // Throws std::runtime_error if Rhino did not take it.
 inline void ApplyDisplayMode(CRhinoView& view, const ON_UUID& modeId)

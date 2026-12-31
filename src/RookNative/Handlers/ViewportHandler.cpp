@@ -11,6 +11,7 @@
 #include "stdafx.h"
 #include "Handlers/ViewportHandler.h"
 #include "Handlers/GrasshopperProxyHandler.h"
+#include "Handlers/ViewportCaptureChecks.h"
 #include "Handlers/ViewportLockPolicy.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
@@ -19,6 +20,7 @@
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
+#include <atomic>
 #include <filesystem>
 #include <chrono>
 #include <cmath>
@@ -38,14 +40,14 @@ namespace Handlers {
 // Generate a unique filename for the viewport capture.
 static std::string GenerateFilename()
 {
+    static std::atomic<uint64_t> s_captureCounter{ 0 };
+
     auto now = std::chrono::system_clock::now();
     auto time = std::chrono::system_clock::to_time_t(now);
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         now.time_since_epoch()) % 1000;
 
     std::ostringstream oss;
-    oss << "viewport_";
-
     struct tm tm_buf = {};
     if (localtime_s(&tm_buf, &time) == 0)
     {
@@ -56,8 +58,8 @@ static std::string GenerateFilename()
         oss << time;
     }
 
-    oss << "_" << std::setfill('0') << std::setw(3) << ms.count() << ".png";
-    return oss.str();
+    oss << "_" << std::setfill('0') << std::setw(3) << ms.count();
+    return CaptureFileName(oss.str(), ::GetCurrentProcessId(), s_captureCounter.fetch_add(1));
 }
 
 // Map standard view name to a Rhino _SetView command.
@@ -72,6 +74,36 @@ static std::wstring ViewNameToCommand(const std::string& viewName)
     if (IEquals(viewName, "right"))       return L"_-SetView _World _Right";
     if (IEquals(viewName, "perspective")) return L"_-SetView _World _Perspective";
     return {};
+}
+
+static std::string SizeText(
+    const std::string& width, const std::string& height, const std::string& scale)
+{
+    return "width " + width + ", height " + height + ", scale " + scale;
+}
+
+// Zoom out until a picture of this shape shows all that the viewport shows.
+// Returns false if Rhino did not take the camera.
+static bool ZoomOutToPictureShape(CRhinoView& view, CRhinoViewport& viewport, int width, int height)
+{
+    ON_Viewport camera = viewport.VP();
+    FrustumSides sides;
+    double nearDist = 0.0, farDist = 0.0;
+    if (!camera.GetFrustum(&sides.left, &sides.right, &sides.bottom, &sides.top, &nearDist, &farDist))
+        return false;
+
+    const PictureFit fit = FitFrustumToPicture(sides, width, height);
+    if (fit == PictureFit::AlreadyFits)
+        return true;
+
+    // Not added to the view stack: UndoView must not bring back this camera.
+    if (fit == PictureFit::Unusable ||
+        !camera.SetFrustum(sides.left, sides.right, sides.bottom, sides.top, nearDist, farDist) ||
+        !viewport.SetVP(camera, true, false))
+        return false;
+
+    view.Redraw();
+    return true;
 }
 
 // ─── POST /viewport ─────────────────────────────────────────────────
@@ -178,34 +210,29 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     }
 
     // Parse parameters (all optional)
-    int width = body.value("width", 800);
-    int height = body.value("height", 600);
+    const LimitedInt askedWidth = ReadLimitedInt(body, "width", 800, 100, 4000);
+    const LimitedInt askedHeight = ReadLimitedInt(body, "height", 600, 100, 4000);
+    const LimitedInt askedScale = ReadLimitedInt(body, "scale", 1, 1, 10);
     std::string viewName = body.value("view", "");
     std::string displayMode = body.value("displayMode", "");
     bool zoomExtents = body.value("zoomExtents", false);
     bool transparentBackground = body.value("transparentBackground", false);
-    int scale = body.value("scale", 1);
     bool drawGrid = body.value("drawGrid", false);
     bool drawWorldAxes = body.value("drawWorldAxes", false);
     bool drawCPlaneAxes = body.value("drawCPlaneAxes", false);
 
-    // Clamp scale
-    scale = (std::max)(1, (std::min)(scale, 10));
-
-    // Clamp dimensions
-    width = (std::max)(100, (std::min)(width, 4000));
-    height = (std::max)(100, (std::min)(height, 4000));
-
-    // Prepare output path
-    fs::path tempDir = fs::temp_directory_path() / "rook" / "viewports";
-    std::string filename = GenerateFilename();
-    fs::path filePath = tempDir / filename;
-    std::string filePathStr = filePath.string();
+    const int width = askedWidth.used;
+    const int height = askedHeight.used;
+    const int scale = askedScale.used;
+    const std::string limitsNote =
+        !askedWidth.outside && !askedHeight.outside && !askedScale.outside ? std::string() :
+        " The request was " + SizeText(askedWidth.asked, askedHeight.asked, askedScale.asked) +
+        ", but the limits are 100-4000 for width and height, and 1-10 for scale.";
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, width, height, viewName, displayMode, zoomExtents,
          transparentBackground, scale, drawGrid, drawWorldAxes, drawCPlaneAxes,
-         filePathStr]() -> nlohmann::json
+         limitsNote]() -> nlohmann::json
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
@@ -219,8 +246,36 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             ? ON_nil_uuid
             : ResolveDisplayMode(displayMode);
 
-        // Create output directory
-        fs::create_directories(fs::path(filePathStr).parent_path());
+        // Zoom Extents does nothing in a view with a locked projection, and Rhino
+        // takes no other camera there. Refuse before anything is changed.
+        if (zoomExtents && view->ActiveViewport().m_v.m_bLockedProjection)
+        {
+            throw std::runtime_error(
+                "zoomExtents cannot work: the projection of the active view or layout detail is "
+                "locked, so its camera cannot change. Nothing was changed. Call rhino_viewport "
+                "again without zoomExtents to capture the view as it is, or first unlock it "
+                "(RhinoViewport.LockedProjection = False in rhino_execute).");
+        }
+
+        // Create the output folder and try to write there. If Rhino cannot use
+        // the folder, it saves the picture on the desktop and reports success.
+        std::error_code ec;
+        const fs::path captureDir = fs::temp_directory_path(ec) / "rook" / "viewports";
+        const fs::path filePath = captureDir / GenerateFilename();
+        const FolderTrial trial = ec ? FolderTrial::CannotWrite : TryCaptureFolder(filePath);
+        if (trial != FolderTrial::Usable)
+        {
+            const std::string folder = "the folder '" + WideToUtf8(captureDir.c_str()) + "'";
+            throw std::runtime_error(
+                (trial == FolderTrial::CannotWrite
+                    ? "Cannot write the capture to " + folder + ". Nothing was changed."
+                    : "Files in " + folder + " cannot be deleted, so an empty trial file, '" +
+                      WideToUtf8(filePath.filename().c_str()) + "', stays there. The view was not "
+                      "changed and nothing was captured.") +
+                " The folder comes from TMP or TEMP in Rhino's environment. "
+                "Allow writing and deleting there, or set TMP and TEMP to another folder and "
+                "restart Rhino, then call rhino_viewport again.");
+        }
 
         // Save current viewport state for restoration after capture.
         // RunScript commands permanently modify the viewport, so we must
@@ -240,8 +295,36 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
         //    changed if Rhino does not take it.
         if (!ON_UuidIsNil(requestedDisplayModeId))
             ApplyDisplayMode(*view, requestedDisplayModeId);
+        const std::string displayModeNote = displayMode.empty() ? std::string() :
+            " The viewport keeps the display mode that was set for this capture.";
 
-        // 2. Set view if requested — standard view names or named views
+        // 2. Paint the view now. Redraw only asks Rhino to paint later. Until
+        //    then Zoom Extents fits what the old display mode shows, and the
+        //    capture uses the old mode. Rhino can still paint nothing, for
+        //    example while it is minimized, so check it.
+        if (!ModeOfLastPaintIfOther(*view, vp).empty())
+            view->Redraw();     // other code may have set the mode without asking for a paint
+        view->UpdateWindow();
+
+        // Painting can run other code, which can close the view.
+        if (!CRhinoView::FromRuntimeSerialNumber(viewSn) ||
+            !CRhinoViewport::FromRuntimeSerialNumber(viewportSn))
+        {
+            throw std::runtime_error(
+                "The view or layout detail was closed while Rhino painted it. Nothing was "
+                "captured. Activate the view to capture, then call rhino_viewport again.");
+        }
+        const std::string wrongMode = ModeOfLastPaintIfOther(*view, vp);
+        if (!wrongMode.empty())
+        {
+            throw std::runtime_error(
+                "The picture would show the display mode '" + wrongMode + "' instead of '" +
+                AppliedDisplayModeName(*view, vp) + "', because Rhino has not painted the view "
+                "since the mode changed. Nothing was captured." + displayModeNote + " " +
+                WhyNotPainted() + ", then call rhino_viewport again.");
+        }
+
+        // 3. Set view if requested — standard view names or named views
         if (!viewName.empty())
         {
             std::wstring viewCmd = ViewNameToCommand(viewName);
@@ -282,25 +365,39 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
             }
         }
 
-        // 3. Zoom extents if requested
+        // 4. Zoom extents if requested
+        bool fitted = true;
         if (zoomExtents)
         {
             RhinoApp().RunScript(docRuntimeSn, L"_-Zoom _All _Extents", 0);
+            // Look both up again, as after the capture below. If one is gone,
+            // the check there refuses the picture.
+            CRhinoView* zoomedView = CRhinoView::FromRuntimeSerialNumber(viewSn);
+            CRhinoViewport* zoomedViewport = CRhinoViewport::FromRuntimeSerialNumber(viewportSn);
+            fitted = zoomedView && zoomedViewport &&
+                ZoomOutToPictureShape(*zoomedView, *zoomedViewport, width, height);
             viewChanged = true;
         }
 
-        // 4. Capture viewport to file using ViewCaptureToFile
+        // 5. Capture viewport to file using ViewCaptureToFile.
+        //    The command ends at the file name, so every option comes before it.
+        //    Unit and LockAspectRatio come first, because Rhino remembers them
+        //    from the last use: with Unit=Inches there is no Scale option, and
+        //    "_Scale=1" is taken as the file name; with LockAspectRatio=Yes the
+        //    height changes the width.
+        if (fitted)
         {
-            ON_wString wFilePath = Utf8ToWide(filePathStr);
-            std::wstring captureCmd = L"_-ViewCaptureToFile \"" +
-                std::wstring(static_cast<const wchar_t*>(wFilePath)) +
-                L"\" _Width=" + std::to_wstring(width) +
+            std::wstring captureCmd = std::wstring(L"_-ViewCaptureToFile") +
+                L" _Unit=_Pixels" +
+                L" _LockAspectRatio=_No" +
+                L" _Width=" + std::to_wstring(width) +
                 L" _Height=" + std::to_wstring(height) +
                 L" _Scale=" + std::to_wstring(scale) +
-                L" _DrawGrid=" + (drawGrid ? L"Yes" : L"No") +
-                L" _DrawWorldAxes=" + (drawWorldAxes ? L"Yes" : L"No") +
-                L" _DrawCPlaneAxes=" + (drawCPlaneAxes ? L"Yes" : L"No") +
-                L" _TransparentBackground=" + (transparentBackground ? L"Yes" : L"No") +
+                L" _DrawGrid=" + (drawGrid ? L"_Yes" : L"_No") +
+                L" _DrawWorldAxes=" + (drawWorldAxes ? L"_Yes" : L"_No") +
+                L" _DrawCPlaneAxes=" + (drawCPlaneAxes ? L"_Yes" : L"_No") +
+                L" _TransparentBackground=" + (transparentBackground ? L"_Yes" : L"_No") +
+                L" \"" + filePath.native() + L"\"" +
                 L" _Enter";
 
             RhinoApp().RunScript(docRuntimeSn, captureCmd.c_str(), 0);
@@ -320,7 +417,7 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
 
         const std::string appliedDisplayMode = AppliedDisplayModeName(*view, *viewport);
 
-        // 5. Restore viewport state if we changed it. SetVP restores the camera
+        // 6. Restore viewport state if we changed it. SetVP restores the camera
         //    and projection; the target, which the user orbits around, is separate.
         const bool cameraRestored = !viewChanged || viewport->SetVP(savedVP, false);
         if (viewChanged)
@@ -341,14 +438,54 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
                 "changed. Activate the one to capture, then call rhino_viewport again.");
         }
 
-        // Verify the file was created
-        if (!fs::exists(filePathStr))
-            throw std::runtime_error("Failed to capture viewport");
+        const std::string usedSize = SizeText(
+            std::to_string(width), std::to_string(height), std::to_string(scale));
+
+        if (!fitted)
+        {
+            throw std::runtime_error(
+                "Rhino did not take the camera that fits zoomExtents to a picture of " + usedSize +
+                ", so the picture could cut off objects. Nothing was captured, and " +
+                (cameraRestored ? "the camera was put back."
+                                : "Rhino did not put the camera back either.") +
+                displayModeNote +
+                " Call rhino_viewport again without zoomExtents to capture the view as it is.");
+        }
+
+        // Report the size of the picture in the file, not the requested one.
+        uint32_t pngWidth = 0;
+        uint32_t pngHeight = 0;
+        if (!ReadPngSize(filePath, pngWidth, pngHeight))
+        {
+            const int fullWidth = width * scale;
+            const int fullHeight = height * scale;
+            // Measured in Rhino 8: 20000 x 20000 works, 24000 x 24000 does not.
+            const bool tooLarge = static_cast<int64_t>(fullWidth) * fullHeight > 20000LL * 20000LL;
+            throw std::runtime_error(
+                "Rhino did not write a complete picture of " + std::to_string(fullWidth) + " x " +
+                std::to_string(fullHeight) + " pixels (" + usedSize + ")." + limitsNote +
+                (tooLarge
+                    ? " Rhino cannot write pictures much larger than 20000 x 20000 pixels. "
+                      "Call rhino_viewport again with a smaller width, height or scale."
+                    : " Rhino gave no reason. Check that the disk with '" +
+                      WideToUtf8(captureDir.c_str()) +
+                      "' is not full, then call rhino_viewport again.") +
+                displayModeNote);
+        }
+
+        std::string message = "Image saved to file. Use the Read tool to view the image." + limitsNote;
+        if (pngWidth != static_cast<uint32_t>(width * scale) ||
+            pngHeight != static_cast<uint32_t>(height * scale))
+        {
+            message += " Rhino wrote " + std::to_string(pngWidth) + " x " + std::to_string(pngHeight) +
+                " pixels instead of " + std::to_string(width * scale) + " x " +
+                std::to_string(height * scale) + ".";
+        }
 
         nlohmann::json data;
         data["format"] = "png";
-        data["width"] = width;
-        data["height"] = height;
+        data["width"] = pngWidth;
+        data["height"] = pngHeight;
         data["viewName"] = actualViewName;
         data["displayMode"] = appliedDisplayMode.empty() ? nlohmann::json(nullptr)
                                                          : nlohmann::json(appliedDisplayMode);
@@ -365,8 +502,8 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
                 "The viewport still shows the view in the picture.";
         }
         data["savedToFile"] = true;
-        data["filePath"] = filePathStr;
-        data["message"] = "Image saved to file. Use the Read tool to view the image.";
+        data["filePath"] = WideToUtf8(filePath.c_str());
+        data["message"] = message;
         return data;
     });
 

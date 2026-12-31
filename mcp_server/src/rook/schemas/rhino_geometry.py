@@ -31,6 +31,8 @@ RHINO_GEOMETRY_CORE_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_viewport",
         description="Capture the current viewport to a PNG file. Returns the file path — use the Read tool to view the image. "
+                    "The returned width and height are the real size of the picture in pixels. "
+                    "If the picture has another shape than the viewport, Rhino can cut off the sides of the view; with zoomExtents all objects still fit. "
                     "Supports standard views (Top, Front, Perspective, etc.) and display mode override. "
                     "Use rhino_views + rhino_views_restore to capture named views.",
         inputSchema={
@@ -39,10 +41,10 @@ RHINO_GEOMETRY_CORE_TOOLS: tuple[Tool, ...] = (
                 "width": {"type": "integer", "description": "Image width in pixels (default 800, max 4000)"},
                 "height": {"type": "integer", "description": "Image height in pixels (default 600, max 4000)"},
                 "view": {"type": "string", "description": "View to set before capture. Standard views: 'Top', 'Bottom', 'Front', 'Back', 'Left', 'Right', 'Perspective'. Also accepts named view names (use rhino_views to list)."},
-                "displayMode": {"type": "string", "description": "Display mode to set before capture, e.g. 'Shaded', 'Rendered', 'Arctic', or a custom mode by its full name or id (use rhino_display_modes to list). The viewport keeps this mode afterwards. An unknown name, or one that two modes share, is refused and nothing is changed."},
-                "zoomExtents": {"type": "boolean", "description": "Zoom to fit all objects before capture (default false)"},
+                "displayMode": {"type": "string", "description": "Display mode to set before capture, e.g. 'Shaded', 'Rendered', 'Arctic', or a custom mode by its full name or id (use rhino_display_modes to list). The viewport keeps this mode afterwards. An unknown name, or one that two modes share, is refused and nothing is changed. While the Rhino window is minimized, a changed mode cannot be captured and the call fails."},
+                "zoomExtents": {"type": "boolean", "description": "Zoom to fit all objects before capture (default false). The camera is put back afterwards. Refused if the projection of the view is locked."},
                 "transparentBackground": {"type": "boolean", "description": "Transparent PNG background (default false)"},
-                "scale": {"type": "integer", "description": "Output scale multiplier 1-10 (default 1)"},
+                "scale": {"type": "integer", "description": "Output scale multiplier 1-10 (default 1). The picture is width x scale by height x scale pixels. Above about 20000 x 20000 pixels Rhino writes no picture and the call fails."},
                 "drawGrid": {"type": "boolean", "description": "Draw the grid in the capture (default false)"},
                 "drawWorldAxes": {"type": "boolean", "description": "Draw world axes icon (default false)"},
                 "drawCPlaneAxes": {"type": "boolean", "description": "Draw construction plane axes (default false)"}
