@@ -361,6 +361,67 @@ async def test_difference_deletes_a_tool_inside_only_if_it_was_cut_out(fresh_doc
     assert result["remainingInputIds"] == ([] if cut else [inside])
 
 
+async def _add(*shapes: str) -> list[str]:
+    """Adds RhinoCommon shapes, given as expressions, to a document with tolerance 0.01."""
+    output = await _script(
+        "from Rhino.Geometry import *\nimport Rhino\n"
+        "doc = Rhino.RhinoDoc.ActiveDoc\ndoc.ModelAbsoluteTolerance = 0.01\n"
+        "def block(a, b): return Brep.CreateFromBox(BoundingBox(Point3d(*a), Point3d(*b)))\n"
+        "def cylinder(x, y, r, a, b):\n"
+        "    circle = Circle(Plane(Point3d(x, y, a), Vector3d.XAxis, Vector3d.YAxis), r)\n"
+        "    return Cylinder(circle, b - a).ToBrep(True, True)\n"
+        "def dished(depth, other_end):  # a block whose face at z = 10 is a dish with a straight rim\n"
+        "    grid = [Point3d(x * 10 / 3.0, y * 10 / 3.0, 10 - (depth if 0 < x < 3 and 0 < y < 3 else 0))\n"
+        "            for x in range(4) for y in range(4)]\n"
+        "    dish = NurbsSurface.CreateFromPoints(grid, 4, 4, 3, 3).ToBrep()\n"
+        "    sides = block((0, 0, min(10, other_end)), (10, 10, max(10, other_end)))\n"
+        "    flat = [f.DuplicateFace(False) for f in sides.Faces\n"
+        "            if abs(AreaMassProperties.Compute(f).Centroid.Z - 10) > 0.1]\n"
+        "    return Brep.JoinBreps(flat + [dish], 0.01)[0]\n"
+        + "".join(f"print(doc.Objects.AddBrep({shape}))\n" for shape in shapes)
+    )
+    return output.split()
+
+
+@pytest.mark.parametrize(
+    ("target", "tool", "removed"),
+    [
+        ("block((0, 0, 0), (10, 10, 10))", "block((9.985, 0, 0), (11, 10, 10))", 1.5),
+        # Vertices, edges and box stay the same; only the curved face moves.
+        ("dished(2, 0)", "dished(3, 15)", 25),
+    ],
+    ids=["thin slice", "deeper dish"],
+)
+async def test_difference_that_changes_little_is_a_change(fresh_document, target, tool, removed):
+    ids = await _add(target, tool)
+    before = (await _volumes())[ids[0]]
+
+    result = await _tool("rhino_boolean", {"operation": "difference", "ids": ids})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == []
+    volumes = await _volumes()
+    assert list(volumes) == result["resultIds"]
+    assert before - sum(volumes.values()) == pytest.approx(removed, abs=0.01)
+
+
+async def test_union_leaves_a_block_just_beside_a_cylinder(fresh_document):
+    """The seam of A is 0.015 from C, so all of A's vertices are, but A is not inside C."""
+    a, b, c = await _add(
+        "cylinder(0, 0, 5, 0, 10)",
+        "cylinder(2, -4, 4, 3, 7)",
+        "block((5.015, -0.5, -1), (6, 0.5, 11))",
+    )
+
+    result = await _tool("rhino_boolean", {"operation": "union", "ids": [a, b, c]})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == [c]
+    volumes = await _volumes()
+    assert volumes.pop(c) == pytest.approx(0.985 * 12)
+    assert list(volumes) == result["resultIds"]
+
+
 async def test_boolean_result_has_the_targets_attributes(fresh_document):
     target, tool = await _boxes()
 

@@ -639,10 +639,15 @@ async def _reopen_document(call_native, original_path: str, package_root: str | 
             request["discardChangesIn"] = live_path
         answer = await call_native("/document/open", "POST", request)
         if isinstance(answer, dict) and answer.get("success") is True:
-            return None
-        reason = answer.get("data") if isinstance(answer, dict) else answer
-        if isinstance(reason, dict):
-            reason = reason.get("error") or reason
+            live = (await call_native("/document", "GET")).get("data")
+            live_path = live.get("path") if isinstance(live, dict) else None
+            if norm_path(live_path or "") == norm_path(original_path):
+                return None
+            reason = f"the active document is {live_path!r}"
+        else:
+            reason = answer.get("data") if isinstance(answer, dict) else answer
+            if isinstance(reason, dict):
+                reason = reason.get("error") or reason
     except Exception as error:
         reason = repr(error)
     return f"The document {original_path!r} was not reopened in Rhino: {reason}"

@@ -464,11 +464,12 @@ To run a single live-test module (still from `mcp_server/`):
 pytest tests/test_block_replace_object_geometry_live.py -m requires_rhino -v
 ```
 
-With the two variables set, every call of a live test goes to that Rhino. When
-it is gone, the calls are refused and do not go to another open Rhino. Without
-the variables, tests that replace the document do not run: they are skipped or
-fail at once, also when a Rhino is open. The `requires_rhino` marker itself is a
-capability hint, not a hard gate.
+With the two variables set, a tool call that names no session goes to that
+Rhino, and is refused when it is gone. A test that names sessions itself can
+still contact other open Rhinos: `test_merge_contract_execute_live.py` asks each
+one which document it has. Without the variables, tests that replace the document
+do not run: they are skipped or fail at once, also when a Rhino is open. The
+`requires_rhino` marker itself is a capability hint, not a hard gate.
 
 ### Owned Rhino runtime harness
 

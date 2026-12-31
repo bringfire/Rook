@@ -747,7 +747,7 @@ Examples:
                     "ids": {"type": "array", "items": {"type": "string"}, "description": "Object GUIDs for union/intersection"},
                     "targetId": {"type": "string", "description": "Target object GUID for difference"},
                     "toolIds": {"type": "array", "items": {"type": "string"}, "description": "Tool object GUIDs for difference"},
-                    "deleteInputs": {"type": "boolean", "description": "Delete the inputs that the result replaces (default true). An input that did not take part stays; the response lists what is left in remainingInputIds. false keeps every input."}
+                    "deleteInputs": {"type": "boolean", "description": "Delete the inputs that the result replaces (default true). Inputs that do not overlap the target stay, and so do inputs that a union did not join to another one and the cutters of a split; the response lists what is left in remainingInputIds. false keeps every input."}
                 },
                 "required": ["operation"]
             }

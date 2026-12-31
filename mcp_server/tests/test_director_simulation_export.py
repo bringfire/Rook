@@ -538,7 +538,8 @@ def test_going_back_discards_only_in_the_packages_own_files(tmp_path, live, may_
 
     async def fake_native(endpoint, method="GET", data=None, *, port=None):
         if endpoint == "/document":
-            return {"success": True, "data": {"path": str(tmp_path / live), "modified": True}}
+            path = sent[-1]["path"] if sent else str(tmp_path / live)
+            return {"success": True, "data": {"path": path, "modified": True}}
         sent.append(data)
         return {"success": True, "data": {}}
 
@@ -549,6 +550,29 @@ def test_going_back_discards_only_in_the_packages_own_files(tmp_path, live, may_
     if may_discard:
         want["discardChangesIn"] = str(tmp_path / live)
     assert sent == [want]
+
+
+@pytest.mark.parametrize(
+    ("after", "restored"),
+    [("c:\\LIVE\\pearson.3dm", True), ("C:/out/take/scene.3dm", False), (None, False)],
+)
+def test_going_back_is_checked_in_the_document_itself(after, restored):
+    """Rook's answer alone does not prove which document is active."""
+    opened = []
+
+    async def fake_native(endpoint, method="GET", data=None, *, port=None):
+        if endpoint == "/document":
+            return {"success": True, "data": {"path": after if opened else "C:/out/take/scene.3dm"}}
+        opened.append(data["path"])
+        return {"success": True, "data": {}}
+
+    error = asyncio.run(sx._reopen_document(fake_native, "C:/live/Pearson.3dm", "C:/out/take"))
+
+    assert opened == ["C:/live/Pearson.3dm"]
+    if restored:
+        assert error is None
+    else:
+        assert "was not reopened" in error and repr(after) in error
 
 
 def test_a_failed_restore_does_not_hide_the_earlier_error(monkeypatch, caplog):
