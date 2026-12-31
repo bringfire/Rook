@@ -145,6 +145,13 @@ def test_open_checks_the_file_before_rhino_is_asked() -> None:
     readable = _code(_extract_function(_read(DOCUMENT_OPS), "bool RhinoCanRead("))
     for code in ("file_not_readable", "not_a_rhino_file", "newer_rhino_file", "file_damaged"):
         assert f'"{code}"' in readable
+    # The live tests can make a read fail, but not a seek.
+    failed = readable.index("SeekFailedDuringReading")
+    assert readable.index("std::ferror(") < failed
+    # Asked after the header and after the tables, before the file is called damaged.
+    header, tables = [match.start() for match in re.finditer(r"if \(readingFailed\(\)\)", readable)]
+    assert failed < header < readable.index('"not_a_rhino_file"')
+    assert readable.index("TCODE_HISTORYRECORD_TABLE") < tables < readable.index("return true;", tables)
     # The running Rhino's own limit, not a version number of the build.
     assert "ON_BinaryArchive::CurrentArchiveVersion()" in readable
 

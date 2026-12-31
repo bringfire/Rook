@@ -850,17 +850,20 @@ async def test_open_refuses_a_file_rhino_cannot_read(fresh_document, tmp_path, d
     await reset_document()  # release the file
 
 
-async def test_open_checks_a_backup_file_too(fresh_document, tmp_path):
+@pytest.mark.parametrize("extension", [".3dmbak", ".3dm.bak", ".3DM.BAK"])
+async def test_open_checks_a_backup_file_too(fresh_document, tmp_path, extension):
     data = await _saved_boxes(tmp_path)
     before = await _document()
 
-    _failure(await _open_bytes(tmp_path / "bad.3dmbak", b"no Rhino file"), "not_a_rhino_file")
+    _failure(await _open_bytes(tmp_path / f"cut{extension}", _cut_in_geometry(data)), "file_damaged")
+    assert await _document() == before
+    _failure(await _open_bytes(tmp_path / f"bad{extension}", b"no Rhino file"), "not_a_rhino_file")
     assert await _document() == before
 
-    opened = await _open_bytes(tmp_path / "good.3dmbak", data)
+    opened = await _open_bytes(tmp_path / f"good{extension}", data)
     assert not _is_error(opened), opened
     assert opened["objectCount"] == 2
-    await _opened(before, tmp_path / "good.3dmbak")
+    await _opened(before, tmp_path / f"good{extension}")
     await reset_document()  # release the file
 
 
@@ -910,6 +913,43 @@ async def test_open_refuses_a_file_in_use(fresh_document, tmp_path):
 
     _failure(result, "file_not_readable")
     assert await _document() == before
+    await reset_document()  # release the file
+
+
+@pytest.mark.parametrize("fails_from", ["header", "history", "after-history"])
+async def test_open_does_not_blame_the_file_when_reading_it_fails(fresh_document, tmp_path, fails_from):
+    """A locked part of a file stands in for a network drive that stops answering."""
+    import ctypes
+
+    # Enough data behind the history table that the check reads all it needs before that.
+    await _script('import Rhino\nRhino.RhinoDoc.ActiveDoc.Strings.SetString("long", "x" * 60000)')
+    data = await _saved_boxes(tmp_path)
+    before = await _document()
+    path = tmp_path / "remote.3dm"
+    path.write_bytes(data)
+    history = _table(data, HISTORY)
+    start = {"header": 0, "history": history[0], "after-history": history[1] + 16384}[fails_from]
+    assert start < len(data)
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel32.CreateFileW(str(path), 0x80000000, 7, None, 3, 0, None))
+    assert handle.value != ctypes.c_void_p(-1).value
+    try:
+        assert kernel32.LockFile(handle, start, 0, len(data) - start, 0)
+        result = await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
+    finally:
+        kernel32.CloseHandle(handle)
+
+    failure = _failure(result, "file_not_readable")
+    assert "may be fine" in failure["next_action"]
+    assert await _document() == before
+
+    # Nothing was wrong with the file.
+    opened = await _tool("rhino_document_ops", {"action": "open", "path": str(path)})
+    assert not _is_error(opened), opened
+    assert "warning" not in opened
+    await _opened(before, path)
     await reset_document()  # release the file
 
 

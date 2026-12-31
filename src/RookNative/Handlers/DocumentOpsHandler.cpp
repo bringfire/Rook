@@ -171,7 +171,7 @@ static WriteResult WriteFailure(const ON_wString& path, const CRhinoFileWriteOpt
     return wr;
 }
 
-// Whether Rhino can read 'path', a .3dm file or its .3dmbak backup. Rhino itself
+// Whether Rhino can read 'path', a .3dm file or a backup of one. Rhino itself
 // answers a file without a readable header with a dialog that blocks it, and one
 // from a newer Rhino or with damaged tables by replacing the active document with
 // an empty one. So this has to be known before Rhino is asked.
@@ -185,11 +185,13 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& par
 {
     const std::string name = WideToUtf8(path);
 
-    ON_BinaryFile archive(ON::archive_mode::read3dm, static_cast<const wchar_t*>(path));
+    // Opened here and not by ON_BinaryFile, to be able to ask below whether reading failed.
+    const std::unique_ptr<FILE, int (*)(FILE*)> file(
+        ON_FileStream::Open(static_cast<const wchar_t*>(path), L"rb"), &ON_FileStream::Close);
     std::error_code ec;
     const std::uintmax_t fileSize =
         std::filesystem::file_size(static_cast<const wchar_t*>(path), ec);
-    if (ec || !archive.FileIsOpen())
+    if (ec || !file)
     {
         failure = OpFailure("file_not_readable",
             "No file was opened: Windows did not allow Rook to read " + name + ".",
@@ -198,10 +200,30 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& par
         return false;
     }
 
+    ON_BinaryFile archive(ON::archive_mode::read3dm, file.get());
+
+    // Set when Windows could not read a part of the file, as when a network drive stops
+    // answering. Reaching the end of a file that is too short does not set it.
+    // A failed seek shows only in the archive.
+    const auto readingFailed = [&]() -> bool
+    {
+        if (std::ferror(file.get()) == 0 && archive.StorageDeviceError() != static_cast<unsigned int>(
+                ON_BinaryArchive::eStorageDeviceError::SeekFailedDuringReading))
+            return false;
+        failure = OpFailure("file_not_readable",
+            "No file was opened: Windows stopped reading " + name + " partway.",
+            "The file itself may be fine. Check that its drive or network folder still answers and "
+            "that no other program has locked it, then repeat this call, or copy the file to a "
+            "local drive and open the copy.");
+        return true;
+    };
+
     int version = 0;
     ON_String comment;
     if (!archive.Read3dmStartSection(&version, comment) || version <= 0)
     {
+        if (readingFailed())
+            return false;
         failure = OpFailure("not_a_rhino_file",
             "No file was opened: " + name + " has no readable Rhino file header. It is " +
                 (fileSize == 0 ? "empty."
@@ -299,6 +321,8 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& par
         if (!archive.EndRead3dmChunk(true))
             break;
     }
+    if (readingFailed())
+        return false;
 
     // Same rule as ON_BinaryArchive::ArchiveContains3dmTable(). A file that does not say
     // which openNURBS wrote it counts as written by a current one.
@@ -365,10 +389,11 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    const std::wstring extension =
-        std::filesystem::path(static_cast<const wchar_t*>(widePath)).extension().wstring();
-    const bool isModelFile = _wcsicmp(extension.c_str(), L".3dm") == 0 ||
-        _wcsicmp(extension.c_str(), L".3dmbak") == 0;
+    // Rhino's own rule, which also knows backups named .3dm.bak.
+    const wchar_t* extension =
+        CRhinoFileUtilities::FileExtensionFromFileName(static_cast<const wchar_t*>(widePath));
+    const bool isModelFile = CRhinoFileUtilities::Is3dmFileExtension(extension) ||
+        CRhinoFileUtilities::Is3dmBackupFileExtension(extension);
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, filePath, widePath, discardChangesIn, isModelFile]() -> WriteResult
