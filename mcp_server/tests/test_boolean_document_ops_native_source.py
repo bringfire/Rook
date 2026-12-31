@@ -156,6 +156,19 @@ def test_open_does_not_report_success_for_the_empty_document_rhino_leaves() -> N
     assert given_up < after.index("now shows an empty, unnamed one") < after.rindex("wr.success = true;")
 
 
+@pytest.mark.parametrize("name", ["New", "Open"])
+def test_replacing_a_document_is_refused_when_the_caller_means_another(name: str) -> None:
+    handler = _document_op(name)
+
+    assert handler.index("if (IsNotActive(docSn, ") < handler.index("IsModified()") < handler.index("RunScript(")
+
+
+def test_open_of_a_missing_file_is_a_structured_error() -> None:
+    handler = _document_op("Open")
+
+    assert 'OpFailure("file_not_found"' in handler[: handler.index("Dispatch(")]
+
+
 def test_failed_open_leaves_unsaved_work_marked_as_unsaved() -> None:
     handler = _document_op("Open")
     failed = handler[handler.index("RunScript(") :]

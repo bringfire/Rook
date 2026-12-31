@@ -10,6 +10,7 @@ import pytest
 from rook.bridge import call_rhino, discover_instances
 from rook.scene import bim_relationship_projection as bim
 from rook.scene.scene_graph import SceneGraphAnalytics
+from .conftest import reset_document
 
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
@@ -84,10 +85,8 @@ async def _select_level_joinable_object_id(analytics: SceneGraphAnalytics, port:
 
 async def test_live_bim_relationship_projection_wires_sidecar_into_scene_graph_context(monkeypatch):
     _skip_if_fixture_missing()
+    await reset_document()
     port = _native_port_or_skip()
-
-    new_result = await call_rhino("/document/new", "POST", {}, port=port)
-    _assert_route_success("/document/new", new_result)
 
     open_result = await call_rhino(
         "/document/open",

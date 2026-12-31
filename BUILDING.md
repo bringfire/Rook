@@ -464,9 +464,11 @@ To run a single live-test module (still from `mcp_server/`):
 pytest tests/test_block_replace_object_geometry_live.py -m requires_rhino -v
 ```
 
-Without the two variables, tests that replace the document are skipped, also
-when a Rhino is open. The `requires_rhino` marker itself is a capability hint,
-not a hard gate.
+With the two variables set, every call of a live test goes to that Rhino. When
+it is gone, the calls are refused and do not go to another open Rhino. Without
+the variables, tests that replace the document do not run: they are skipped or
+fail at once, also when a Rhino is open. The `requires_rhino` marker itself is a
+capability hint, not a hard gate.
 
 ### Owned Rhino runtime harness
 
@@ -504,8 +506,8 @@ using the existing GH readiness flow, creates a blank document, then runs the
 focused live regression that creates a Python component with a typed
 `Point3d` list output and proves `gh_bake_output` bakes three point geometries.
 
-Without harness environment variables, `pytest -m requires_rhino` skips the live
-tests that replace the document.
+Without harness environment variables, the live tests that replace the document
+do not run under `pytest -m requires_rhino`: they are skipped or fail at once.
 When harness environment variables are present, both `ROOK_RHINO_PORT` and
 `ROOK_RHINO_PROCESS_ID` must be valid and reachable; otherwise the tests fail
 instead of silently skipping.
