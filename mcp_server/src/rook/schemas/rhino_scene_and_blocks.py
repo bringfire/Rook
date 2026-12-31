@@ -25,7 +25,7 @@ RHINO_BLOCKS_AND_OPS_TOOLS: tuple[Tool, ...] = (
                 "basePoint": _point3_schema("Block base point [x, y, z]"),
                 "point": _point3_schema("Alias for basePoint"),
                 "insertionPoint": _point3_schema("Alias for basePoint"),
-                "replaceWithInstance": {"type": "boolean", "description": "Replace objects with a block instance after definition creation (default true)"},
+                "replaceWithInstance": {"type": "boolean", "description": "Replace objects with a block instance after definition creation (default true). An original that is locked, hidden or on a locked layer stays where it is."},
                 "deleteObjects": {"type": "boolean", "description": "Legacy alias for replaceWithInstance"}
             },
             "required": ["name"]
@@ -55,7 +55,7 @@ Examples:
         ),
     Tool(
         name="rhino_block_explode",
-        description="Explode a block instance into individual geometry objects. The block definition is preserved.",
+        description="Explode a block instance into individual geometry objects. The block definition is preserved. An instance that is locked, hidden or on a locked layer is refused and nothing changes.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -121,7 +121,7 @@ Examples:
             "properties": {
                 "name": {"type": "string", "description": "Block name"},
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Object GUIDs to add to block"},
-                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after adding (default true)"}
+                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after adding (default true). An original that is locked, hidden or on a locked layer stays where it is."}
             },
             "required": ["name", "ids"]
         }
@@ -146,7 +146,7 @@ Examples:
             "properties": {
                 "name": {"type": "string", "description": "Block name"},
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Object GUIDs to use as new block geometry"},
-                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after replacing (default true)"}
+                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after replacing (default true). An original that is locked, hidden or on a locked layer stays where it is."}
             },
             "required": ["name", "ids"]
         }
@@ -417,7 +417,7 @@ Examples:
     ),
     Tool(
         name="rhino_block_transform_instance",
-        description="Apply INCREMENTAL transforms to an existing block instance. Transforms compound on the instance's existing transform. Supports move, rotate (Z-axis degrees), scale (uniform or [sx,sy,sz]), and mirror. All transform fields optional, applied in order: scale → rotate → move → mirror.",
+        description="Apply INCREMENTAL transforms to an existing block instance. Transforms compound on the instance's existing transform. Supports move, rotate (Z-axis degrees), scale (uniform or [sx,sy,sz]), and mirror. All transform fields optional, applied in order: scale → rotate → move → mirror. An instance that is locked, hidden or on a locked layer is refused and nothing changes.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -710,7 +710,7 @@ Examples:
         ),
     Tool(
         name="rhino_block_replace_instance",
-        description="Replace a block instance with a different block definition. Required: newBlockName, one of (instanceId|id).",
+        description="Replace a block instance with a different block definition. Required: newBlockName, one of (instanceId|id). An instance that is locked, hidden or on a locked layer is refused and nothing changes.",
         inputSchema={
             "type": "object",
             "properties": {
@@ -732,6 +732,8 @@ Examples:
             "Uses one undo scope and returns {routed, skipped, total, errors[]} with errors always present. "
             "If replacement creation fails, the handler attempts to restore the original instance before reporting replace_failed; "
             "that error includes restored=true/false so callers can distinguish clean rollback from undo-required recovery. "
+            "An instance that Rhino will not delete is left as it is with error locked (also: on a locked layer), "
+            "hidden or not_deletable (in a reference file). "
             "Duplicate GUIDs are not auto-remapped: once an item replaces an instance, "
             "later items targeting the original GUID usually hit not_found."
         ),
@@ -907,6 +909,8 @@ to a single target definition. Supports dry-run mode for review before mutation.
 The model looks identical after merge — same geometry in same positions, fewer definitions.
 Does NOT purge source definitions — call rhino_block_purge separately.
 Execute mode is single-undo recoverable, not transactional.
+Locked and hidden instances are replaced too; they keep their layer and stay locked or hidden.
+A source with instances in a reference file is not merged: errors gets reference_instances.
 
 Example dry run: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryRun": true}
 Example execute: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryRun": false}""",

@@ -133,6 +133,52 @@ static std::vector<ON_UUID> ParseInstanceIds(const nlohmann::json& body)
     return ids;
 }
 
+// Why an instance is still in the document, in the words of rhino_delete.
+// Empty when it was deleted.
+struct DeleteRefusal
+{
+    std::string reason;
+    std::string message;
+    explicit operator bool() const { return !reason.empty(); }
+};
+
+// Deletes an instance that is about to be made again in another form.
+// Rhino keeps a locked, hidden or reference object and only says so in the
+// return value; making the new instance anyway leaves two of them. A refused
+// delete changes nothing, so the caller can stop there.
+static DeleteRefusal DeleteInstance(CRhinoDoc* pDoc, const CRhinoObject* obj)
+{
+    if (pDoc->DeleteObject(CRhinoObjRef(obj), /*bQuiet*/ true)) return {};
+
+    const std::string id = UuidToString(obj->Attributes().m_uuid);
+    const int layerIdx = obj->Attributes().m_layer_index;
+
+    if (obj->IsReference())
+        return { "not_deletable", "Block instance " + id +
+            " belongs to a reference file and cannot be changed here. Nothing was changed." };
+    if (layerIdx >= 0 && layerIdx < pDoc->m_layer_table.LayerCount() &&
+        pDoc->m_layer_table[layerIdx].IsLocked())
+        return { "locked", "Block instance " + id + " is on the locked layer '" +
+            WideToUtf8(pDoc->m_layer_table[layerIdx].Name()) +
+            "'. It was left as it is. Unlock the layer with rhino_layer_lock, then retry." };
+    if (obj->Attributes().Mode() == ON::locked_object)
+        return { "locked", "Block instance " + id +
+            " is locked. It was left as it is. Unlock it, for example with doc.Objects.Unlock in rhino_execute, then retry." };
+    if (obj->Attributes().Mode() == ON::hidden_object)
+        return { "hidden", "Block instance " + id +
+            " is hidden. It was left as it is. Show it with rhino_block_set_instance_visibility, then retry." };
+    return { "not_deletable", "Rhino did not delete block instance " + id + ". It was left as it is." };
+}
+
+// Deletes the copies a definition was built from. A copy has the attributes of
+// its source, so it can be locked, hidden or on a locked layer; it goes anyway.
+static void DeleteTemporaryCopies(CRhinoDoc* pDoc, const std::vector<ON_UUID>& tempIds)
+{
+    for (const ON_UUID& tid : tempIds)
+        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid),
+            /*bQuiet*/ true, /*bIgnoreModes*/ true);
+}
+
 static std::vector<ON_UUID> ParseUuidsFromAliases(
     const nlohmann::json& body,
     std::initializer_list<const char*> keys)
@@ -1420,8 +1466,7 @@ void HandleBlockCreate(const httplib::Request& req, httplib::Response& res)
                 const CRhinoObject* tempObj = MaterializeTransformedSource(pDoc, src, worldToLocal);
                 if (!tempObj)
                 {
-                    for (const ON_UUID& tid : tempIds)
-                        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+                    DeleteTemporaryCopies(pDoc, tempIds);
                     throw std::runtime_error("Failed to materialize source object into local coords");
                 }
                 tempObjects.Append(tempObj);
@@ -1446,16 +1491,14 @@ void HandleBlockCreate(const httplib::Request& req, httplib::Response& res)
 
         if (idefIndex < 0)
         {
-            for (const ON_UUID& tid : tempIds)
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+            DeleteTemporaryCopies(pDoc, tempIds);
             throw std::runtime_error("Failed to create block definition");
         }
 
         // Soft-delete temps now that the definition owns the geometry.
         // The undo buffer keeps their bytes alive so the definition's
         // references remain valid.
-        for (const ON_UUID& tid : tempIds)
-            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+        DeleteTemporaryCopies(pDoc, tempIds);
 
         WriteResult wr;
         wr.success = true;
@@ -1600,6 +1643,10 @@ void HandleBlockExplode(const httplib::Request& req, httplib::Response& res)
         ON_Xform instXform = pInstObj->InstanceXform();
         nlohmann::json createdIds = nlohmann::json::array();
 
+        // Before the pieces are made: if the instance stays, so must the model.
+        const DeleteRefusal refusal = DeleteInstance(pDoc, obj);
+        if (refusal) throw std::invalid_argument(refusal.message);
+
         for (int i = 0; i < pDef->ObjectCount(); ++i)
         {
             const CRhinoObject* defObj = pDef->Object(i);
@@ -1639,8 +1686,6 @@ void HandleBlockExplode(const httplib::Request& req, httplib::Response& res)
             if (newObj)
                 createdIds.push_back(UuidToString(newObj->Attributes().m_uuid));
         }
-
-        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), instanceId));
 
         WriteResult wr;
         wr.success = true;
@@ -1995,8 +2040,7 @@ void HandleBlockAddObjects(const httplib::Request& req, httplib::Response& res)
                 const CRhinoObject* tempObj = MaterializeTransformedSource(pDoc, src, worldToLocal);
                 if (!tempObj)
                 {
-                    for (const ON_UUID& tid : tempIds)
-                        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+                    DeleteTemporaryCopies(pDoc, tempIds);
                     throw std::runtime_error("Failed to materialize source object into local coords");
                 }
                 allObjects.Append(tempObj);
@@ -2014,16 +2058,14 @@ void HandleBlockAddObjects(const httplib::Request& req, httplib::Response& res)
 
         if (!ok)
         {
-            for (const ON_UUID& tid : tempIds)
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+            DeleteTemporaryCopies(pDoc, tempIds);
             throw std::runtime_error("Failed to add objects to block '" + name + "'");
         }
 
         // Soft-delete temps now that the definition owns the geometry
         // (ModifyInstanceDefinitionGeometry references, doesn't consume).
         // Empty in the origin fast-path — nothing to clean up there.
-        for (const ON_UUID& tid : tempIds)
-            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+        DeleteTemporaryCopies(pDoc, tempIds);
 
         int addedCount = static_cast<int>(resolvedSources.size());
 
@@ -2189,8 +2231,7 @@ void HandleBlockReplaceGeometry(const httplib::Request& req, httplib::Response& 
                 const CRhinoObject* tempObj = MaterializeTransformedSource(pDoc, src, worldToLocal);
                 if (!tempObj)
                 {
-                    for (const ON_UUID& tid : tempIds)
-                        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+                    DeleteTemporaryCopies(pDoc, tempIds);
                     throw std::runtime_error("Failed to materialize source object into local coords");
                 }
                 newObjects.Append(tempObj);
@@ -2208,14 +2249,12 @@ void HandleBlockReplaceGeometry(const httplib::Request& req, httplib::Response& 
 
         if (!ok)
         {
-            for (const ON_UUID& tid : tempIds)
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+            DeleteTemporaryCopies(pDoc, tempIds);
             throw std::runtime_error("Failed to replace geometry in block '" + name + "'");
         }
 
         // Soft-delete temps now that the definition owns the geometry.
-        for (const ON_UUID& tid : tempIds)
-            pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), tid));
+        DeleteTemporaryCopies(pDoc, tempIds);
 
         if (deleteOriginals)
         {
@@ -2370,7 +2409,8 @@ void HandleBlockReplaceInstance(const httplib::Request& req, httplib::Response& 
         ON_3dmObjectAttributes oldAttrs = pInstObj->Attributes();
 
         // Delete old instance, create new with same transform
-        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), instanceId));
+        const DeleteRefusal refusal = DeleteInstance(pDoc, pInstObj);
+        if (refusal) throw std::invalid_argument(refusal.message);
 
         CRhinoInstanceObject* pNewInst =
             pDoc->m_instance_definition_table.CreateInstanceObject(
@@ -2530,7 +2570,14 @@ void HandleBlockReplaceInstanceBatch(const httplib::Request& req, httplib::Respo
                 ON_Xform oldXform = pInstObj->InstanceXform();
                 ON_3dmObjectAttributes oldAttrs = pInstObj->Attributes();
 
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), instanceId));
+                const DeleteRefusal refusal = DeleteInstance(pDoc, pInstObj);
+                if (refusal)
+                {
+                    errors.push_back({{"id", echoId}, {"error", refusal.reason},
+                                      {"message", refusal.message}});
+                    ++skipped;
+                    continue;
+                }
 
                 CRhinoInstanceObject* pNewInst =
                     pDoc->m_instance_definition_table.CreateInstanceObject(
@@ -3163,7 +3210,8 @@ void HandleBlockTransformInstance(const httplib::Request& req, httplib::Response
             throw std::runtime_error("Could not resolve instance definition");
 
         ON_Xform newXform = combined * inst->InstanceXform();
-        pDoc->DeleteObject(CRhinoObjRef(obj));
+        const DeleteRefusal refusal = DeleteInstance(pDoc, obj);
+        if (refusal) throw std::invalid_argument(refusal.message);
         CRhinoInstanceObject* newInst = pDoc->m_instance_definition_table.CreateInstanceObject(
             def->Index(), newXform, &attrs, nullptr, false, false, true);
         if (!newInst)
@@ -5335,6 +5383,19 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
             ON_SimpleArray<const CRhinoInstanceObject*> srcRefs;
             pSrcDef->GetReferences(srcRefs);
 
+            // Rhino never deletes an object of a reference file, so these
+            // instances cannot be pointed at the target.
+            int referenceCount = 0;
+            for (int i = 0; i < srcRefs.Count(); ++i)
+                if (srcRefs[i] && srcRefs[i]->IsReference()) ++referenceCount;
+            if (referenceCount > 0)
+            {
+                errors.push_back({ {"name", srcName}, {"error", "reference_instances"},
+                    {"message", "Block '" + srcName + "' has " + std::to_string(referenceCount) +
+                        " instance(s) in a reference file, which cannot be changed here. None of its instances is merged."} });
+                continue;
+            }
+
             SourceInfo info;
             info.name = srcName;
             info.id = UuidToString(pSrcDef->Id());
@@ -5358,6 +5419,8 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
             WriteResult wr;
             wr.success = false;
             wr.error = "No valid source definitions found";
+            for (const auto& e : errors)
+                if (e.contains("message")) wr.error += ". " + e["message"].get<std::string>();
             return wr;
         }
 
@@ -5408,6 +5471,7 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
         //   with all their metadata). This prevents duplicate payloads
         //   on the surviving target.
         UndoScope undo(pDoc, L"Block merge");
+        bool replacedAny = false;
 
         for (auto& src : validSources)
         {
@@ -5444,10 +5508,22 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
                     src.instanceIds.push_back(UuidToString(d.id));
             }
 
-            // Delete old, create new — same pattern as HandleBlockReplaceInstance
+            // Delete old, create new. Locked and hidden instances are merged
+            // too: the new one takes over the layer, the lock and the hidden
+            // state with the attributes.
             for (const auto& d : instData)
             {
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), d.id));
+                if (!pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), d.id),
+                    /*bQuiet*/ true, /*bIgnoreModes*/ true))
+                {
+                    WriteResult wr;
+                    wr.success = false;
+                    wr.error = "Rhino did not delete instance " + UuidToString(d.id) +
+                        " of source '" + src.name + "'. It was left as it is and the merge stopped there.";
+                    wr.data["partialMerge"] = replacedAny;
+                    wr.data["error"] = wr.error;
+                    return wr;
+                }
 
                 CRhinoInstanceObject* pNewInst =
                     pDoc->m_instance_definition_table.CreateInstanceObject(
@@ -5463,6 +5539,7 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
                     wr.data["error"] = wr.error;
                     return wr;
                 }
+                replacedAny = true;
             }
 
             totalInstancesAffected += src.instanceCount;
