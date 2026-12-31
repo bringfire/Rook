@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 namespace Rook {
 namespace Handlers {
@@ -144,6 +145,14 @@ BrepPieces ComputeBoolean(const std::string& operation, const std::vector<Boolea
     return pieces;
 }
 
+bool IsNear(const ON_Brep& brep, const ON_3dPoint& point, double distance)
+{
+    ON_COMPONENT_INDEX component;
+    double s = 0.0;
+    double t = 0.0;
+    return RhinoBrepClosestPoint(brep, point, &component, &s, &t, nullptr, distance);
+}
+
 // True if part of 'piece' comes from 'input': the ends of every edge a boolean
 // makes lie on both inputs that made it.
 bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double distance)
@@ -153,85 +162,150 @@ bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double distance)
     for (int i = 0; i < piece.m_V.Count(); ++i)
     {
         const ON_3dPoint point = piece.m_V[i].Point();
-        ON_COMPONENT_INDEX component;
-        double s = 0.0;
-        double t = 0.0;
-        if (box.IsPointIn(point) &&
-            RhinoBrepClosestPoint(input, point, &component, &s, &t, nullptr, distance))
+        if (box.IsPointIn(point) && IsNear(input, point, distance))
             return true;
     }
     return false;
 }
 
-bool SurfacesMeet(const ON_Brep& a, const ON_Brep& b, double tolerance)
+// True if 'piece' is 'input' as it was.
+bool IsUnchanged(const ON_Brep& piece, const ON_Brep& input, double tolerance)
 {
-    ON_SimpleArray<ON_Curve*> curves;
-    ON_3dPointArray points;
-    RhinoIntersectBreps(a, b, tolerance, false, curves, &points);
-    const bool meet = curves.Count() > 0 || points.Count() > 0;
-    for (int i = 0; i < curves.Count(); ++i)
-        delete curves[i];
-    return meet;
+    const double distance = 2.0 * tolerance;
+    const ON_BoundingBox pieceBox = piece.BoundingBox();
+    const ON_BoundingBox inputBox = input.BoundingBox();
+    if (piece.m_F.Count() != input.m_F.Count() || piece.m_V.Count() != input.m_V.Count() ||
+        pieceBox.m_min.DistanceTo(inputBox.m_min) > distance ||
+        pieceBox.m_max.DistanceTo(inputBox.m_max) > distance)
+        return false;
+    for (int i = 0; i < input.m_V.Count(); ++i)
+    {
+        bool found = false;
+        for (int j = 0; j < piece.m_V.Count() && !found; ++j)
+            found = input.m_V[i].Point().DistanceTo(piece.m_V[j].Point()) <= distance;
+        if (!found)
+            return false;
+    }
+    return true;
+}
+
+// True if all of 'inner' is in 'outer' or on its surface.
+bool LiesIn(const ON_Brep& inner, const ON_Brep& outer, double tolerance)
+{
+    const bool isSolid = outer.IsSolid();
+    for (int i = 0; i < inner.m_V.Count(); ++i)
+    {
+        const ON_3dPoint point = inner.m_V[i].Point();
+        if (!(isSolid && RhinoIsPointInBrep(&outer, point, tolerance)) &&
+            !IsNear(outer, point, 2.0 * tolerance))
+            return false;
+    }
+    return true;
 }
 
 // Takes the inputs that did not take part out of a union, with the copies of
-// them that the SDK returns. Their boxes overlap that of another input, but
-// they touch no other input and none lies inside them.
-void LeaveOutUntouched(const std::vector<BooleanInput>& inputs, std::vector<size_t>& inReach,
+// them that the SDK returns. An input that comes back unchanged took part only
+// if it took in another input that lies inside it.
+void LeaveOutUnchanged(const std::vector<BooleanInput>& inputs, std::vector<size_t>& inReach,
                        BrepPieces& pieces, double tolerance)
 {
-    const auto touchesAnother = [&](size_t index)
-    {
-        return std::any_of(inReach.begin(), inReach.end(), [&](size_t other)
-        {
-            return other != index && BoxesMeet(*inputs[index].brep, *inputs[other].brep, tolerance) &&
-                SurfacesMeet(*inputs[index].brep, *inputs[other].brep, tolerance);
-        });
-    };
-    const auto copyOf = [&](size_t index)
-    {
-        const ON_Brep& input = *inputs[index].brep;
-        const ON_BoundingBox box = input.BoundingBox();
-        return std::find_if(pieces.begin(), pieces.end(), [&](const std::unique_ptr<ON_Brep>& piece)
-        {
-            const ON_BoundingBox pieceBox = piece->BoundingBox();
-            return pieceBox.m_min.DistanceTo(box.m_min) <= 2.0 * tolerance &&
-                pieceBox.m_max.DistanceTo(box.m_max) <= 2.0 * tolerance &&
-                ShowsInput(*piece, input, 2.0 * tolerance);
-        });
-    };
-
     std::vector<size_t> joined;
-    std::vector<size_t> copied;
-    std::vector<ON_3dPoint> swallowed;
+    std::vector<std::pair<size_t, size_t>> unchanged; // input and its piece
+    std::vector<bool> taken(pieces.size(), false);    // a piece is the copy of one input at most
     for (size_t index : inReach)
     {
-        const bool touches = touchesAnother(index);
-        if (!touches && copyOf(index) != pieces.end())
+        size_t piece = 0;
+        while (piece < pieces.size() &&
+               (taken[piece] || !IsUnchanged(*pieces[piece], *inputs[index].brep, tolerance)))
+            ++piece;
+        if (piece == pieces.size())
         {
-            copied.push_back(index);
+            joined.push_back(index);
             continue;
         }
-        joined.push_back(index);
-        // Touches nothing and is not in the result: it lies inside another input.
-        if (!touches && inputs[index].brep->m_V.Count() > 0)
-            swallowed.push_back(inputs[index].brep->m_V[0].Point());
+        taken[piece] = true;
+        unchanged.emplace_back(index, piece);
     }
-    for (size_t index : copied)
+
+    const std::vector<size_t> changed = joined;
+    for (const auto& [index, piece] : unchanged)
     {
-        const bool holdsAnother = std::any_of(swallowed.begin(), swallowed.end(),
-            [&](const ON_3dPoint& point) { return RhinoIsPointInBrep(inputs[index].brep, point, tolerance); });
-        if (holdsAnother)
+        const ON_Brep& outer = *inputs[index].brep;
+        const bool tookInAnother = std::any_of(changed.begin(), changed.end(),
+            [&](size_t other) { return LiesIn(*inputs[other].brep, outer, tolerance); });
+        if (tookInAnother)
             joined.push_back(index);
         else
-            pieces.erase(copyOf(index));
+            pieces[piece].reset();
     }
+    pieces.erase(std::remove(pieces.begin(), pieces.end(), nullptr), pieces.end());
     std::sort(joined.begin(), joined.end());
     inReach = std::move(joined);
 }
 
+// True if some face of the pieces lies on 'tool': its whole border does.
+bool LeftAFace(const ON_Brep& tool, const BrepPieces& pieces, double tolerance)
+{
+    const double distance = 2.0 * tolerance;
+    const auto isOnTool = [&](const ON_BrepEdge& edge)
+    {
+        for (double at : {0.0, 0.25, 0.5, 0.75, 1.0})
+        {
+            if (!IsNear(tool, edge.PointAt(edge.Domain().ParameterAt(at)), distance))
+                return false;
+        }
+        return true;
+    };
+    for (const auto& piece : pieces)
+    {
+        for (int i = 0; i < piece->m_F.Count(); ++i)
+        {
+            const ON_BrepFace& face = piece->m_F[i];
+            bool hasEdge = false;
+            bool isOn = true;
+            for (int j = 0; j < face.LoopCount() && isOn; ++j)
+            {
+                const ON_BrepLoop* loop = face.Loop(j);
+                for (int k = 0; loop && k < loop->TrimCount() && isOn; ++k)
+                {
+                    const ON_BrepTrim* trim = loop->Trim(k);
+                    const ON_BrepEdge* edge = trim ? trim->Edge() : nullptr;
+                    if (!edge) // the pole of a sphere
+                        continue;
+                    hasEdge = true;
+                    isOn = isOnTool(*edge);
+                }
+            }
+            if (hasEdge && isOn)
+                return true;
+        }
+    }
+    return false;
+}
+
+// True if this tool changed the result: it has some volume (or area) in common
+// with the target. Touching at a corner, an edge or a face is not enough.
+bool ToolTookPart(const std::vector<BooleanInput>& inputs, size_t index,
+                  const BrepPieces& pieces, double tolerance)
+{
+    if (!ComputeBoolean("intersection", inputs, {0, index}, tolerance).empty())
+        return true;
+    // Rhino gives no intersection for a tool that lies entirely inside, and it
+    // does not always cut such a tool out.
+    const ON_Brep& target = *inputs[0].brep;
+    const ON_Brep& tool = *inputs[index].brep;
+    if (!target.IsSolid())
+        return false;
+    for (int i = 0; i < tool.m_V.Count(); ++i)
+    {
+        if (RhinoIsPointInBrep(&target, tool.m_V[i].Point(), tolerance, true))
+            return LeftAFace(tool, pieces, tolerance);
+    }
+    return false;
+}
+
 // The inputs that the result replaces. A split keeps its cutters. A tool that
-// did not touch the target stays too.
+// did not take part stays too.
 std::vector<const BooleanInput*> InputsUsedUp(const std::string& operation,
     const std::vector<BooleanInput>& inputs, const std::vector<size_t>& inReach,
     const BrepPieces& pieces, double tolerance)
@@ -241,14 +315,7 @@ std::vector<const BooleanInput*> InputsUsedUp(const std::string& operation,
     std::vector<const BooleanInput*> usedUp;
     for (size_t index : inReach)
     {
-        bool isUsedUp = isUnion || index == 0;
-        if (!isUsedUp && !isSplit)
-        {
-            for (const auto& piece : pieces)
-                isUsedUp = isUsedUp || ShowsInput(*piece, *inputs[index].brep, tolerance);
-            isUsedUp = isUsedUp || SurfacesMeet(*inputs[0].brep, *inputs[index].brep, tolerance);
-        }
-        if (isUsedUp)
+        if (isUnion || index == 0 || (!isSplit && ToolTookPart(inputs, index, pieces, tolerance)))
             usedUp.push_back(&inputs[index]);
     }
     return usedUp;
@@ -403,14 +470,18 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         if (inReach.size() > 1)
             pieces = ComputeBoolean(operation, inputs, inReach, tolerance);
         if (isUnion && !pieces.empty())
-            LeaveOutUntouched(inputs, inReach, pieces, tolerance);
+            LeaveOutUnchanged(inputs, inReach, pieces, tolerance);
+        // Tools that only touch the target cut nothing.
+        if (IEquals(operation, "difference") && pieces.size() == 1 &&
+            IsUnchanged(*pieces.front(), *inputs[0].brep, tolerance))
+            pieces.clear();
 
         WriteResult wr;
         if (pieces.empty())
         {
             wr.success = false;
             wr.data["error"] = "Boolean " + operation + " produced no results. Nothing was changed. "
-                "The surfaces may not meet (one object may lie entirely inside another), "
+                "The objects may not meet, may only touch, or one may lie entirely inside another, "
                 "or an object may not be a valid solid.";
             wr.data["operation"] = operation;
             wr.data["inputCount"] = static_cast<int>(ids.size());

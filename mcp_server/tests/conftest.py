@@ -8,17 +8,18 @@ repository's tracked `knowledge/` files change (see below).
 
 The fixtures here exist for the `@pytest.mark.requires_rhino` live-integration
 tests (see test_block_replace_object_geometry_live.py). The live document reset
-fixture is opt-in via fixture request. The only autouse fixture here scopes
-Rhino bridge requests for marked live tests when the owned runtime harness sets
-`ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID`, so unit tests still avoid live
-Rhino side effects.
+fixture is opt-in via fixture request. The only autouse fixture here sends the
+Rhino bridge requests and tool calls of marked live tests to the Rhino that
+`ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID` name, and to no other, so unit
+tests still avoid live Rhino side effects.
 
 Run live tests with:
     pytest -m requires_rhino mcp_server/tests/
 
 IMPORTANT: live tests REPLACE the active Rhino document. Run them in a Rhino
 started for testing, named by `ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID`.
-Tests that use `fresh_document` or `reset_document()` are skipped without them.
+Tests that use `fresh_document`, `named_rhino` or `reset_document()` are skipped
+without them.
 """
 
 from __future__ import annotations
@@ -205,11 +206,24 @@ def _harness_rhino_request_context_for_test() -> Iterator[None]:
         yield
         return
 
-    from rook import bridge
+    from rook import bridge, targeting
+
+    if targeting.effective_target_mode() != "default":
+        raise RuntimeError("unset ROOK_MCP_TARGET_MODE: it decides which Rhino the tests reach")
 
     port, pid = scope
-    with bridge.rhino_request_context(port=port, process_id=pid):
-        yield
+    # A tool call without a session does not look at the request context. It goes
+    # to the active target, and is refused when that Rhino is gone. Without one
+    # it would go to whatever Rhino is open.
+    previous = targeting.clear_active_target()
+    targeting.set_active_target(targeting.InstanceRef(port=port, process_id=pid))
+    try:
+        with bridge.rhino_request_context(port=port, process_id=pid):
+            yield
+    finally:
+        targeting.clear_active_target()
+        if previous is not None:
+            targeting.set_active_target(previous)
 
 
 @contextmanager
@@ -266,6 +280,24 @@ def named_test_rhino() -> str:
             f"process {pid} uses port {running.port}, not {port}"
         )
     return f"rhino-{pid}"
+
+
+@pytest.fixture
+def named_rhino() -> str:
+    """For tests that replace the document themselves. Skips when no test Rhino is named."""
+    return named_test_rhino()
+
+
+def reopen_request(original: str, active: str | None, scratch: Path) -> dict[str, str]:
+    """The `/document/open` body that goes back from a scratch file to `original`.
+
+    Unsaved changes may only be dropped in a file that this test made, so one
+    below `scratch`, its temporary folder. In any other document Rook refuses.
+    """
+    request = {"path": original}
+    if active and scratch.resolve() in Path(active).resolve().parents:
+        request["discardChangesIn"] = active
+    return request
 
 
 async def reset_document() -> Any:

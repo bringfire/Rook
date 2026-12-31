@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -97,3 +99,32 @@ def test_a_failed_reset_stops_the_test(calls, monkeypatch, failing):
         _reset()
 
     assert calls[-1][0] == failing
+
+
+def test_going_back_discards_only_in_a_scratch_file_of_the_test(tmp_path):
+    scratch = tmp_path / "run"
+    inside = str(scratch / "take" / "prepared.3dm")
+
+    assert conftest.reopen_request("C:/live/a.3dm", inside, scratch) == {
+        "path": "C:/live/a.3dm",
+        "discardChangesIn": inside,
+    }
+    for active in ("C:/live/a.3dm", str(tmp_path / "other.3dm"), str(scratch / ".." / "b.3dm"), "", None):
+        assert conftest.reopen_request("C:/live/a.3dm", active, scratch) == {"path": "C:/live/a.3dm"}
+
+
+# Modules whose own code opens files or makes new documents in Rhino.
+REPLACES = re.compile(r'"/document/(?:new|open)"|"rhino_document_ops",\s*\{"action": "(?:new|open)"')
+GUARD = re.compile(r"fresh_document|usefixtures\(\"named_rhino\"\)|await reset_document\(\)")
+
+
+def test_live_tests_that_replace_the_document_need_a_named_test_rhino():
+    modules = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in Path(__file__).parent.glob("test_*.py")
+        if "pytest.mark.requires_rhino" in path.read_text(encoding="utf-8")
+    }
+    replacing = {name for name, text in modules.items() if REPLACES.search(text)}
+
+    assert {"test_director_worker_play_live.py", "test_merge_contract_chain_live.py"} <= replacing
+    assert [name for name in sorted(replacing) if not GUARD.search(modules[name])] == []

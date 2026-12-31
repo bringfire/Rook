@@ -29,9 +29,13 @@ import pytest
 
 from rook import director_take_package as dtp
 from rook import director_worker_prepare as dwp
-from .conftest import _create_brep
+from .conftest import _create_brep, reopen_request
 
-pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.requires_rhino,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("named_rhino"),
+]
 
 
 def _require_opt_in() -> None:
@@ -196,7 +200,7 @@ async def test_prepare_round_trip_with_nested_block(tmp_path):
     # pre-gate state.
     restore = await _post(
         "/document/open",
-        {"path": original_path, "discardChangesIn": (await _doc())["path"]})
+        reopen_request(original_path, (await _doc())["path"], tmp_path))
     assert restore.get("success"), restore
     after = await _doc()
     assert (after.get("path") or "").lower() == original_path.lower()

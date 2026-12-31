@@ -8,7 +8,7 @@ Covers, against a real document:
     fails, everything else alone, including what can be redone
   - ``targetId``/``toolIds`` subtracts the tools from the target
   - ``new`` and ``open`` refuse a document with unsaved changes and leave it
-    alone
+    alone, and refuse when the caller means a document that is not active
   - ``open`` accepts forward slashes
   - ``save`` and ``save_copy`` that cannot work return a structured error with
     the reason at once instead of raising a dialog
@@ -274,6 +274,93 @@ async def test_union_replaces_an_input_that_took_in_another(fresh_document):
     assert sorted(volumes.values()) == pytest.approx([1000, 1875])
 
 
+@pytest.mark.parametrize("delete_inputs", [True, False])
+@pytest.mark.parametrize("inner_first", [False, True])
+@pytest.mark.parametrize("step", [0.6, 0.9, 1.0, 1.1, 1.3, 1.9])
+async def test_union_of_two_nearly_equal_nested_blocks(fresh_document, step, inner_first, delete_inputs):
+    """Up to a step of about the tolerance both are as good as equal to the one piece they become."""
+    await _script("import Rhino\nRhino.RhinoDoc.ActiveDoc.ModelAbsoluteTolerance = 0.01")
+    low, high = step * 0.01, 10 - step * 0.01
+    nested = [
+        await _add_block((50, 0, 0), (60, 10, 10)),
+        await _add_block((50 + low, low, low), (50 + high, high, high)),
+    ]
+    meeting = [
+        await _add_block((0, 0, 0), (10, 10, 10)),
+        await _add_block((5, 5, 5), (15, 15, 15)),
+    ]
+    ids = [*meeting, *(reversed(nested) if inner_first else nested)]
+
+    result = await _tool(
+        "rhino_boolean", {"operation": "union", "ids": ids, "deleteInputs": delete_inputs}
+    )
+
+    assert not _is_error(result), result
+    left = [] if delete_inputs else ids
+    assert result["remainingInputIds"] == left
+    volumes = await _volumes()
+    assert sorted(volumes) == sorted([*left, *result["resultIds"]])
+    assert sorted(volumes[i] for i in result["resultIds"]) == pytest.approx([1000, 1875])
+
+
+CONTACTS = {
+    "corner": ((-5, -5, -5), (0, 0, 0)),
+    "edge": ((-5, -5, 0), (0, 0, 10)),
+    "face": ((10, 0, 0), (20, 10, 10)),
+    "part of a face": ((-5, 2, 2), (0, 8, 8)),
+}
+
+
+@pytest.mark.parametrize("contact", CONTACTS)
+@pytest.mark.parametrize(("operation", "expected"), [("difference", 875), ("intersection", 125)])
+async def test_boolean_leaves_a_tool_that_only_touches(fresh_document, operation, expected, contact):
+    target = await _add_block((0, 0, 0), (10, 10, 10))
+    tool = await _add_block((5, 5, 5), (15, 15, 15))
+    touching = await _add_block(*CONTACTS[contact])
+
+    result = await _tool("rhino_boolean", {"operation": operation, "ids": [target, tool, touching]})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == [touching]
+    volumes = await _volumes()
+    assert volumes.pop(touching) > 0
+    assert list(volumes) == result["resultIds"]
+    assert list(volumes.values()) == pytest.approx([expected])
+
+
+@pytest.mark.parametrize("contact", CONTACTS)
+async def test_difference_with_a_tool_that_only_touches_changes_nothing(fresh_document, contact):
+    ids = [await _add_block((0, 0, 0), (10, 10, 10)), await _add_block(*CONTACTS[contact])]
+
+    result = await _tool("rhino_boolean", {"operation": "difference", "ids": ids})
+
+    assert _is_error(result), result
+    assert "Nothing was changed" in str(result)
+    assert sorted(await _volumes()) == sorted(ids)
+
+
+@pytest.mark.parametrize(
+    ("nested", "cut"),
+    [
+        (((2, 2, 2), (4, 4, 4)), False),  # Rhino does not cut this one out
+        (((2, 2, 2), (5, 5, 5)), False),  # nor this one, which touches the other tool
+        (((2, 2, 2), (6, 6, 6)), True),
+        (((0, 2, 2), (4, 4, 4)), True),
+    ],
+)
+async def test_difference_deletes_a_tool_inside_only_if_it_was_cut_out(fresh_document, nested, cut):
+    target = await _add_block((0, 0, 0), (10, 10, 10))
+    tool = await _add_block((5, 5, 5), (15, 15, 15))
+    inside = await _add_block(*nested)
+
+    result = await _tool("rhino_boolean", {"operation": "difference", "ids": [target, tool, inside]})
+
+    assert not _is_error(result), result
+    volumes = await _volumes()
+    assert (sum(volumes[i] for i in result["resultIds"]) < 874) is cut
+    assert result["remainingInputIds"] == ([] if cut else [inside])
+
+
 async def test_boolean_result_has_the_targets_attributes(fresh_document):
     target, tool = await _boxes()
 
@@ -415,6 +502,50 @@ async def test_leave_to_discard_holds_for_the_named_document_only(fresh_document
     assert os.path.normcase(after["path"]) == os.path.normcase(str(other))
     assert after["count"] == 2
     await reset_document()  # release the file
+
+
+@pytest.mark.parametrize("meant", ["closed", "open but not active"])
+@pytest.mark.parametrize("action", ["new", "open"])
+async def test_replacing_a_document_that_is_not_active_is_refused(fresh_document, tmp_path, action, meant):
+    """A chat keeps the serial number of its own document. The user may be in another one by now."""
+    from rook.bridge import call_rhino
+
+    await _boxes()
+    path = tmp_path / "saved.3dm"
+    saved = await _tool("rhino_document_ops", {"action": "save", "path": str(path)})
+    assert not _is_error(saved), saved
+    before = await _document()
+    serial = 4000000000
+    if meant == "open but not active":
+        serial = int(await _script("import Rhino\nprint(Rhino.RhinoDoc.CreateHeadless(None).RuntimeSerialNumber)"))
+    port = int(os.environ["ROOK_RHINO_PORT"])
+    request = {"path": str(path)} if action == "open" else {}
+
+    try:
+        refused = await call_rhino(
+            f"/document/{action}", "POST", {**request, "documentSerialNumber": serial}, port=port
+        )
+        _failure(refused, "document_not_active")
+        assert await _document() == before
+    finally:
+        if meant == "open but not active":
+            await _script(f"import Rhino\nRhino.RhinoDoc.FromRuntimeSerialNumber({serial}).Dispose()")
+
+    accepted = await call_rhino(
+        f"/document/{action}", "POST", {**request, "documentSerialNumber": int(before["serial"])}, port=port
+    )
+    assert accepted.get("success") is True, accepted
+    await reset_document()  # release the file
+
+
+async def test_open_of_a_missing_file_is_a_structured_error(fresh_document, tmp_path):
+    before = await _document()
+    path = str(tmp_path / "missing.3dm")
+
+    result = await _tool("rhino_document_ops", {"action": "open", "path": path})
+
+    assert path in _failure(result, "file_not_found")["error"]
+    assert await _document() == before
 
 
 async def test_new_replaces_a_saved_document(fresh_document, tmp_path):

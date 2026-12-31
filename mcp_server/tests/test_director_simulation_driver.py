@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 
 
 def _load_driver():
@@ -113,3 +114,44 @@ def test_driver_does_not_define_second_harvest_cache_writer():
     driver = _load_driver()
 
     assert not hasattr(driver, "write_harvest_cache")
+
+
+@pytest.mark.parametrize("restore_error", [None, "The document was not reopened: refused"])
+def test_driver_says_when_the_document_was_not_restored(monkeypatch, capsys, tmp_path, restore_error):
+    driver = _load_driver()
+
+    async def call_native(endpoint, method="GET", data=None, *, port=None):
+        return {"success": True, "data": {"path": "C:/live/Pearson.3dm", "modified": False}}
+
+    async def export(args, *, call_native):
+        return {
+            "prepared": "prepared",
+            "compiled": "compiled",
+            "artifact": {"frame_count": 1, "ids": ["d0"]},
+            "capture": {"run_root": str(tmp_path), "frames_written": 1},
+            "restore_error": restore_error,
+        }
+
+    async def assemble(args, *, call_native):
+        return {"state": "complete", "output_path": "take.mp4"}
+
+    monkeypatch.setattr(driver, "HARVEST_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(driver, "get_rhino_host", lambda: "http://test")
+    monkeypatch.setattr(driver, "call_native", call_native)
+    monkeypatch.setattr(driver.sx, "run_simulation_export", export)
+    monkeypatch.setattr(driver.director_video, "assemble_director_video", assemble)
+
+    if restore_error is None:
+        asyncio.run(driver.main())
+        assert "PIPELINE OK" in capsys.readouterr().out
+        return
+
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(driver.main())
+
+    output = capsys.readouterr().out
+    assert stopped.value.code == 1
+    assert restore_error in output
+    assert "PIPELINE OK" not in output
+    # The capture is still made into a video.
+    assert "ASSEMBLE: OK" in output

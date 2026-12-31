@@ -132,6 +132,19 @@ def test_open_refuses_unsaved_work_before_touching_it() -> None:
     assert refuse < handler.index("SetModifiedFlag(false)") < handler.index("RunScript(")
 
 
+@pytest.mark.parametrize("name", ["New", "Open"])
+def test_replacing_a_document_is_refused_when_the_caller_means_another(name: str) -> None:
+    handler = _document_op(name)
+
+    assert handler.index("if (IsNotActive(docSn, ") < handler.index("IsModified()") < handler.index("RunScript(")
+
+
+def test_open_of_a_missing_file_is_a_structured_error() -> None:
+    handler = _document_op("Open")
+
+    assert 'OpFailure("file_not_found"' in handler[: handler.index("Dispatch(")]
+
+
 def test_failed_open_leaves_unsaved_work_marked_as_unsaved() -> None:
     handler = _document_op("Open")
     failed = handler[handler.index("RunScript(") :]

@@ -105,9 +105,13 @@ async def main():
         print("HARVEST CACHE", mode + ":", cache_path, flush=True)
     t0 = time.time()
     result = await sx.run_simulation_export(args, call_native=call_native)
-    print("PIPELINE OK in %.1fs | prepared=%s compiled=%s | artifact frames=%d ids=%d"
+    restore_error = result["restore_error"]
+    print(("PIPELINE DONE, DOCUMENT NOT RESTORED" if restore_error else "PIPELINE OK")
+          + " in %.1fs | prepared=%s compiled=%s | artifact frames=%d ids=%d"
           % (time.time() - t0, result["prepared"], result["compiled"],
              result["artifact"]["frame_count"], len(result["artifact"]["ids"])), flush=True)
+    if restore_error:
+        print(restore_error, flush=True)
     cap = result["capture"]
     run_root = cap["run_root"]
     print("CAPTURED:", cap.get("frames_written"), "frames | run_root:", run_root, flush=True)
@@ -123,7 +127,10 @@ async def main():
         print("VIDEO MISSING — assemble env:", json.dumps(aenv)[:600], flush=True)
 
     after = (await call_native("/document", "GET"))["data"]
-    print("Rhino doc restored:", after.get("path"), "| modified:", after.get("modified"), flush=True)
+    print("Rhino doc now:" if restore_error else "Rhino doc restored:",
+          after.get("path"), "| modified:", after.get("modified"), flush=True)
+    if restore_error:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

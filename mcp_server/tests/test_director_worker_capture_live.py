@@ -31,9 +31,13 @@ from rook import director_video as dvid
 from rook import director_worker_capture as dwcap
 from rook import director_worker_compile as dwc
 from rook import director_worker_prepare as dprep
-from .conftest import _create_brep
+from .conftest import _create_brep, reopen_request
 
-pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.requires_rhino,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("named_rhino"),
+]
 
 CAPTURE_SKIP = pytest.mark.skipif(
     os.environ.get("ROOK_S4A_CAPTURE") != "1",
@@ -118,10 +122,10 @@ async def _delete_block(name: str) -> None:
 
 
 async def _restore_and_cleanup(original_path: str, block_names: list[str],
-                               before_count: int | None) -> None:
+                               before_count: int | None, scratch: Path) -> None:
     restore = await _post(
         "/document/open",
-        {"path": original_path, "discardChangesIn": (await _doc())["path"]})
+        reopen_request(original_path, (await _doc())["path"], scratch))
     assert restore.get("success"), restore
     after_open = await _doc()
     assert (after_open.get("path") or "").lower() == original_path.lower()
@@ -329,7 +333,7 @@ async def test_gate_a_single_pass_to_video(tmp_path):
             print(f"S4A Gate A kept take dir: {output_root / 'takes' / take_id}")
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
         _cleanup_take_dir(output_root, take_id, keep=keep_output)
 
 
@@ -365,7 +369,7 @@ async def test_gate_b_two_pass_fidelity(tmp_path):
         print(f"S4A Gate B {mode_b} frame 12: {pen_frame}")
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
         _cleanup_take_dir(output_root, take_id)
 
 
@@ -394,7 +398,7 @@ async def test_gate_c_display_mode_fail_hard(tmp_path):
         assert frames == []
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
         _cleanup_take_dir(output_root, take_id)
 
 
@@ -425,5 +429,5 @@ async def test_gate_d_capture_throughput(tmp_path):
             f"capture_ms={capture_ms}, mean_vs_s3_transform={mean_vs_s3:.3f}x")
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
         _cleanup_take_dir(output_root, take_id)
