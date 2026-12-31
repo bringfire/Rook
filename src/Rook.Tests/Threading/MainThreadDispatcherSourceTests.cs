@@ -107,7 +107,7 @@ namespace Rook.Tests.Threading
             var prompt = ExtractFunction(commandSource, "TryReadPromptOnMain");
             var start = ExtractFunction(commandSource, "HandleCommandStart");
             var input = ExtractFunction(commandSource, "HandleCommandInput");
-            var cancel = ExtractFunction(commandSource, "HandleCommandCancel");
+            var cancel = ExtractFunction(commandSource, "DispatchEscapeIfActive");
             var escape = ExtractFunction(promptSource, "PostEscapeToRhino");
 
             Assert.Contains("DispatchPolicy::CommandControl", prompt);

@@ -322,13 +322,15 @@ void CMainThreadDispatcher::EndSuspendGuard()
 void CMainThreadDispatcher::BeginCommandGuard()
 {
     std::lock_guard<std::mutex> lock(m_commandMutex);
-    ++m_commandDepth;
+    if (m_commandDepth++ == 0)
+        ++m_commandRunId;
 }
 
 void CMainThreadDispatcher::BeginCommandGuardWithName(std::string commandName)
 {
     std::lock_guard<std::mutex> lock(m_commandMutex);
-    ++m_commandDepth;
+    if (m_commandDepth++ == 0)
+        ++m_commandRunId;
     m_activeCommandNames.push_back(std::move(commandName));
 }
 
@@ -374,6 +376,12 @@ bool CMainThreadDispatcher::IsCommandActive() const
 {
     std::lock_guard<std::mutex> lock(m_commandMutex);
     return m_commandDepth > 0;
+}
+
+uint64_t CMainThreadDispatcher::CommandRunId() const
+{
+    std::lock_guard<std::mutex> lock(m_commandMutex);
+    return m_commandRunId;
 }
 
 DispatcherBusySnapshot CMainThreadDispatcher::GetBusySnapshot() const
