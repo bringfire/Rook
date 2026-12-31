@@ -328,6 +328,7 @@
     <ClInclude Include="Handlers\SceneGraphHandler.h" />
     <ClInclude Include="Handlers\ReconcileOverlayHandler.h" />
     <ClInclude Include="Handlers\CommandCancelPolicy.h" />
+    <ClInclude Include="Handlers\ScriptDocument.h" />
     <ClInclude Include="Handlers\CommandInteractiveHandler.h" />
     <ClInclude Include="Handlers\PromptHandler.h" />
     <ClInclude Include="Handlers\GumballHandler.h" />

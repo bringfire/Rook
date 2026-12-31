@@ -6,7 +6,7 @@
 #include "stdafx.h"
 #include "Handlers/CommandHandler.h"
 #include "Handlers/CommandInteractiveHandler.h"
-#include "Infrastructure/UndoScope.h"
+#include "Handlers/ScriptDocument.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/ObjectDiffTracker.h"
 #include "Infrastructure/WriteResult.h"
@@ -379,12 +379,54 @@ namespace
     {
         unsigned int docSerial = 0;
         bool panelWasOpen = false;
+        // What to tell the caller when the command closed its document, else null.
+        nlohmann::json closedDocument;
     };
 
     struct ExecuteResult : WriteResult
     {
         // The command run that left a prompt open, if one did.
         std::optional<uint64_t> promptLeftOpenBy;
+    };
+
+    // Rhino's active document, read on the UI thread.
+    std::optional<ActiveDocument> ReadActiveDocument()
+    {
+        const CRhinoDoc* pDoc = RhinoApp().ActiveDoc();
+        if (!pDoc)
+            return std::nullopt;
+        return ActiveDocument{
+            pDoc->RuntimeSerialNumber(),
+            WideToUtf8(pDoc->GetTitle()),
+            WideToUtf8(pDoc->GetPathName()),
+        };
+    }
+
+    // One undo step for a whole script. A script can close the document it runs
+    // in, and Rhino then deletes it, so this keeps the serial number and not the
+    // pointer that UndoScope keeps. The record is deleted with its document.
+    class ScriptUndoRecord
+    {
+    public:
+        ScriptUndoRecord(CRhinoDoc& doc, const wchar_t* description)
+            : m_docSn(doc.RuntimeSerialNumber())
+            , m_recordSn(doc.BeginUndoRecordEx(description))
+        {
+        }
+
+        ~ScriptUndoRecord()
+        {
+            CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(m_docSn);
+            if (m_recordSn > 0 && pDoc)
+                pDoc->EndUndoRecord(m_recordSn);
+        }
+
+        ScriptUndoRecord(const ScriptUndoRecord&) = delete;
+        ScriptUndoRecord& operator=(const ScriptUndoRecord&) = delete;
+
+    private:
+        const unsigned int m_docSn;
+        const unsigned int m_recordSn;
     };
 
     bool VerifyPanelCommand(RookPanel panel, CommandResult& result)
@@ -681,19 +723,31 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
             static_cast<const wchar_t*>(wCommand),
             echo ? 1 : 0);
 
-        auto newObjects = tracker.GetNewObjects();
-
-        nlohmann::json objectIds = nlohmann::json::array();
-        for (const auto& uuid : newObjects)
-            objectIds.push_back(UuidToString(uuid));
+        // The command may have closed the document, which deletes it.
+        CRhinoDoc* docNow = CRhinoDoc::FromRuntimeSerialNumber(docRuntimeSn);
 
         wr.success = true;
         wr.data["command"] = command;
         wr.data["executed"] = true;
-        wr.data["objectsCreated"] = static_cast<int>(newObjects.size());
-        wr.data["objectIds"] = std::move(objectIds);
+        if (docNow)
+        {
+            auto newObjects = tracker.GetNewObjects();
 
-        pDoc->Redraw();
+            nlohmann::json objectIds = nlohmann::json::array();
+            for (const auto& uuid : newObjects)
+                objectIds.push_back(UuidToString(uuid));
+
+            wr.data["objectsCreated"] = static_cast<int>(newObjects.size());
+            wr.data["objectIds"] = std::move(objectIds);
+        }
+        else
+        {
+            ReportClosedDocument(wr.closedDocument, docRuntimeSn, ReadActiveDocument());
+            wr.data.update(wr.closedDocument);
+        }
+
+        if (docNow)
+            docNow->Redraw();
         return wr;
     });
 
@@ -709,18 +763,25 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
 
         auto result = future.get();
 
+        const bool documentClosed = !result.closedDocument.is_null();
+        const auto sendUncertain = [&](nlohmann::json error)
+        {
+            if (documentClosed)
+                error.update(result.closedDocument);
+            s_commandStateUncertain.store(true, std::memory_order_release);
+            CRookServer::SendErrorData(res, error);
+        };
+
         CommandPromptProbe promptProbe = PollForCommandPromptState();
         if (promptProbe.state == CommandPromptState::Active)
         {
-            s_commandStateUncertain.store(true, std::memory_order_release);
-            CRookServer::SendErrorData(res, BuildCommandInteractiveError(command, promptProbe.prompt));
+            sendUncertain(BuildCommandInteractiveError(command, promptProbe.prompt));
             return;
         }
 
         if (promptProbe.state == CommandPromptState::Unknown)
         {
-            s_commandStateUncertain.store(true, std::memory_order_release);
-            CRookServer::SendErrorData(res, BuildCommandPromptUnknownError(command));
+            sendUncertain(BuildCommandPromptUnknownError(command));
             return;
         }
 
@@ -735,10 +796,9 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
         // An object diff cannot establish whether a panel opened or closed.
         if (result.success && (panel != RookPanel::None
             ? !VerifyPanelCommand(panel, result)
-            : IsUnsafeBareNoEffectCommand(command, objectsCreated)))
+            : !documentClosed && IsUnsafeBareNoEffectCommand(command, objectsCreated)))
         {
-            s_commandStateUncertain.store(true, std::memory_order_release);
-            CRookServer::SendErrorData(res, BuildCommandBareNoEffectUnverifiedError(command));
+            sendUncertain(BuildCommandBareNoEffectUnverifiedError(command));
             return;
         }
 
@@ -792,7 +852,7 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         [docSn, code]() -> ExecuteResult
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
-        UndoScope undo(pDoc, L"Execute Script");
+        ScriptUndoRecord undo(*pDoc, L"Execute Script");
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
 
         // Write Python code to a unique temporary file.
@@ -828,27 +888,36 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         const std::string promptStr = WideToUtf8(prompt);
         const bool isInteractive = IsInteractivePrompt(promptStr);
 
-        // Count objects after execution
-        int objectCountAfter = 0;
-        {
-            CRhinoObjectIterator it(*pDoc,
-                CRhinoObjectIterator::normal_or_locked_objects,
-                CRhinoObjectIterator::active_objects);
-            for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
-                ++objectCountAfter;
-        }
+        // The script may have closed the document, which deletes it.
+        CRhinoDoc* docNow = CRhinoDoc::FromRuntimeSerialNumber(docRuntimeSn);
 
         ExecuteResult wr;
         if (isInteractive)
             wr.promptLeftOpenBy = CMainThreadDispatcher::Instance().CommandRunId();
-        auto newObjects = tracker.GetNewObjects();
-        nlohmann::json objectIds = nlohmann::json::array();
-        for (const auto& uuid : newObjects)
-            objectIds.push_back(UuidToString(uuid));
 
-        wr.data["objectCount"] = objectCountAfter;
-        wr.data["objectsCreated"] = static_cast<int>(newObjects.size());
-        wr.data["objectIds"] = std::move(objectIds);
+        if (docNow)
+        {
+            // Count objects after execution
+            int objectCountAfter = 0;
+            CRhinoObjectIterator it(*docNow,
+                CRhinoObjectIterator::normal_or_locked_objects,
+                CRhinoObjectIterator::active_objects);
+            for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
+                ++objectCountAfter;
+
+            auto newObjects = tracker.GetNewObjects();
+            nlohmann::json objectIds = nlohmann::json::array();
+            for (const auto& uuid : newObjects)
+                objectIds.push_back(UuidToString(uuid));
+
+            wr.data["objectCount"] = objectCountAfter;
+            wr.data["objectsCreated"] = static_cast<int>(newObjects.size());
+            wr.data["objectIds"] = std::move(objectIds);
+        }
+        else
+        {
+            ReportClosedDocument(wr.data, docRuntimeSn, ReadActiveDocument());
+        }
 
         nlohmann::json execResult;
         const bool hasExecResult = TryReadJsonFile(resultFile, execResult);
@@ -895,7 +964,8 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         try { fs::remove(wrapperFile); } catch (...) {}
         try { fs::remove(resultFile); } catch (...) {}
 
-        pDoc->Redraw();
+        if (docNow)
+            docNow->Redraw();
         return wr;
     });
 
