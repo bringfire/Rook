@@ -152,7 +152,7 @@ class IntentOrchestrator:
         if not command and plan.operation:
             command = plan.operation
 
-        return {
+        legacy = {
             "intent": result.intent,
             "command": command,
             "mode": plan.mode or summary.get("mode", "default"),
@@ -165,3 +165,6 @@ class IntentOrchestrator:
             "execution_route": result.route_taken or plan.execution_route,
             "created_ids": result.created_ids,
         }
+        if result.failure and result.failure.response_data:
+            legacy["response_data"] = result.failure.response_data
+        return legacy

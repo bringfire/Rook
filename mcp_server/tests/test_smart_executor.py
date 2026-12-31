@@ -485,6 +485,27 @@ class TestResponseParsing:
         assert result.success is True
         assert result.created_ids == ["single-guid"]
 
+    def test_structured_failure_is_kept_unchanged(self):
+        refusal = {
+            "errorCode": "unsaved_changes",
+            "error": "No new document was made: 'part.3dm' has unsaved changes.",
+            "next_action": "Save it, then repeat this call.",
+        }
+        executor = SmartExecutor(http_caller=make_caller({
+            "/document/new": {"success": False, "data": dict(refusal)},
+        }))
+        plan = ExecutionPlan(
+            intent="new document",
+            operation="new_document",
+            params={},
+            execution_route="direct_api",
+            route_spec=CapabilityRouter.get().route("new_document"),
+        )
+        result = run(executor.execute(plan))
+        assert result.success is False
+        assert result.failure.error_detail == refusal["error"]
+        assert result.to_dict()["failure"]["response_data"] == refusal
+
     def test_result_includes_plan_summary(self):
         executor = SmartExecutor(http_caller=make_caller({
             "/create": {"success": True, "data": {"objectIds": [], "objectsCreated": 0}},

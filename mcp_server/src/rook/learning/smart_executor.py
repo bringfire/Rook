@@ -365,6 +365,7 @@ class SmartExecutor:
                     operation=plan.operation,
                     attempted_route=route,
                     error_detail=str(error),
+                    response_data=data,
                 ),
             )
 
