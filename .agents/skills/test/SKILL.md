@@ -47,8 +47,9 @@ Run in this order:
 
 For any live Rhino mode (`rhino`, or the live portion of `all`):
 
-1. Call `rhino_ping` first.
-2. If Rhino is unavailable, stop before live tests and report that only the non-Rhino tests can run.
+1. Start a Rhino for testing with `rhino_workbench_launch`. Never use a Rhino the user has open: the tests replace its document.
+2. Set `ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID` to the `port` and `processId` it returns. Without them, tests that replace the document are skipped.
+3. If Rhino is unavailable, stop before live tests and report that only the non-Rhino tests can run.
 
 ## Reporting
 

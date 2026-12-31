@@ -15,6 +15,7 @@
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
+#include <algorithm>
 #include <memory>
 
 namespace Rook {
@@ -145,10 +146,10 @@ BrepPieces ComputeBoolean(const std::string& operation, const std::vector<Boolea
 
 // True if part of 'piece' comes from 'input': the ends of every edge a boolean
 // makes lie on both inputs that made it.
-bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double tolerance)
+bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double distance)
 {
     ON_BoundingBox box = input.BoundingBox();
-    box.Expand(ON_3dVector(2.0 * tolerance, 2.0 * tolerance, 2.0 * tolerance));
+    box.Expand(ON_3dVector(distance, distance, distance));
     for (int i = 0; i < piece.m_V.Count(); ++i)
     {
         const ON_3dPoint point = piece.m_V[i].Point();
@@ -156,7 +157,7 @@ bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double tolerance)
         double s = 0.0;
         double t = 0.0;
         if (box.IsPointIn(point) &&
-            RhinoBrepClosestPoint(input, point, &component, &s, &t, nullptr, 2.0 * tolerance))
+            RhinoBrepClosestPoint(input, point, &component, &s, &t, nullptr, distance))
             return true;
     }
     return false;
@@ -171,6 +172,62 @@ bool SurfacesMeet(const ON_Brep& a, const ON_Brep& b, double tolerance)
     for (int i = 0; i < curves.Count(); ++i)
         delete curves[i];
     return meet;
+}
+
+// Takes the inputs that did not take part out of a union, with the copies of
+// them that the SDK returns. Their boxes overlap that of another input, but
+// they touch no other input and none lies inside them.
+void LeaveOutUntouched(const std::vector<BooleanInput>& inputs, std::vector<size_t>& inReach,
+                       BrepPieces& pieces, double tolerance)
+{
+    const auto touchesAnother = [&](size_t index)
+    {
+        return std::any_of(inReach.begin(), inReach.end(), [&](size_t other)
+        {
+            return other != index && BoxesMeet(*inputs[index].brep, *inputs[other].brep, tolerance) &&
+                SurfacesMeet(*inputs[index].brep, *inputs[other].brep, tolerance);
+        });
+    };
+    const auto copyOf = [&](size_t index)
+    {
+        const ON_Brep& input = *inputs[index].brep;
+        const ON_BoundingBox box = input.BoundingBox();
+        return std::find_if(pieces.begin(), pieces.end(), [&](const std::unique_ptr<ON_Brep>& piece)
+        {
+            const ON_BoundingBox pieceBox = piece->BoundingBox();
+            return pieceBox.m_min.DistanceTo(box.m_min) <= 2.0 * tolerance &&
+                pieceBox.m_max.DistanceTo(box.m_max) <= 2.0 * tolerance &&
+                ShowsInput(*piece, input, 2.0 * tolerance);
+        });
+    };
+
+    std::vector<size_t> joined;
+    std::vector<size_t> copied;
+    std::vector<ON_3dPoint> swallowed;
+    for (size_t index : inReach)
+    {
+        const bool touches = touchesAnother(index);
+        if (!touches && copyOf(index) != pieces.end())
+        {
+            copied.push_back(index);
+            continue;
+        }
+        joined.push_back(index);
+        // Touches nothing and is not in the result: it lies inside another input.
+        if (!touches && inputs[index].brep->m_V.Count() > 0)
+            swallowed.push_back(inputs[index].brep->m_V[0].Point());
+    }
+    for (size_t index : copied)
+    {
+        const bool holdsAnother = std::any_of(swallowed.begin(), swallowed.end(),
+            [&](const ON_3dPoint& point) { return RhinoIsPointInBrep(inputs[index].brep, point, tolerance); });
+        if (holdsAnother)
+            joined.push_back(index);
+        else
+            pieces.erase(copyOf(index));
+    }
+    std::sort(joined.begin(), joined.end());
+    inReach = std::move(joined);
 }
 
 // The inputs that the result replaces. A split keeps its cutters. A tool that
@@ -218,7 +275,7 @@ std::vector<ON_UUID> CommitBoolean(CRhinoDoc* pDoc, const std::string& operation
         {
             if (fromTarget)
                 break;
-            if (ShowsInput(*piece, *inputs[index].brep, tolerance))
+            if (ShowsInput(*piece, *inputs[index].brep, 2.0 * tolerance))
             {
                 source = index;
                 break;
@@ -340,11 +397,13 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         const double tolerance = pDoc->AbsoluteTolerance();
         const std::vector<BooleanInput> inputs = ReadInputs(pDoc, ids);
 
-        const std::vector<size_t> inReach =
-            InputsInReach(inputs, IEquals(operation, "union"), tolerance);
+        const bool isUnion = IEquals(operation, "union");
+        std::vector<size_t> inReach = InputsInReach(inputs, isUnion, tolerance);
         BrepPieces pieces;
         if (inReach.size() > 1)
             pieces = ComputeBoolean(operation, inputs, inReach, tolerance);
+        if (isUnion && !pieces.empty())
+            LeaveOutUntouched(inputs, inReach, pieces, tolerance);
 
         WriteResult wr;
         if (pieces.empty())

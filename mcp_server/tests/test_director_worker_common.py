@@ -224,4 +224,4 @@ async def test_only_changes_in_the_packages_own_copies_are_discarded(tmp_path):
 
     assert await open_from(LIVE_DOC_PATH) == [{"path": str(root / "scene.3dm")}]
     assert await open_from(root / "prepared.3dm") == [
-        {"path": str(root / "scene.3dm"), "discardChanges": True}]
+        {"path": str(root / "scene.3dm"), "discardChangesIn": str(root / "prepared.3dm")}]

@@ -174,19 +174,29 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    // For callers that own the active document, such as a scratch copy they made.
-    if (body.contains("discardChanges") && !body["discardChanges"].is_boolean())
+    const auto windowsPath = [](const std::string& path)
     {
-        CRookServer::SendError(res, "'discardChanges' must be true or false");
-        return;
+        return ON_wString(std::filesystem::path(
+            static_cast<const wchar_t*>(Utf8ToWide(path))).lexically_normal().c_str());
+    };
+
+    // For callers that own a scratch file: the path of the one document whose
+    // unsaved changes may be lost.
+    ON_wString discardChangesIn;
+    if (body.contains("discardChangesIn"))
+    {
+        if (!body["discardChangesIn"].is_string())
+        {
+            CRookServer::SendError(res, "'discardChangesIn' must be the path of a document");
+            return;
+        }
+        discardChangesIn = windowsPath(body["discardChangesIn"].get<std::string>());
     }
-    const bool discardChanges = body.value("discardChanges", false);
 
     // Verify file exists before attempting open (benign TOCTOU — Rhino handles missing files gracefully)
     // The scripted Open command fails on a path with forward slashes
     // ('Directory "" does not exist').
-    const ON_wString widePath(std::filesystem::path(
-        static_cast<const wchar_t*>(Utf8ToWide(filePath))).lexically_normal().c_str());
+    const ON_wString widePath = windowsPath(filePath);
     if (!ON_FileSystem::PathExists(static_cast<const wchar_t*>(widePath)))
     {
         CRookServer::SendError(res, "File not found: " + filePath);
@@ -194,7 +204,7 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
     }
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [filePath, widePath, discardChanges]() -> WriteResult
+        [filePath, widePath, discardChangesIn]() -> WriteResult
     {
         // Capture current doc BEFORE open — used to detect whether open actually changed the doc
         CRhinoDoc* pOldDoc = RhinoApp().ActiveDoc();
@@ -202,7 +212,9 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
 
         // Opening replaces the current document, also when it is the same file.
         const bool wasModified = pOldDoc && pOldDoc->IsModified();
-        if (wasModified && !discardChanges)
+        const bool mayDiscard = wasModified && !discardChangesIn.IsEmpty() &&
+            ON_wString(pOldDoc->GetPathName()).CompareNoCase(discardChangesIn) == 0;
+        if (wasModified && !mayDiscard)
             return UnsavedChanges(pOldDoc, "No file was opened", "this call");
 
         // Without this Rhino asks "Save changes?" and gets no answer.
@@ -240,6 +252,10 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         }
         else if (pNewDoc->RuntimeSerialNumber() == oldSn && oldSn != 0)
         {
+            // The old document is still open, so its unsaved work must still count as unsaved.
+            if (wasModified)
+                pNewDoc->SetModifiedFlag(true);
+
             // Active doc didn't change. Report failure unless the old doc's path matches the requested path
             // (which would mean the file was already open)
             ON_wString currentPath = pNewDoc->GetPathName();
@@ -256,9 +272,6 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
             }
             else
             {
-                // The old document is still open, so its unsaved work must still count as unsaved.
-                if (wasModified)
-                    pNewDoc->SetModifiedFlag(true);
                 wr = OpFailure("open_failed",
                     "Rhino did not open " + WideToUtf8(widePath) + ". The file exists; why Rhino "
                     "did not open it is not known. The previous document is still active.",

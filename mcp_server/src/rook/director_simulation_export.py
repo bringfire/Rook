@@ -609,10 +609,11 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
         }
     finally:
         request: dict[str, Any] = {"path": original_path}
-        live = (await call_native("/document", "GET")).get("data") or {}
         # Capture leaves changes in the package's own copy. Only those may go.
-        if package_root and live.get("path") and Path(package_root) in Path(live["path"]).parents:
-            request["discardChanges"] = True
+        live = (await call_native("/document", "GET")).get("data")
+        live_path = live.get("path") if isinstance(live, dict) else None
+        if package_root and live_path and Path(package_root) in Path(live_path).parents:
+            request["discardChangesIn"] = live_path
         await call_native("/document/open", "POST", request)
 
 

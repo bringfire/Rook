@@ -446,12 +446,15 @@ results. They codify the regression matrix from PR #30 (Issue #27 fix).
 **Preconditions:**
 1. Rhino 8 running with RookNative + Rook companion loaded (see deploy steps
    above).
-2. The Rhino document is **throwaway** — the fixture enumerates all block
-   definitions and deletes them before each test, then creates test-specific
-   objects. Any work in the current document will be lost.
+2. That Rhino was started for testing, and `ROOK_RHINO_PORT` and
+   `ROOK_RHINO_PROCESS_ID` name it (`rhino_instances` lists both values). The
+   fixture replaces its document and deletes all block definitions before each
+   test. Any work in it will be lost.
 
-```bash
+```powershell
 cd mcp_server
+$env:ROOK_RHINO_PORT = "<port>"
+$env:ROOK_RHINO_PROCESS_ID = "<process id>"
 pytest tests -m requires_rhino
 ```
 
@@ -461,8 +464,9 @@ To run a single live-test module (still from `mcp_server/`):
 pytest tests/test_block_replace_object_geometry_live.py -m requires_rhino -v
 ```
 
-If Rhino is not reachable, each test is skipped cleanly (not failed) — the
-`requires_rhino` marker is a capability hint, not a hard gate.
+Without the two variables, tests that replace the document are skipped, also
+when a Rhino is open. The `requires_rhino` marker itself is a capability hint,
+not a hard gate.
 
 ### Owned Rhino runtime harness
 
@@ -500,8 +504,8 @@ using the existing GH readiness flow, creates a blank document, then runs the
 focused live regression that creates a Python component with a typed
 `Point3d` list output and proves `gh_bake_output` bakes three point geometries.
 
-Ambient pytest behavior is unchanged. Without harness environment variables,
-`pytest -m requires_rhino` continues to discover or skip live tests as before.
+Without harness environment variables, `pytest -m requires_rhino` skips the live
+tests that replace the document.
 When harness environment variables are present, both `ROOK_RHINO_PORT` and
 `ROOK_RHINO_PROCESS_ID` must be valid and reachable; otherwise the tests fail
 instead of silently skipping.

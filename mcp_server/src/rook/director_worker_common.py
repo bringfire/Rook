@@ -88,16 +88,18 @@ async def open_package_document(call_native, package_root: Path, target: Path, *
             "the current document has unsaved changes; opening the take "
             "copy would silently discard them — save the document first")
 
-    async def _open(path: Path, *, discard: bool) -> dict[str, Any]:
+    async def _open(path: Path, discard_in: str | None) -> dict[str, Any]:
         # Rhino refuses to replace a document with unsaved changes. Those of the
         # package's own copies may go; the user's documents never.
-        request = {"path": str(path), "discardChanges": True} if discard else {"path": str(path)}
+        request = {"path": str(path)}
+        if discard_in:
+            request["discardChangesIn"] = discard_in
         data = await native_call(
             call_native, "/document/open", "POST", request,
             port, "document_open_failed", error_cls)
         return data if isinstance(data, dict) else {}
 
-    opened = await _open(target, discard=live_norm in package_norms)
+    opened = await _open(target, live.get("path") if live_norm in package_norms else None)
     if opened.get("alreadyOpen"):
         if mode == "fail_closed":
             raise error_cls(
@@ -111,8 +113,8 @@ async def open_package_document(call_native, package_root: Path, target: Path, *
                 "take_copy_not_pristine",
                 f"cannot force-reload {target.name}: intermediate "
                 f"{via.name} is missing from the package")
-        await _open(via, discard=True)
-        await _open(target, discard=True)
+        await _open(via, str(target))
+        await _open(target, str(via))
 
     after = await get_document(call_native, port, error_cls)
     if norm_path(after.get("path") or "") != norm_path(str(target)):

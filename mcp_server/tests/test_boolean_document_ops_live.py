@@ -16,8 +16,8 @@ Covers, against a real document:
 Run:
     pytest -m requires_rhino mcp_server/tests/test_boolean_document_ops_live.py
 
-Rhino must be running with a RookNative built from this source. The tests
-REPLACE the active document: run them in a throwaway session.
+The Rhino named by ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID must run a
+RookNative built from this source. The tests REPLACE its active document.
 """
 
 from __future__ import annotations
@@ -29,7 +29,12 @@ from typing import Any
 
 import pytest
 
-from .conftest import _is_error, fresh_document, reset_document  # noqa: F401 — fixture import
+from .conftest import (  # noqa: F401 — fixture import
+    _is_error,
+    fresh_document,
+    named_test_rhino,
+    reset_document,
+)
 
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
@@ -43,7 +48,8 @@ async def _tool(name: str, arguments: dict[str, Any]) -> Any:
     from rook.server import _mcp_tool_executor
 
     # A dialog would block Rhino until the request times out; fail long before.
-    return await asyncio.wait_for(_mcp_tool_executor(name, arguments), timeout=20)
+    call = _mcp_tool_executor(name, {**arguments, "session": named_test_rhino()})
+    return await asyncio.wait_for(call, timeout=20)
 
 
 async def _script(code: str) -> str:
@@ -227,6 +233,47 @@ async def test_boolean_leaves_an_input_that_takes_no_part(fresh_document, operat
     assert sorted(await _volumes()) == sorted([*left, *result["resultIds"]])
 
 
+@pytest.mark.parametrize("delete_inputs", [True, False])
+async def test_union_leaves_an_input_that_only_comes_close(fresh_document, delete_inputs):
+    """The sphere's bounding box overlaps the first box; the sphere touches nothing."""
+    first = await _add_block((0, 0, 0), (10, 10, 10))
+    second = await _add_block((5, 5, 5), (15, 15, 15))
+    inside = await _add_block((1, 1, 1), (2, 2, 2))
+    sphere = await _script(
+        "import Rhino\nG = Rhino.Geometry\n"
+        "print(Rhino.RhinoDoc.ActiveDoc.Objects.AddBrep(G.Sphere(G.Point3d(-0.8, -0.8, 5), 1).ToBrep()))"
+    )
+    ids = [first, second, inside, sphere]
+
+    result = await _tool(
+        "rhino_boolean", {"operation": "union", "ids": ids, "deleteInputs": delete_inputs}
+    )
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == ([sphere] if delete_inputs else ids)
+    volumes = await _volumes()
+    assert [volumes[i] for i in result["resultIds"]] == pytest.approx([1875])
+    assert len(volumes) == len(result["remainingInputIds"]) + 1
+
+
+async def test_union_replaces_an_input_that_took_in_another(fresh_document):
+    """The third block touches nothing, but the fourth one inside it becomes part of it."""
+    ids = [
+        await _add_block((0, 0, 0), (10, 10, 10)),
+        await _add_block((5, 5, 5), (15, 15, 15)),
+        await _add_block((20, 0, 0), (30, 10, 10)),
+        await _add_block((22, 2, 2), (24, 4, 4)),
+    ]
+
+    result = await _tool("rhino_boolean", {"operation": "union", "ids": ids, "deleteInputs": True})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == []
+    volumes = await _volumes()
+    assert set(volumes) == set(result["resultIds"])
+    assert sorted(volumes.values()) == pytest.approx([1000, 1875])
+
+
 async def test_boolean_result_has_the_targets_attributes(fresh_document):
     target, tool = await _boxes()
 
@@ -341,6 +388,35 @@ async def test_open_refuses_unsaved_changes_and_keeps_them(fresh_document, tmp_p
     assert await _document() == before
 
 
+async def test_leave_to_discard_holds_for_the_named_document_only(fresh_document, tmp_path):
+    """Director drops the changes in its own scratch copies this way."""
+    from rook.bridge import call_rhino
+
+    await _boxes()
+    current, other = tmp_path / "current.3dm", tmp_path / "other.3dm"
+    for action, path in (("save_copy", other), ("save", current)):
+        saved = await _tool("rhino_document_ops", {"action": action, "path": str(path)})
+        assert not _is_error(saved), saved
+    await _add_box(100, 110)
+    before = await _document()
+    port = int(os.environ["ROOK_RHINO_PORT"])
+
+    async def open_other(discard_in):
+        request = {"path": str(other), "discardChangesIn": str(discard_in)}
+        return await call_rhino("/document/open", "POST", request, port=port)
+
+    refused = await open_other(other)
+    _failure(refused, "unsaved_changes")
+    assert await _document() == before
+
+    opened = await open_other(str(current).replace("\\", "/"))
+    assert opened.get("success") is True, opened
+    after = await _document()
+    assert os.path.normcase(after["path"]) == os.path.normcase(str(other))
+    assert after["count"] == 2
+    await reset_document()  # release the file
+
+
 async def test_new_replaces_a_saved_document(fresh_document, tmp_path):
     await _boxes()
     before = await _document()
@@ -361,8 +437,7 @@ async def test_open_accepts_any_slashes(fresh_document, tmp_path, slashes):
     path = str(tmp_path / "with space.3dm")
     saved = await _tool("rhino_document_ops", {"action": "save", "path": path})
     assert not _is_error(saved), saved
-    reset = await reset_document()
-    assert not _is_error(reset), reset
+    await reset_document()
     assert (await _document())["count"] == 0
     asked = {
         "back": path,

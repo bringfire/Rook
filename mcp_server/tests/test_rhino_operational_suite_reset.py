@@ -16,6 +16,8 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "validate_rhino_opera
 
 @pytest.mark.asyncio
 async def test_suite_stops_when_the_first_reset_is_refused(monkeypatch, capsys):
+    # Without this, loading the script looks for a running Rhino.
+    monkeypatch.setenv("NATIVE_PORT", "1")
     spec = importlib.util.spec_from_file_location("rook_operational_suite", SCRIPT)
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)

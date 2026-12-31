@@ -157,7 +157,8 @@ async def test_pearson_roof_tl_brep_prepare_compile(tmp_path):
         print(f"Pearson TL_Brep conversions={conversions}")
     finally:
         restore = await _post(
-            "/document/open", {"path": original_path, "discardChanges": True})
+            "/document/open",
+        {"path": original_path, "discardChangesIn": (await _doc())["path"]})
         assert restore.get("success"), restore
         after = await _doc()
         assert (after.get("path") or "").lower() == original_path.lower()

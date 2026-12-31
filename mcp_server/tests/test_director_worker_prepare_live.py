@@ -195,7 +195,8 @@ async def test_prepare_round_trip_with_nested_block(tmp_path):
     # remove the fixture blocks and save the document back to its
     # pre-gate state.
     restore = await _post(
-        "/document/open", {"path": original_path, "discardChanges": True})
+        "/document/open",
+        {"path": original_path, "discardChangesIn": (await _doc())["path"]})
     assert restore.get("success"), restore
     after = await _doc()
     assert (after.get("path") or "").lower() == original_path.lower()

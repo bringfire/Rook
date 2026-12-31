@@ -126,7 +126,9 @@ def test_open_does_not_blame_the_file_when_the_cause_is_unknown() -> None:
 def test_open_refuses_unsaved_work_before_touching_it() -> None:
     handler = _document_op("Open")
 
-    refuse = handler.index("if (wasModified && !discardChanges)\n            return UnsavedChanges(")
+    refuse = handler.index("if (wasModified && !mayDiscard)\n            return UnsavedChanges(")
+    # Leave to discard names one document and is checked against the active one.
+    assert "pOldDoc->GetPathName()).CompareNoCase(discardChangesIn) == 0" in handler[:refuse]
     assert refuse < handler.index("SetModifiedFlag(false)") < handler.index("RunScript(")
 
 
@@ -134,7 +136,9 @@ def test_failed_open_leaves_unsaved_work_marked_as_unsaved() -> None:
     handler = _document_op("Open")
     failed = handler[handler.index("RunScript(") :]
 
-    assert "if (wasModified)\n                    pNewDoc->SetModifiedFlag(true);" in failed
+    # Before the two cases where the old document stays: open failed, or was not needed.
+    restored = failed.index("if (wasModified)\n                pNewDoc->SetModifiedFlag(true);")
+    assert restored < failed.index('"alreadyOpen"') < failed.index("The previous document is still active")
 
 
 def test_new_does_not_report_success_without_a_document() -> None:
