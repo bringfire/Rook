@@ -575,6 +575,30 @@ def test_going_back_is_checked_in_the_document_itself(after, restored):
         assert "was not reopened" in error and repr(after) in error
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [{"success": False, "data": {"error": "Rhino is busy"}}, ConnectionError("Rhino is busy"), None],
+    ids=["refused", "raised", "no answer"],
+)
+def test_going_back_that_cannot_be_checked_says_so(answer):
+    opened = []
+
+    async def fake_native(endpoint, method="GET", data=None, *, port=None):
+        if endpoint == "/document/open":
+            opened.append(data["path"])
+        elif opened:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return {"success": True, "data": {"path": "C:/out/take/scene.3dm"}}
+
+    error = asyncio.run(sx._reopen_document(fake_native, "C:/live/Pearson.3dm", "C:/out/take"))
+
+    assert "could not be checked" in error and "not reopened" not in error
+    if answer is not None:
+        assert "Rhino is busy" in error
+
+
 def test_a_failed_restore_does_not_hide_the_earlier_error(monkeypatch, caplog):
     async def fail(call_native):
         raise sx.SimulationExportError("canvas_role_missing", "no clock")

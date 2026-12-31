@@ -181,9 +181,16 @@ std::vector<ON_3dPoint> PointsOn(const ON_BrepEdge& edge)
 // vertices in the same order.
 int SameEdge(const ON_BrepEdge& edge, const ON_Brep& input, double distance)
 {
+    // An edge that is no longer used has the index -1.
+    if (edge.m_edge_index < 0 || edge.m_edge_index >= input.m_E.Count() ||
+        edge.m_vi[0] < 0 || edge.m_vi[0] >= input.m_V.Count() ||
+        edge.m_vi[1] < 0 || edge.m_vi[1] >= input.m_V.Count())
+        return -1;
     const std::vector<ON_3dPoint> points = PointsOn(edge);
     const auto isSame = [&](int index)
     {
+        if (index < 0 || index >= input.m_E.Count())
+            return false;
         const ON_BrepEdge& other = input.m_E[index];
         if (!(other.m_vi[0] == edge.m_vi[0] && other.m_vi[1] == edge.m_vi[1]) &&
             !(other.m_vi[0] == edge.m_vi[1] && other.m_vi[1] == edge.m_vi[0]))
@@ -196,8 +203,6 @@ int SameEdge(const ON_BrepEdge& edge, const ON_Brep& input, double distance)
     };
     if (isSame(edge.m_edge_index))
         return edge.m_edge_index;
-    if (edge.m_vi[0] < 0 || edge.m_vi[1] < 0)
-        return -1;
     const ON_SimpleArray<int>& atStart = input.m_V[edge.m_vi[0]].m_ei;
     const ON_SimpleArray<int>& atEnd = input.m_V[edge.m_vi[1]].m_ei;
     const ON_SimpleArray<int>& nearby = atStart.Count() <= atEnd.Count() ? atStart : atEnd;
@@ -209,28 +214,38 @@ int SameEdge(const ON_BrepEdge& edge, const ON_Brep& input, double distance)
     return -1;
 }
 
-// True if points inside 'face' lie on 'other'.
+// True if points inside 'face' lie on 'other'. The grid gets finer until it has
+// a point inside. False if there is none: then nothing was compared.
 bool IsSameSurface(const ON_BrepFace& face, const ON_BrepFace& other, double distance)
 {
     const ON_BrepLoop* loop = face.OuterLoop();
     if (!loop)
         return false;
     const ON_BoundingBox& box = loop->m_pbox;
-    for (double atS : {0.2, 0.4, 0.6, 0.8})
+    bool compared = false;
+    for (int count = 4; count <= 64 && !compared; count *= 4)
     {
-        for (double atT : {0.2, 0.4, 0.6, 0.8})
+        for (int i = 1; i <= count; ++i)
         {
-            double s = box.m_min.x + atS * (box.m_max.x - box.m_min.x);
-            double t = box.m_min.y + atT * (box.m_max.y - box.m_min.y);
-            if (!RhinoIsPointOnFace(face, distance, false, s, t))
-                continue;
-            const ON_3dPoint point = face.PointAt(s, t);
-            if (!other.GetClosestPoint(point, &s, &t, distance) ||
-                other.PointAt(s, t).DistanceTo(point) > distance)
-                return false;
+            for (int j = 1; j <= count; ++j)
+            {
+                double s = box.m_min.x + i * (box.m_max.x - box.m_min.x) / (count + 1);
+                double t = box.m_min.y + j * (box.m_max.y - box.m_min.y) / (count + 1);
+                if (!RhinoIsPointOnFace(face, distance, false, s, t))
+                    continue;
+                compared = true;
+                // A copy has the point at the same parameters. The search for
+                // the closest point can miss it on a steep surface.
+                const ON_3dPoint point = face.PointAt(s, t);
+                if (other.PointAt(s, t).DistanceTo(point) <= distance)
+                    continue;
+                if (!other.GetClosestPoint(point, &s, &t, distance) ||
+                    other.PointAt(s, t).DistanceTo(point) > distance)
+                    return false;
+            }
         }
     }
-    return true;
+    return compared;
 }
 
 // True if 'piece' is 'input' as it was. The SDK returns an input that it left
@@ -260,7 +275,7 @@ bool IsUnchanged(const ON_Brep& piece, const ON_Brep& input, double tolerance)
         const ON_BrepEdge* edge = nullptr;
         for (int j = 0; loop && j < loop->TrimCount() && !edge; ++j)
             edge = loop->Trim(j) ? loop->Trim(j)->Edge() : nullptr;
-        if (!edge)
+        if (!edge || edge->m_edge_index < 0 || edge->m_edge_index >= piece.m_E.Count())
             return false;
         // The same face of the input is one of those at the same edge.
         const ON_BrepEdge& inputEdge = input.m_E[sameEdge[edge->m_edge_index]];
