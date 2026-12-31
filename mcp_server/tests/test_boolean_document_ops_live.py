@@ -364,6 +364,126 @@ async def test_difference_deletes_a_tool_inside_only_if_it_was_cut_out(fresh_doc
     assert result["remainingInputIds"] == ([] if cut else [inside])
 
 
+# A tube, wall 3.9 to 4, whose end at z = 10 is one curved face: 10 on both rims
+# and 10 + height between them. The surface is a square degree 4 patch, so the
+# face is a thin ring in it.
+TUBE = """
+from itertools import combinations
+OUT, IN, HALF = 4.0, 3.9, 4.05
+def blossom(power, j):
+    picks = list(combinations([HALF] * j + [-HALF] * (4 - j), power))
+    total = 0.0
+    for pick in picks:
+        product = 1.0
+        for value in pick: product *= value
+        total += product
+    return total / len(picks)
+def ring(height):
+    a, b = IN ** 2, OUT ** 2
+    patch = NurbsSurface.Create(3, False, 5, 5, 5, 5)
+    for knots in (patch.KnotsU, patch.KnotsV):
+        for n in range(8): knots[n] = 0.0 if n < 4 else 1.0
+    for i in range(5):
+        for j in range(5):
+            x2, y2, x4, y4 = blossom(2, i), blossom(2, j), blossom(4, i), blossom(4, j)
+            z = 10 + 4 * height / (b - a) ** 2 * ((a + b) * (x2 + y2) - a * b - x4 - 2 * x2 * y2 - y4)
+            patch.Points.SetPoint(i, j, Point3d(HALF * (i - 2) / 2, HALF * (j - 2) / 2, z))
+    brep = Brep()
+    face = brep.Faces.Add(brep.AddSurface(patch))
+    for r, inner in ((OUT, False), (IN, True)):
+        rim = Circle(Point3d(0, 0, 10), r).ToNurbsCurve()
+        trim = Circle(Plane(Point3d(0.5, 0.5, 0), Vector3d.ZAxis), r / (2 * HALF)).ToNurbsCurve()
+        if inner: trim.Reverse()
+        vertex = brep.Vertices.Add(rim.PointAtStart, 0.0)
+        edge = brep.Edges.Add(vertex, vertex, brep.AddEdgeCurve(rim), 0.0)
+        loop = brep.Loops.Add(BrepLoopType.Inner if inner else BrepLoopType.Outer, face)
+        brep.Trims.Add(edge, inner, loop, brep.AddTrimCurve(trim)).TrimType = BrepTrimType.Boundary
+    brep.SetTolerancesBoxesAndFlags()
+    return brep
+def tube(height, other_end):
+    low, high = min(10, other_end), max(10, other_end)
+    walls = [Brep.CreateFromSurface(Cylinder(Circle(Point3d(0, 0, low), r), high - low).ToNurbsSurface())
+             for r in (OUT, IN)]
+    rims = [Circle(Point3d(0, 0, other_end), r).ToNurbsCurve() for r in (OUT, IN)]
+    return Brep.JoinBreps([ring(height), Brep.CreatePlanarBreps(rims, 0.001)[0]] + walls, 0.01)[0]
+"""
+
+
+async def _add(*shapes: str) -> list[str]:
+    """Adds RhinoCommon shapes, given as expressions, to a document with tolerance 0.01."""
+    output = await _script(
+        "from Rhino.Geometry import *\nimport Rhino\n"
+        "doc = Rhino.RhinoDoc.ActiveDoc\ndoc.ModelAbsoluteTolerance = 0.01\n"
+        "def block(a, b): return Brep.CreateFromBox(BoundingBox(Point3d(*a), Point3d(*b)))\n"
+        "def cylinder(x, y, r, a, b):\n"
+        "    circle = Circle(Plane(Point3d(x, y, a), Vector3d.XAxis, Vector3d.YAxis), r)\n"
+        "    return Cylinder(circle, b - a).ToBrep(True, True)\n"
+        "def dished(depth, other_end):  # a block whose face at z = 10 is a dish with a straight rim\n"
+        "    grid = [Point3d(x * 10 / 3.0, y * 10 / 3.0, 10 - (depth if 0 < x < 3 and 0 < y < 3 else 0))\n"
+        "            for x in range(4) for y in range(4)]\n"
+        "    dish = NurbsSurface.CreateFromPoints(grid, 4, 4, 3, 3).ToBrep()\n"
+        "    sides = block((0, 0, min(10, other_end)), (10, 10, max(10, other_end)))\n"
+        "    flat = [f.DuplicateFace(False) for f in sides.Faces\n"
+        "            if abs(AreaMassProperties.Compute(f).Centroid.Z - 10) > 0.1]\n"
+        "    return Brep.JoinBreps(flat + [dish], 0.01)[0]\n"
+        + TUBE
+        + "".join(f"print(doc.Objects.AddBrep({shape}))\n" for shape in shapes)
+    )
+    return output.split()
+
+
+@pytest.mark.parametrize(
+    ("target", "tool", "removed"),
+    [
+        ("block((0, 0, 0), (10, 10, 10))", "block((9.985, 0, 0), (11, 10, 10))", 1.5),
+        # Vertices, edges and box stay the same; only the curved face moves.
+        ("dished(2, 0)", "dished(3, 15)", 25),
+        ("tube(0.5, 0)", "tube(0.2, 15)", 0.496),
+    ],
+    ids=["thin slice", "deeper dish", "thin ring"],
+)
+async def test_difference_that_changes_little_is_a_change(fresh_document, target, tool, removed):
+    ids = await _add(target, tool)
+    before = (await _volumes())[ids[0]]
+
+    result = await _tool("rhino_boolean", {"operation": "difference", "ids": ids})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == []
+    volumes = await _volumes()
+    assert list(volumes) == result["resultIds"]
+    assert before - sum(volumes.values()) == pytest.approx(removed, abs=0.01)
+
+
+async def test_union_leaves_a_block_just_beside_a_cylinder(fresh_document):
+    """The seam of A is 0.015 from C, so all of A's vertices are, but A is not inside C."""
+    a, b, c = await _add(
+        "cylinder(0, 0, 5, 0, 10)",
+        "cylinder(2, -4, 4, 3, 7)",
+        "block((5.015, -0.5, -1), (6, 0.5, 11))",
+    )
+
+    result = await _tool("rhino_boolean", {"operation": "union", "ids": [a, b, c]})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == [c]
+    volumes = await _volumes()
+    assert volumes.pop(c) == pytest.approx(0.985 * 12)
+    assert list(volumes) == result["resultIds"]
+
+
+async def test_union_keeps_an_untouched_object_with_a_thin_ring_face(fresh_document):
+    a, b, tube = await _add(
+        "block((-1, -1, 2), (1, 1, 4))", "block((0, 0, 3), (2, 2, 5))", "tube(0.5, 0)"
+    )
+
+    result = await _tool("rhino_boolean", {"operation": "union", "ids": [a, b, tube]})
+
+    assert not _is_error(result), result
+    assert result["remainingInputIds"] == [tube]
+    assert sorted(await _volumes()) == sorted([tube, *result["resultIds"]])
+
+
 async def test_boolean_result_has_the_targets_attributes(fresh_document):
     target, tool = await _boxes()
 

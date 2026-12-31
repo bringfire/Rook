@@ -168,21 +168,124 @@ bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double distance)
     return false;
 }
 
-// True if 'piece' is 'input' as it was.
+// The points of 'edge' at which it is compared with something else.
+std::vector<ON_3dPoint> PointsOn(const ON_BrepEdge& edge)
+{
+    std::vector<ON_3dPoint> points;
+    for (double at : {0.0, 0.25, 0.5, 0.75, 1.0})
+        points.push_back(edge.PointAt(edge.Domain().ParameterAt(at)));
+    return points;
+}
+
+// The edge of 'input' that runs along 'edge', or -1. Both breps have the same
+// vertices in the same order.
+int SameEdge(const ON_BrepEdge& edge, const ON_Brep& input, double distance)
+{
+    // An edge that is no longer used has the index -1.
+    if (edge.m_edge_index < 0 || edge.m_edge_index >= input.m_E.Count() ||
+        edge.m_vi[0] < 0 || edge.m_vi[0] >= input.m_V.Count() ||
+        edge.m_vi[1] < 0 || edge.m_vi[1] >= input.m_V.Count())
+        return -1;
+    const std::vector<ON_3dPoint> points = PointsOn(edge);
+    const auto isSame = [&](int index)
+    {
+        if (index < 0 || index >= input.m_E.Count())
+            return false;
+        const ON_BrepEdge& other = input.m_E[index];
+        if (!(other.m_vi[0] == edge.m_vi[0] && other.m_vi[1] == edge.m_vi[1]) &&
+            !(other.m_vi[0] == edge.m_vi[1] && other.m_vi[1] == edge.m_vi[0]))
+            return false;
+        return std::all_of(points.begin(), points.end(), [&](const ON_3dPoint& point)
+        {
+            double t = 0.0;
+            return other.GetClosestPoint(point, &t, distance) && other.PointAt(t).DistanceTo(point) <= distance;
+        });
+    };
+    if (isSame(edge.m_edge_index))
+        return edge.m_edge_index;
+    const ON_SimpleArray<int>& atStart = input.m_V[edge.m_vi[0]].m_ei;
+    const ON_SimpleArray<int>& atEnd = input.m_V[edge.m_vi[1]].m_ei;
+    const ON_SimpleArray<int>& nearby = atStart.Count() <= atEnd.Count() ? atStart : atEnd;
+    for (int i = 0; i < nearby.Count(); ++i)
+    {
+        if (isSame(nearby[i]))
+            return nearby[i];
+    }
+    return -1;
+}
+
+// True if points inside 'face' lie on 'other'. The grid gets finer until it has
+// a point inside. False if there is none: then nothing was compared.
+bool IsSameSurface(const ON_BrepFace& face, const ON_BrepFace& other, double distance)
+{
+    const ON_BrepLoop* loop = face.OuterLoop();
+    if (!loop)
+        return false;
+    const ON_BoundingBox& box = loop->m_pbox;
+    bool compared = false;
+    for (int count = 4; count <= 64 && !compared; count *= 4)
+    {
+        for (int i = 1; i <= count; ++i)
+        {
+            for (int j = 1; j <= count; ++j)
+            {
+                double s = box.m_min.x + i * (box.m_max.x - box.m_min.x) / (count + 1);
+                double t = box.m_min.y + j * (box.m_max.y - box.m_min.y) / (count + 1);
+                if (!RhinoIsPointOnFace(face, distance, false, s, t))
+                    continue;
+                compared = true;
+                // A copy has the point at the same parameters. The search for
+                // the closest point can miss it on a steep surface.
+                const ON_3dPoint point = face.PointAt(s, t);
+                if (other.PointAt(s, t).DistanceTo(point) <= distance)
+                    continue;
+                if (!other.GetClosestPoint(point, &s, &t, distance) ||
+                    other.PointAt(s, t).DistanceTo(point) > distance)
+                    return false;
+            }
+        }
+    }
+    return compared;
+}
+
+// True if 'piece' is 'input' as it was. The SDK returns an input that it left
+// alone as an exact copy. The vertices keep their order; edges and faces may not.
 bool IsUnchanged(const ON_Brep& piece, const ON_Brep& input, double tolerance)
 {
-    const double distance = 2.0 * tolerance;
-    const ON_BoundingBox pieceBox = piece.BoundingBox();
-    const ON_BoundingBox inputBox = input.BoundingBox();
-    if (piece.m_F.Count() != input.m_F.Count() || piece.m_V.Count() != input.m_V.Count() ||
-        pieceBox.m_min.DistanceTo(inputBox.m_min) > distance ||
-        pieceBox.m_max.DistanceTo(inputBox.m_max) > distance)
+    const double distance = 0.01 * tolerance;
+    if (piece.m_V.Count() != input.m_V.Count() || piece.m_E.Count() != input.m_E.Count() ||
+        piece.m_F.Count() != input.m_F.Count())
         return false;
-    for (int i = 0; i < input.m_V.Count(); ++i)
+    for (int i = 0; i < piece.m_V.Count(); ++i)
     {
+        if (piece.m_V[i].Point().DistanceTo(input.m_V[i].Point()) > distance)
+            return false;
+    }
+    std::vector<int> sameEdge;
+    for (int i = 0; i < piece.m_E.Count(); ++i)
+    {
+        sameEdge.push_back(SameEdge(piece.m_E[i], input, distance));
+        if (sameEdge.back() < 0)
+            return false;
+    }
+    for (int i = 0; i < piece.m_F.Count(); ++i)
+    {
+        const ON_BrepFace& face = piece.m_F[i];
+        const ON_BrepLoop* loop = face.OuterLoop();
+        const ON_BrepEdge* edge = nullptr;
+        for (int j = 0; loop && j < loop->TrimCount() && !edge; ++j)
+            edge = loop->Trim(j) ? loop->Trim(j)->Edge() : nullptr;
+        if (!edge || edge->m_edge_index < 0 || edge->m_edge_index >= piece.m_E.Count())
+            return false;
+        // The same face of the input is one of those at the same edge.
+        const ON_BrepEdge& inputEdge = input.m_E[sameEdge[edge->m_edge_index]];
         bool found = false;
-        for (int j = 0; j < piece.m_V.Count() && !found; ++j)
-            found = input.m_V[i].Point().DistanceTo(piece.m_V[j].Point()) <= distance;
+        for (int j = 0; j < inputEdge.TrimCount() && !found; ++j)
+        {
+            const ON_BrepTrim* trim = inputEdge.Trim(j);
+            const ON_BrepFace* other = trim ? trim->Face() : nullptr;
+            found = other && IsSameSurface(face, *other, distance);
+        }
         if (!found)
             return false;
     }
@@ -193,12 +296,13 @@ bool IsUnchanged(const ON_Brep& piece, const ON_Brep& input, double tolerance)
 bool LiesIn(const ON_Brep& inner, const ON_Brep& outer, double tolerance)
 {
     const bool isSolid = outer.IsSolid();
-    for (int i = 0; i < inner.m_V.Count(); ++i)
+    for (int i = 0; i < inner.m_E.Count(); ++i)
     {
-        const ON_3dPoint point = inner.m_V[i].Point();
-        if (!(isSolid && RhinoIsPointInBrep(&outer, point, tolerance)) &&
-            !IsNear(outer, point, 2.0 * tolerance))
-            return false;
+        for (const ON_3dPoint& point : PointsOn(inner.m_E[i]))
+        {
+            if (!(isSolid && RhinoIsPointInBrep(&outer, point, tolerance)) && !IsNear(outer, point, tolerance))
+                return false;
+        }
     }
     return true;
 }
@@ -249,12 +353,9 @@ bool LeftAFace(const ON_Brep& tool, const BrepPieces& pieces, double tolerance)
     const double distance = 2.0 * tolerance;
     const auto isOnTool = [&](const ON_BrepEdge& edge)
     {
-        for (double at : {0.0, 0.25, 0.5, 0.75, 1.0})
-        {
-            if (!IsNear(tool, edge.PointAt(edge.Domain().ParameterAt(at)), distance))
-                return false;
-        }
-        return true;
+        const std::vector<ON_3dPoint> points = PointsOn(edge);
+        return std::all_of(points.begin(), points.end(),
+            [&](const ON_3dPoint& point) { return IsNear(tool, point, distance); });
     };
     for (const auto& piece : pieces)
     {
@@ -312,10 +413,13 @@ std::vector<const BooleanInput*> InputsUsedUp(const std::string& operation,
 {
     const bool isUnion = IEquals(operation, "union");
     const bool isSplit = IEquals(operation, "split");
+    // With one tool there is a result only if that tool took part.
+    const bool isOnlyTool = inReach.size() == 2;
     std::vector<const BooleanInput*> usedUp;
     for (size_t index : inReach)
     {
-        if (isUnion || index == 0 || (!isSplit && ToolTookPart(inputs, index, pieces, tolerance)))
+        if (isUnion || index == 0 ||
+            (!isSplit && (isOnlyTool || ToolTookPart(inputs, index, pieces, tolerance))))
             usedUp.push_back(&inputs[index]);
     }
     return usedUp;

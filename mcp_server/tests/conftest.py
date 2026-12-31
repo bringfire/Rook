@@ -9,9 +9,9 @@ repository's tracked `knowledge/` files change (see below).
 The fixtures here exist for the `@pytest.mark.requires_rhino` live-integration
 tests (see test_block_replace_object_geometry_live.py). The live document reset
 fixture is opt-in via fixture request. The only autouse fixture here sends the
-Rhino bridge requests and tool calls of marked live tests to the Rhino that
-`ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID` name, and to no other, so unit
-tests still avoid live Rhino side effects.
+Rhino bridge requests of marked live tests, and their tool calls that name no
+session, to the Rhino that `ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID` name.
+Unit tests still avoid live Rhino side effects.
 
 Run live tests with:
     pytest -m requires_rhino mcp_server/tests/

@@ -628,6 +628,7 @@ async def _reopen_document(call_native, original_path: str, package_root: str | 
     """Go back to the user's document. Returns what went wrong, or None."""
     from rook.director_worker_common import norm_path
 
+    opened = False
     try:
         request = {"path": original_path}
         # Capture leaves changes in the package's own two files. Only those may go.
@@ -639,12 +640,27 @@ async def _reopen_document(call_native, original_path: str, package_root: str | 
             request["discardChangesIn"] = live_path
         answer = await call_native("/document/open", "POST", request)
         if isinstance(answer, dict) and answer.get("success") is True:
-            return None
+            opened = True
+            answer = await call_native("/document", "GET")
+            live = answer.get("data")
+            if answer.get("success") is True and isinstance(live, dict):
+                live_path = live.get("path")
+                if norm_path(live_path or "") == norm_path(original_path):
+                    return None
+                return (
+                    f"The document {original_path!r} was not reopened in Rhino: "
+                    f"the active document is {live_path!r}"
+                )
         reason = answer.get("data") if isinstance(answer, dict) else answer
         if isinstance(reason, dict):
             reason = reason.get("error") or reason
     except Exception as error:
         reason = repr(error)
+    if opened:
+        return (
+            f"Rhino answered that it reopened the document {original_path!r}, "
+            f"but this could not be checked: {reason}"
+        )
     return f"The document {original_path!r} was not reopened in Rhino: {reason}"
 
 
