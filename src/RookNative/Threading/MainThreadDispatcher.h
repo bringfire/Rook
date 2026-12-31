@@ -96,6 +96,8 @@ public:
     void EndCommandGuard();
     void EndCommandGuardWithName();
     bool IsCommandActive() const;
+    // Changes each time an outermost Rhino command starts.
+    uint64_t CommandRunId() const;
     DispatcherBusySnapshot GetBusySnapshot() const;
     std::string FormatDispatcherBusyMessage() const;
 
@@ -163,6 +165,7 @@ private:
     std::atomic<bool> m_rhinoInside{false};
     mutable std::mutex m_commandMutex;
     int m_commandDepth = 0;
+    uint64_t m_commandRunId = 0;
     std::vector<std::string> m_activeCommandNames;
 };
 

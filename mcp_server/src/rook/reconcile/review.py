@@ -40,6 +40,7 @@ from .live_bridge import (
     CallRhinoAsync,
     LiveBridgeError,
     LiveSceneSnapshot,
+    _check_response_ok,
     apply_tag_mutations_async,
     capture_live_rhino_snapshot,
     fetch_lineage_frames,
@@ -50,6 +51,8 @@ REVIEW_SCHEMA_VERSION = 1
 MAX_REVIEW_DIFFS = 50
 MAX_BADGE_UTF8_BYTES = 96
 BBOX_DRIFT_TOL_M = 1e-5
+# The sizes that POST /viewport takes.
+CAPTURE_MIN_PX, CAPTURE_MAX_PX = 100, 4000
 
 RISK_TIER_ORDER: tuple[str, ...] = (
     "critical_field_note",
@@ -1060,6 +1063,52 @@ def _fingerprints_match(expected_fp: Mapping[str, Any], actual_fp: Mapping[str, 
     return True
 
 
+def _capture_size(viewport: Any) -> tuple[int, int]:
+    """The size of the viewport, or the nearest one of the same shape that /viewport takes.
+
+    In a picture of another shape Rhino shows less of the view, and then the overlay's
+    framing does not hold.
+    """
+    if not isinstance(viewport, Mapping):
+        raise LiveBridgeError(
+            "viewport_size_missing",
+            "The Rook plug-in in Rhino did not report the size of the viewport, so the picture could "
+            "leave out a part of what the overlay shows. Update Rook in Rhino and restart Rhino",
+        )
+    width, height = int(viewport.get("width") or 0), int(viewport.get("height") or 0)
+    if width > 0 and height > 0:
+        scale = max(1.0, CAPTURE_MIN_PX / min(width, height))
+        scale = min(scale, CAPTURE_MAX_PX / max(width, height))
+        size = round(width * scale), round(height * scale)
+        if min(size) >= CAPTURE_MIN_PX:
+            return size
+    raise LiveBridgeError(
+        "viewport_size_unusable",
+        f"No picture can have the shape of the active viewport, {width} x {height} pixels. "
+        "Restore or enlarge the viewport",
+    )
+
+
+async def _capture_overlay(
+    call_rhino: CallRhinoAsync, doc_sn: int, ov_resp: Mapping[str, Any]
+) -> tuple[str | None, str | None]:
+    """The path of a picture of all that the overlay framed, or the reason why there is none."""
+    try:
+        overlay = _check_response_ok(ov_resp, action="overlay_show")
+        width, height = _capture_size(overlay.get("viewportSize"))
+        vp_resp = await call_rhino(
+            "/viewport",
+            method="POST",
+            data={"documentSerialNumber": doc_sn, "width": width, "height": height},
+        )
+        path = _check_response_ok(vp_resp, action="viewport_capture").get("filePath")
+        if not path:
+            raise LiveBridgeError("viewport_capture_failed", "Rhino returned no picture")
+    except LiveBridgeError as exc:
+        return None, f"{str(exc).rstrip('.')}. When that is fixed, call action='focus' again for a picture."
+    return str(path), None
+
+
 async def _focus_item(
     call_rhino: CallRhinoAsync,
     session: Mapping[str, Any],
@@ -1093,15 +1142,9 @@ async def _focus_item(
     camera_framed = bool(ov_data.get("cameraFramed", False)) if ov_resp.get("success") is True else False
 
     viewport_path: str | None = None
+    viewport_error: str | None = None
     if capture_viewport:
-        vp_resp = await call_rhino(
-            "/viewport",
-            method="POST",
-            data={"documentSerialNumber": doc_sn},
-        )
-        vp_data = vp_resp.get("data") if isinstance(vp_resp.get("data"), Mapping) else {}
-        if vp_resp.get("success") is True and vp_data.get("filePath"):
-            viewport_path = str(vp_data["filePath"])
+        viewport_path, viewport_error = await _capture_overlay(call_rhino, doc_sn, ov_resp)
 
     return {
         "item_id": item["item_id"],
@@ -1116,6 +1159,7 @@ async def _focus_item(
         "is_topology_change": bool(item.get("is_topology_change")),
         "diff_image_path": item.get("diff_image_path"),
         "viewport_image_path": viewport_path,
+        "viewport_image_error": viewport_error,
         "camera_framed": camera_framed,
         "overlay_active": ov_resp.get("success") is True,
         "omitted_far_candidates": omitted_far_candidates,

@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "Handlers/CommandHandler.h"
+#include "Handlers/CommandInteractiveHandler.h"
 #include "Infrastructure/UndoScope.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/ObjectDiffTracker.h"
@@ -22,6 +23,7 @@
 #include <future>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -377,6 +379,12 @@ namespace
     {
         unsigned int docSerial = 0;
         bool panelWasOpen = false;
+    };
+
+    struct ExecuteResult : WriteResult
+    {
+        // The command run that left a prompt open, if one did.
+        std::optional<uint64_t> promptLeftOpenBy;
     };
 
     bool VerifyPanelCommand(RookPanel panel, CommandResult& result)
@@ -781,7 +789,7 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         docSn = body.value("documentSerialNumber", 0u);
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, code]() -> WriteResult
+        [docSn, code]() -> ExecuteResult
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         UndoScope undo(pDoc, L"Execute Script");
@@ -819,8 +827,6 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         RhinoApp().GetCommandPrompt(prompt);
         const std::string promptStr = WideToUtf8(prompt);
         const bool isInteractive = IsInteractivePrompt(promptStr);
-        if (isInteractive)
-            RhinoApp().RunScript(docRuntimeSn, L"_Cancel", 0);
 
         // Count objects after execution
         int objectCountAfter = 0;
@@ -832,7 +838,9 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
                 ++objectCountAfter;
         }
 
-        WriteResult wr;
+        ExecuteResult wr;
+        if (isInteractive)
+            wr.promptLeftOpenBy = CMainThreadDispatcher::Instance().CommandRunId();
         auto newObjects = tracker.GetNewObjects();
         nlohmann::json objectIds = nlohmann::json::array();
         for (const auto& uuid : newObjects)
@@ -894,6 +902,16 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
     try
     {
         auto result = future.get();
+        if (result.promptLeftOpenBy)
+        {
+            const PromptCancelResult cancel = CancelActivePrompt(result.promptLeftOpenBy);
+            result.data["cancelled"] = cancel.idle;
+            if (!cancel.idle)
+            {
+                result.data["state_uncertain"] = true;
+                result.data["recovery"] = CancelRecovery(cancel);
+            }
+        }
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
         else
