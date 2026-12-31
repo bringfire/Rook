@@ -23,6 +23,7 @@
 #include <future>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -382,7 +383,8 @@ namespace
 
     struct ExecuteResult : WriteResult
     {
-        bool promptLeftOpen = false;
+        // The command run that left a prompt open, if one did.
+        std::optional<uint64_t> promptLeftOpenBy;
     };
 
     bool VerifyPanelCommand(RookPanel panel, CommandResult& result)
@@ -837,7 +839,8 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
         }
 
         ExecuteResult wr;
-        wr.promptLeftOpen = isInteractive;
+        if (isInteractive)
+            wr.promptLeftOpenBy = CMainThreadDispatcher::Instance().CommandRunId();
         auto newObjects = tracker.GetNewObjects();
         nlohmann::json objectIds = nlohmann::json::array();
         for (const auto& uuid : newObjects)
@@ -899,17 +902,14 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
     try
     {
         auto result = future.get();
-        if (result.promptLeftOpen)
+        if (result.promptLeftOpenBy)
         {
-            const PromptCancelResult cancel = CancelActivePrompt();
-            const bool ended = cancel.idle || cancel.anotherStarted;
-            result.data["cancelled"] = ended;
-            if (!ended)
+            const PromptCancelResult cancel = CancelActivePrompt(result.promptLeftOpenBy);
+            result.data["cancelled"] = cancel.idle;
+            if (!cancel.idle)
             {
                 result.data["state_uncertain"] = true;
-                result.data["recovery"] = "Rhino is still waiting at a prompt this "
-                    "script left open, and other calls are refused until it closes. "
-                    "Inspect it with /command/prompt, then retry /command/cancel.";
+                result.data["recovery"] = CancelRecovery(cancel);
             }
         }
         if (result.success)

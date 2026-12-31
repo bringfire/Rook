@@ -30,12 +30,12 @@
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
 #include <memory>
+#include <optional>
 #include <thread>
 
 namespace Rook {
@@ -147,18 +147,19 @@ PromptRead TryReadPromptOnMain(std::chrono::milliseconds timeout)
 
 struct EscapeSession
 {
-    std::atomic<bool> stop{false};  // Read only, press nothing more.
-    // UI thread only: the command run to end.
-    bool started = false;
-    uint64_t commandRunId = 0;
+    // The command run to end; if not given, the first one seen. UI thread only.
+    std::optional<uint64_t> commandRunId;
+    CancelTime lastPress;  // Only look from here on.
 };
 
 struct EscapeProbe : PromptRead
 {
-    bool anotherStarted = false;
+    CancelStep step = CancelStep::OnlyLook;
+    bool sent = false;  // Rhino's window took the Escape.
 };
 
-// Read the prompt and, if a command is active, press Escape in Rhino's window.
+// Read the prompt and, if the command to cancel is active, press Escape in
+// Rhino's window.
 //
 // Escape, not text: a prompt that takes text reads "_Cancel" as its answer, and
 // "!" does nothing at a prompt opened by a script.
@@ -177,20 +178,15 @@ std::future<EscapeProbe> DispatchEscapeIfActive(std::shared_ptr<EscapeSession> s
             probe.state = PromptReadState::Active;
 
         const uint64_t runId = dispatcher.CommandRunId();
-        if (!session->started)
-        {
-            session->started = true;
+        if (!session->commandRunId)
             session->commandRunId = runId;
-        }
-        probe.anotherStarted = probe.state == PromptReadState::Active
-            && runId != session->commandRunId;
-
-        if (probe.state == PromptReadState::Idle || probe.anotherStarted
-            || session->stop.load(std::memory_order_acquire))
+        probe.step = NextCancelStep(probe.state == PromptReadState::Active, runId,
+            *session->commandRunId, std::chrono::steady_clock::now(), session->lastPress);
+        if (probe.step != CancelStep::PressEscape)
             return probe;
 
-        if (HWND hWnd = RhinoApp().MainWnd())
-            ::PostMessage(hWnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        const HWND hWnd = RhinoApp().MainWnd();
+        probe.sent = hWnd && ::PostMessage(hWnd, WM_KEYDOWN, VK_ESCAPE, 0);
         return probe;
     }, DispatchPolicy::CommandControl);
 }
@@ -205,53 +201,41 @@ nlohmann::json BuildCancelUnverifiedResult(
     data["state_uncertain"] = true;
     data["error"] = error;
     data["prompt"] = cancel.prompt;
-    data["is_active"] = cancel.reachedRhino;
-    data["recovery"] = cancel.anotherStarted
-        ? "The command Rook was cancelling has ended, but another one has started and was "
-          "left alone. Read /command/prompt. To cancel that one too, call "
-          "/command/cancel again. /command remains blocked while state is uncertain."
-        : cancel.reachedRhino
-        ? "Rook pressed Escape for two seconds and a Rhino command is still active. "
-          "It may be busy, or a script that asks again after each Escape. Read "
-          "/command/prompt, then retry /command/cancel. If it stays active, the user "
-          "has to end it in Rhino. /command remains blocked while state is uncertain."
-        : "Rhino did not respond, so Rook could not cancel anything. It may be busy or "
-          "showing a dialog that the user has to close. Then retry /command/cancel. "
-          "/command remains blocked while state is uncertain.";
+    data["is_active"] = cancel.stateKnown ? nlohmann::json(true) : nlohmann::json(nullptr);
+    data["recovery"] = CancelRecovery(cancel)
+        + " /command remains blocked while state is uncertain.";
     return data;
 }
 
 } // anonymous namespace
 
-PromptCancelResult CancelActivePrompt()
+PromptCancelResult CancelActivePrompt(std::optional<uint64_t> commandRunId)
 {
-    const auto lastPress = std::chrono::steady_clock::now() + kCancelWindow;
-    auto session = std::make_shared<EscapeSession>();
+    auto session = std::make_shared<EscapeSession>(EscapeSession{
+        commandRunId, std::chrono::steady_clock::now() + kCancelWindow});
     PromptCancelResult result;
 
     // One Escape ends one prompt, and a script can open another one after it.
+    // So go on until a read that pressed nothing: it shows what the last Escape did.
     for (;;)
     {
-        // Read once more after the last Escape, without pressing again.
-        const bool lastLook = std::chrono::steady_clock::now() >= lastPress;
-        session->stop.store(lastLook, std::memory_order_release);
-
         auto future = DispatchEscapeIfActive(session);
-        if (future.wait_until(lastPress + kPromptDispatchTimeout) != std::future_status::ready)
+        if (future.wait_until(CancelReadDeadline(
+                std::chrono::steady_clock::now(), session->lastPress))
+            != std::future_status::ready)
         {
-            // Still queued: do not let it cancel something the user starts later.
-            session->stop.store(true, std::memory_order_release);
+            result.stateKnown = false;
             break;
         }
 
         const EscapeProbe probe = future.get();
-        result.reachedRhino = true;
+        result.stateKnown = true;
         result.prompt = probe.prompt;
-        result.idle = probe.state == PromptReadState::Idle;
-        result.anotherStarted = probe.anotherStarted;
-        if (result.idle || result.anotherStarted)
-            break;
-        if (lastLook)
+        result.idle = probe.step == CancelStep::Ended;
+        result.anotherStarted = probe.step == CancelStep::AnotherStarted;
+        if (probe.sent)
+            ++result.escapesSent;
+        if (probe.step != CancelStep::PressEscape)
             break;
         std::this_thread::sleep_for(kEscapeInterval);
     }
@@ -435,7 +419,7 @@ void HandleCommandCancel(const httplib::Request& /*req*/, httplib::Response& res
             cancel.prompt = "test_hook_cancel_prompt_active";
         }
 
-        if (!cancel.reachedRhino)
+        if (!cancel.stateKnown)
         {
             CRookServer::SendErrorData(
                 res,
