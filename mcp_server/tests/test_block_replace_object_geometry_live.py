@@ -41,6 +41,7 @@ from .conftest import (
     assert_bbox_x_range,
     assert_new_slot,
     assert_no_new_slot,
+    reset_document,
     set_legacy_basepoint_for_test,
     _create_brep,
     _block_create,
@@ -112,7 +113,7 @@ async def _create_slot_free_block_file(path: str) -> None:
         "brep = box.ToBrep()\n"
         "sc.doc.Objects.AddBrep(brep)\n"
     )
-    new_res = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+    new_res = await reset_document()
     assert new_res.get("success") is not False, f"new failed: {new_res!r}"
 
     exec_res = await _mcp_tool_executor("rhino_execute", {"code": script})
@@ -143,7 +144,7 @@ async def _create_rook_block_file_with_geometry(
     corner1: list[float], corner2: list[float],
 ) -> None:
     """Create a .3dm with a Rook-authored block using specific geometry bounds."""
-    new_res = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+    new_res = await reset_document()
     assert new_res.get("success") is not False, f"new failed: {new_res!r}"
 
     seed = await _create_brep(corner1, corner2, f"{block_name}_SEED")
@@ -444,7 +445,7 @@ async def test_save_load_roundtrip_preserves_basepoint(fresh_document):
         )
         assert save_res.get("success") is not False, f"save failed: {save_res!r}"
 
-        new_res = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        new_res = await reset_document()
         assert new_res.get("success") is not False, f"new failed: {new_res!r}"
 
         open_res = await _mcp_tool_executor(
@@ -622,7 +623,7 @@ async def test_block_link_does_not_synthesize_origin_userdata(fresh_document):
     try:
         await _create_slot_free_block_file(source_path)
 
-        new_res = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        new_res = await reset_document()
         assert new_res.get("success") is not False
 
         link_res = await _mcp_tool_executor(
@@ -681,7 +682,7 @@ async def test_block_refresh_reloads_geometry_without_fabricating_userdata(fresh
 
         shutil.copyfile(v1_path, linked_path)
 
-        new_res = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        new_res = await reset_document()
         assert new_res.get("success") is not False
 
         link_res = await _mcp_tool_executor(

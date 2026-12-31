@@ -30,9 +30,22 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         CRookServer::SendError(res, "Missing 'operation' field (union|difference|intersection|split)");
         return;
     }
+    // {targetId, toolIds} is the documented form for difference. It means the
+    // same as 'ids' with the target first.
+    if (!body.contains("ids") && body.contains("targetId"))
+    {
+        nlohmann::json ordered = nlohmann::json::array({body["targetId"]});
+        if (body.contains("toolIds") && body["toolIds"].is_array())
+        {
+            for (const auto& toolId : body["toolIds"])
+                ordered.push_back(toolId);
+        }
+        body["ids"] = std::move(ordered);
+    }
     if (!body.contains("ids") || !body["ids"].is_array() || body["ids"].size() < 2)
     {
-        CRookServer::SendError(res, "Need at least 2 object IDs in 'ids' array");
+        CRookServer::SendError(res, "Need at least 2 object IDs: 'ids' with the target first, "
+            "or 'targetId' plus a non-empty 'toolIds'");
         return;
     }
 
@@ -45,7 +58,28 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
+    // 'deleteInputs' (default true) is the documented field. 'keepOriginals' is
+    // its older inverse and still accepted.
+    for (const char* field : {"deleteInputs", "keepOriginals"})
+    {
+        if (body.contains(field) && !body[field].is_boolean())
+        {
+            CRookServer::SendError(res, std::string("'") + field + "' must be true or false");
+            return;
+        }
+    }
     bool keepOriginals = body.value("keepOriginals", false);
+    if (body.contains("deleteInputs"))
+    {
+        const bool deleteInputs = body["deleteInputs"].get<bool>();
+        if (body.contains("keepOriginals") && keepOriginals == deleteInputs)
+        {
+            CRookServer::SendError(res, "'deleteInputs' and 'keepOriginals' contradict each other. "
+                "Send only 'deleteInputs'.");
+            return;
+        }
+        keepOriginals = !deleteInputs;
+    }
 
     // Validate operation name
     if (!IEquals(operation, "union") && !IEquals(operation, "difference") &&
@@ -82,45 +116,64 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         for (const CRhinoObject* obj = clearIt.First(); obj; obj = clearIt.Next())
             const_cast<CRhinoObject*>(obj)->Select(false);
 
-        // Build the boolean command string.
-        // Union takes a single set — pre-select all, one _Enter.
-        // Difference, intersection, and split require TWO sets:
-        //   Set 1 = target (ids[0]), Set 2 = cutters (ids[1..n]).
-        //   Keep everything deselected and pass explicit _SelId prompts
-        //   so Set 1 and Set 2 are delimited unambiguously.
-        ON_wString command;
-        if (IEquals(operation, "union"))
+        // To keep the inputs, run the command on copies. Rhino remembers its
+        // DeleteInput option between runs, so passing _No would also change
+        // what the user's own next boolean does.
+        std::vector<ON_UUID> operands = ids;
+        auto deleteCopies = [&]()
         {
-            // Select all objects for union (single set)
+            if (!keepOriginals)
+                return;
+            for (const auto& uuid : operands)
+            {
+                const CRhinoObject* copy = pDoc->LookupObject(uuid);
+                if (copy && !copy->IsDeleted())
+                    pDoc->DeleteObject(CRhinoObjRef(copy));
+            }
+        };
+        if (keepOriginals)
+        {
+            operands.clear();
             for (const auto& uuid : ids)
             {
-                const CRhinoObject* obj = pDoc->LookupObject(uuid);
-                if (obj)
-                    const_cast<CRhinoObject*>(obj)->Select(true);
+                const CRhinoObject* copy = pDoc->TransformObject(
+                    pDoc->LookupObject(uuid), ON_Xform::IdentityTransformation, true, false, false);
+                if (!copy)
+                {
+                    deleteCopies();
+                    throw std::runtime_error("Could not copy object " + UuidToString(uuid) +
+                        " to keep the original. It may be locked or on a locked layer. "
+                        "Nothing was changed.");
+                }
+                operands.push_back(copy->Attributes().m_uuid);
             }
-            command = L"_-BooleanUnion _Enter";
         }
-        else
+
+        // Build the boolean command string. DeleteInput is always given, because
+        // the remembered value may be No.
+        // Union takes a single set. Difference, intersection, and split take two:
+        //   Set 1 = target (first), Set 2 = cutters (the rest).
+        //   Keep everything deselected and pass explicit _SelId prompts
+        //   so Set 1 and Set 2 are delimited unambiguously.
+        const bool isUnion = IEquals(operation, "union");
+        ON_wString command;
+        if (isUnion)
+            command = L"_-BooleanUnion _DeleteInput=_Yes";
+        else if (IEquals(operation, "difference"))
+            command = L"_-BooleanDifference _DeleteInput=_Yes _DeleteCutters=_Yes";
+        else if (IEquals(operation, "intersection"))
+            command = L"_-BooleanIntersection _DeleteInput=_Yes";
+        else if (IEquals(operation, "split"))
+            command = L"_-BooleanSplit _DeleteInput=_Yes";
+
+        for (size_t i = 0; i < operands.size(); ++i)
         {
-            // Two-set operations: keep document deselected and use explicit _SelId prompts.
-            if (IEquals(operation, "difference"))
-                command = L"_-BooleanDifference";
-            else if (IEquals(operation, "intersection"))
-                command = L"_-BooleanIntersection";
-            else if (IEquals(operation, "split"))
-                command = L"_-BooleanSplit";
-
             command += L" _SelId ";
-            command += Utf8ToWide(UuidToString(ids[0]));
-            command += L" _Enter";
-
-            for (size_t i = 1; i < ids.size(); ++i)
-            {
-                command += L" _SelId ";
-                command += Utf8ToWide(UuidToString(ids[i]));
-            }
-            command += L" _Enter";
+            command += Utf8ToWide(UuidToString(operands[i]));
+            if (i == 0 && !isUnion)
+                command += L" _Enter";
         }
+        command += L" _Enter";
 
         // Track new objects
         ObjectDiffTracker tracker(pDoc);
@@ -129,20 +182,17 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
             static_cast<const wchar_t*>(command), 0);
 
         std::vector<ON_UUID> newIds = tracker.GetNewObjects();
+        deleteCopies();
 
-        // Determine which originals were deleted
+        // Read from the document whether originals were deleted
         bool deletedOriginals = false;
-        if (!keepOriginals)
+        for (const auto& uuid : ids)
         {
-            // Check if originals still exist (boolean commands typically delete them)
-            for (const auto& uuid : ids)
+            const CRhinoObject* obj = pDoc->LookupObject(uuid);
+            if (!obj || obj->IsDeleted())
             {
-                const CRhinoObject* obj = pDoc->LookupObject(uuid);
-                if (!obj || obj->IsDeleted())
-                {
-                    deletedOriginals = true;
-                    break;
-                }
+                deletedOriginals = true;
+                break;
             }
         }
 

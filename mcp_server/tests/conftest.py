@@ -243,6 +243,22 @@ def _is_error(result: Any) -> bool:
     return False
 
 
+async def reset_document() -> Any:
+    """Discard the active document and start a blank one; return the result.
+
+    `rhino_document_ops(action=new)` refuses a document with unsaved changes.
+    Live tests run in a throwaway session, so their changes are dropped first.
+    """
+    from rook.server import _mcp_tool_executor
+
+    discard = await _mcp_tool_executor(
+        "rhino_execute", {"code": "import Rhino\nRhino.RhinoDoc.ActiveDoc.Modified = False"}
+    )
+    if _is_error(discard):
+        return discard
+    return await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+
+
 @pytest.fixture
 def fresh_document():
     """Ping Rhino, reset to a blank document, yield to the test.
@@ -251,9 +267,9 @@ def fresh_document():
     `requires_rhino` marker is not a hard gate, so absent-Rhino must be
     a graceful skip rather than a hard failure.
 
-    WARNING: calls `rhino_document_ops(action=new)`, which REPLACES the
-    active document. Run tests under this fixture in a throwaway Rhino
-    session.
+    WARNING: calls `reset_document()`, which REPLACES the active document and
+    drops its unsaved changes. Run tests under this fixture in a throwaway
+    Rhino session.
     """
     from rook.server import _mcp_tool_executor
 
@@ -276,7 +292,7 @@ def fresh_document():
             return False, f"Rhino ping returned error: {ping!r}"
 
         # Reset to a blank document so tests start from a known empty state.
-        new_doc = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        new_doc = await reset_document()
         if _is_error(new_doc):
             if harness_scope is not None:
                 raise RuntimeError(f"rhino_document_ops(new) failed: {new_doc!r}")
@@ -305,7 +321,7 @@ def fresh_document():
     if not ok:
         pytest.skip(err or "Rhino unavailable")
     yield
-    # No teardown — next test's setup wipes via `rhino_document_ops(new)`.
+    # No teardown — next test's setup wipes via `reset_document()`.
 
 
 def assert_bbox_x_range(bbox: dict, expected_min: float, expected_max: float, tol: float = 1e-5) -> None:

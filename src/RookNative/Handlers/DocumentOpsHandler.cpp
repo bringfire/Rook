@@ -81,6 +81,45 @@ static std::string UnitSystemToString(ON::LengthUnitSystem units)
     }
 }
 
+static WriteResult OpFailure(const char* errorCode, const std::string& error,
+                             const std::string& nextAction)
+{
+    WriteResult wr;
+    wr.success = false;
+    wr.error = error;
+    wr.data = {{"errorCode", errorCode}, {"error", error}, {"next_action", nextAction}};
+    return wr;
+}
+
+static const char* const kReadRhinoMessages =
+    "Read what Rhino printed with rhino_execute: import Rhino; "
+    "print(Rhino.RhinoApp.CommandHistoryWindowText[-500:]).";
+
+// Fills 'failure' when the folder that would hold 'path' does not exist.
+static bool MissingFolderError(const ON_wString& path, WriteResult& failure)
+{
+    const std::filesystem::path folder =
+        std::filesystem::path(static_cast<const wchar_t*>(path)).parent_path();
+    std::error_code ec;
+    if (folder.empty() || std::filesystem::is_directory(folder, ec))
+        return false;
+
+    const std::string folderName = WideToUtf8(ON_wString(folder.c_str()));
+    failure = OpFailure("folder_not_found",
+        "Nothing was saved: the folder does not exist: " + folderName,
+        "Create that folder or choose a path in an existing folder, then repeat the call.");
+    failure.data["folder"] = folderName;
+    return true;
+}
+
+static WriteResult WriteFailure(const ON_wString& path)
+{
+    return OpFailure("save_failed",
+        "Rhino could not write " + WideToUtf8(path) + ". The folder exists; Rhino gave no reason.",
+        "Check that the path is not a folder, and that the file is not read-only or open in "
+        "another program, or save to a different path.");
+}
+
 // ─── POST /document/open ────────────────────────────────────────────
 
 void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
@@ -103,7 +142,10 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
     }
 
     // Verify file exists before attempting open (benign TOCTOU — Rhino handles missing files gracefully)
-    ON_wString widePath = Utf8ToWide(filePath);
+    // The scripted Open command fails on a path with forward slashes
+    // ('Directory "" does not exist').
+    const ON_wString widePath(std::filesystem::path(
+        static_cast<const wchar_t*>(Utf8ToWide(filePath))).lexically_normal().c_str());
     if (!ON_FileSystem::PathExists(static_cast<const wchar_t*>(widePath)))
     {
         CRookServer::SendError(res, "File not found: " + filePath);
@@ -111,16 +153,15 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
     }
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, filePath]() -> WriteResult
+        [filePath, widePath]() -> WriteResult
     {
-        ON_wString widePath = Utf8ToWide(filePath);
-
         // Capture current doc BEFORE open — used to detect whether open actually changed the doc
         CRhinoDoc* pOldDoc = RhinoApp().ActiveDoc();
         unsigned int oldSn = pOldDoc ? pOldDoc->RuntimeSerialNumber() : 0;
 
         // Mark current doc as unmodified to suppress "Save changes?" dialog,
         // which would block the main thread indefinitely in scripted mode.
+        const bool wasModified = pOldDoc && pOldDoc->IsModified();
         if (pOldDoc)
             pOldDoc->SetModifiedFlag(false);
 
@@ -149,17 +190,16 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         WriteResult wr;
         if (!pNewDoc)
         {
-            wr.success = false;
-            wr.error = "Failed to open file — no active document after RunScript";
+            wr = OpFailure("open_failed",
+                "Rhino has no active document after trying to open " + WideToUtf8(widePath),
+                kReadRhinoMessages);
         }
         else if (pNewDoc->RuntimeSerialNumber() == oldSn && oldSn != 0)
         {
-            // Active doc didn't change — open may have failed (corrupted file, wrong format, etc.)
-            // Report success=false unless the old doc's path matches the requested path
+            // Active doc didn't change. Report failure unless the old doc's path matches the requested path
             // (which would mean the file was already open)
             ON_wString currentPath = pNewDoc->GetPathName();
-            ON_wString requestedPath = Utf8ToWide(filePath);
-            if (currentPath.CompareNoCase(requestedPath) == 0)
+            if (currentPath.CompareNoCase(widePath) == 0)
             {
                 // File was already open — this is fine
                 wr.success = true;
@@ -172,8 +212,13 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
             }
             else
             {
-                wr.success = false;
-                wr.error = "Open command did not change the active document — file may be corrupted or invalid";
+                // The old document is still open, so its unsaved work must still count as unsaved.
+                if (wasModified)
+                    pNewDoc->SetModifiedFlag(true);
+                wr = OpFailure("open_failed",
+                    "Rhino did not open " + WideToUtf8(widePath) + ". The file exists; why Rhino "
+                    "did not open it is not known. The previous document is still active.",
+                    kReadRhinoMessages);
             }
         }
         else
@@ -194,7 +239,7 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
         else
-            CRookServer::SendError(res, result.error);
+            CRookServer::SendErrorData(res, result.data);
     }
     catch (const std::exception& ex)
     {
@@ -241,14 +286,20 @@ void HandleDocumentSave(const httplib::Request& req, httplib::Response& res)
                 throw std::invalid_argument("No path provided and document has no existing path");
         }
 
+        WriteResult failure;
+        if (MissingFolderError(savePath, failure))
+            return failure;
+
         CRhinoFileWriteOptions opts;
         opts.SetFileName(static_cast<const wchar_t*>(savePath));
+        // Without batch mode Rhino shows a failed write in a dialog that blocks it.
+        opts.SetUseBatchMode(true);
 
         if (saveSmall)
             opts.SetIncludeRenderMeshes(false);
 
         if (!pDoc->WriteFile(opts))
-            throw std::runtime_error("Failed to save document");
+            return WriteFailure(savePath);
 
         WriteResult wr;
         wr.success = true;
@@ -263,7 +314,7 @@ void HandleDocumentSave(const httplib::Request& req, httplib::Response& res)
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
         else
-            CRookServer::SendError(res, result.error);
+            CRookServer::SendErrorData(res, result.data);
     }
     catch (const std::exception& ex)
     {
@@ -310,6 +361,10 @@ void HandleDocumentSaveCopy(const httplib::Request& req, httplib::Response& res)
 
         ON_wString copyPath = Utf8ToWide(path);
 
+        WriteResult failure;
+        if (MissingFolderError(copyPath, failure))
+            return failure;
+
         CRhinoFileWriteOptions opts;
         opts.SetFileName(static_cast<const wchar_t*>(copyPath));
         opts.SetUpdateDocumentPath(false);
@@ -317,7 +372,7 @@ void HandleDocumentSaveCopy(const httplib::Request& req, httplib::Response& res)
         // Render meshes: default is included; never SetIncludeRenderMeshes(false) here.
 
         if (!pDoc->WriteFile(opts))
-            throw std::runtime_error("save-copy write failed");
+            return WriteFailure(copyPath);
 
         WriteResult wr;
         wr.success = true;
@@ -338,7 +393,7 @@ void HandleDocumentSaveCopy(const httplib::Request& req, httplib::Response& res)
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
         else
-            CRookServer::SendError(res, result.error);
+            CRookServer::SendErrorData(res, result.data);
     }
     catch (const std::exception& ex)
     {
@@ -368,6 +423,23 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
 
+        // With unsaved changes the scripted command asks "Save changes?", gets no
+        // answer and cancels. Do not answer it here: either answer decides about
+        // the user's work.
+        if (pDoc->IsModified())
+        {
+            const std::string title = WideToUtf8(pDoc->GetTitle());
+            return OpFailure("unsaved_changes",
+                "No new document was created: " +
+                    (title.empty() ? std::string("the current document") : "'" + title + "'") +
+                    " has unsaved changes and is still active.",
+                "Save it with rhino_document_ops {\"action\": \"save\", \"path\": ...}, then repeat "
+                "{\"action\": \"new\"}. Only if the user agrees to lose the changes, mark it "
+                "unmodified first with rhino_execute: import Rhino; "
+                "Rhino.RhinoDoc.ActiveDoc.Modified = False.");
+        }
+        const unsigned int oldSn = pDoc->RuntimeSerialNumber();
+
         // Build the RunScript command
         // _-New _None creates a blank doc; _-New "template.3dm" uses a template
         ON_wString script;
@@ -391,6 +463,16 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
         // After RunScript, the active doc may have changed
         CRhinoDoc* pNewDoc = RhinoApp().ActiveDoc();
 
+        if (pNewDoc && pNewDoc->RuntimeSerialNumber() == oldSn)
+        {
+            return OpFailure("new_document_failed",
+                "Rhino did not create a new document; the previous one is still active. "
+                "The cause is not known." +
+                    (templateName.empty() ? std::string()
+                                          : " Check that the template '" + templateName + "' exists."),
+                kReadRhinoMessages);
+        }
+
         WriteResult wr;
         wr.success = true;
         if (pNewDoc)
@@ -413,7 +495,7 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
         if (result.success)
             CRookServer::SendSuccess(res, result.data);
         else
-            CRookServer::SendError(res, result.error);
+            CRookServer::SendErrorData(res, result.data);
     }
     catch (const std::exception& ex)
     {

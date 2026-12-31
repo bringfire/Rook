@@ -12,7 +12,7 @@ import pytest
 
 from rook import artifacts, work_units, linked_blocks as lb
 from rook.server import _mcp_tool_executor
-from .conftest import fresh_document  # noqa: F401
+from .conftest import fresh_document, reset_document  # noqa: F401
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
 
@@ -55,7 +55,7 @@ async def test_execute_linked_block_contract_end_to_end(fresh_document):
         # source doc
         await _save_box_source(src)
         # target doc (separate content), saved so it has a path
-        await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        await reset_document()
         await _mcp_tool_executor("rhino_create",
             {"type": "BOX", "corner1": [5, 5, 0], "corner2": [6, 6, 1], "name": "tgtbox"})
         st = await _mcp_tool_executor("rhino_document_ops", {"action": "save", "path": tgt})
