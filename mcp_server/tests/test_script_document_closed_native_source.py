@@ -118,7 +118,7 @@ def test_the_undo_record_finds_its_document_again() -> None:
     assert 'ScriptUndoRecord undo(*pDoc, L"Execute Script");' in route
     end = _squeezed(_function(COMMAND, "~ScriptUndoRecord()"))
     assert "CRhinoDoc::FromRuntimeSerialNumber(m_docSn)" in end
-    assert "pDoc->EndUndoRecord(m_recordSn)" in end
+    assert "if (m_recordSn > 0 && pDoc) pDoc->EndUndoRecord(m_recordSn);" in end
 
 
 def test_a_command_that_replaced_the_document_had_an_effect() -> None:
