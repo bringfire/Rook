@@ -207,3 +207,21 @@ async def test_error_cls_is_respected(tmp_path):
             fake, root, root / "prepared.3dm", port=None,
             error_cls=CustomWorkerError, mode="require_fresh"),
         "document_not_saved", CustomWorkerError)
+
+
+async def test_only_changes_in_the_packages_own_copies_are_discarded(tmp_path):
+    root = tmp_path / "take"
+    root.mkdir()
+    for name in ("scene.3dm", "prepared.3dm"):
+        (root / name).write_bytes(b"")
+
+    async def open_from(initial_path):
+        fake = make_fake_native(initial_path=str(initial_path))
+        await dwc.open_package_document(
+            fake, root, root / "scene.3dm", port=None,
+            error_cls=dwc.DirectorWorkerError, mode="require_fresh")
+        return [data for endpoint, _, data in fake.state["calls"] if endpoint == "/document/open"]
+
+    assert await open_from(LIVE_DOC_PATH) == [{"path": str(root / "scene.3dm")}]
+    assert await open_from(root / "prepared.3dm") == [
+        {"path": str(root / "scene.3dm"), "discardChanges": True}]

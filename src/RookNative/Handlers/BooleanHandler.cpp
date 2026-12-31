@@ -2,22 +2,265 @@
 //
 // POST /boolean — Boolean union, difference, intersection, or split
 //
-// Uses RunScript with ObjectDiffTracker to capture results.
-// This is more reliable than direct C++ SDK boolean functions, which
-// have tricky memory ownership and uncertain signatures across SDK versions.
+// Uses the SDK boolean functions, not the scripted commands. Rhino remembers a
+// command's DeleteInput option, so scripting one changes what the user's own
+// next boolean does.
 
 #include "stdafx.h"
 #include "Handlers/BooleanHandler.h"
 #include "Infrastructure/UndoScope.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/WriteResult.h"
-#include "Infrastructure/ObjectDiffTracker.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
+#include <memory>
+
 namespace Rook {
 namespace Handlers {
+
+namespace {
+
+struct BooleanInput
+{
+    ON_UUID id = ON_nil_uuid;
+    const CRhinoObject* object = nullptr;
+    const ON_Brep* brep = nullptr;
+    std::unique_ptr<ON_Brep> converted;  // the brep form of an extrusion
+};
+
+using BrepPieces = std::vector<std::unique_ptr<ON_Brep>>;
+
+std::vector<BooleanInput> ReadInputs(CRhinoDoc* pDoc, const std::vector<ON_UUID>& ids)
+{
+    std::vector<BooleanInput> inputs;
+    for (const auto& id : ids)
+    {
+        for (const auto& earlier : inputs)
+        {
+            if (ON_UuidCompare(earlier.id, id) == 0)
+                throw std::invalid_argument("Object listed twice: " + UuidToString(id));
+        }
+
+        BooleanInput input;
+        input.id = id;
+        input.object = pDoc->LookupObject(id);
+        if (!input.object || input.object->IsDeleted())
+            throw std::invalid_argument("Object not found: " + UuidToString(id));
+
+        const ON_Geometry* geometry = input.object->Geometry();
+        input.brep = ON_Brep::Cast(geometry);
+        if (const ON_Extrusion* extrusion = ON_Extrusion::Cast(geometry))
+        {
+            input.converted.reset(extrusion->BrepForm(nullptr));
+            input.brep = input.converted.get();
+        }
+        if (!input.brep)
+            throw std::invalid_argument("Object " + UuidToString(id) +
+                " is not a Brep or Extrusion (type: " +
+                ObjectTypeToString(input.object->ObjectType()) + ")");
+        inputs.push_back(std::move(input));
+    }
+    return inputs;
+}
+
+bool BoxesMeet(const ON_Brep& a, const ON_Brep& b, double tolerance)
+{
+    const ON_BoundingBox boxA = a.BoundingBox();
+    const ON_BoundingBox boxB = b.BoundingBox();
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (boxA.m_min[axis] > boxB.m_max[axis] + tolerance ||
+            boxB.m_min[axis] > boxA.m_max[axis] + tolerance)
+            return false;
+    }
+    return true;
+}
+
+// The inputs that can take part. Rhino's commands leave the others alone, but
+// the SDK functions return copies of them.
+std::vector<size_t> InputsInReach(const std::vector<BooleanInput>& inputs, bool isUnion, double tolerance)
+{
+    std::vector<size_t> inReach;
+    for (size_t i = 0; i < inputs.size(); ++i)
+    {
+        for (size_t j = 0; j < inputs.size(); ++j)
+        {
+            // Apart from a union, only meeting the target counts.
+            if (i == j || (!isUnion && i != 0 && j != 0))
+                continue;
+            if (BoxesMeet(*inputs[i].brep, *inputs[j].brep, tolerance))
+            {
+                inReach.push_back(i);
+                break;
+            }
+        }
+    }
+    return inReach;
+}
+
+// Empty when the inputs do not meet or Rhino cannot compute the result.
+BrepPieces ComputeBoolean(const std::string& operation, const std::vector<BooleanInput>& inputs,
+                          const std::vector<size_t>& inReach, double tolerance)
+{
+    const bool isUnion = IEquals(operation, "union");
+    ON_SimpleArray<const ON_Brep*> first;
+    ON_SimpleArray<const ON_Brep*> second;
+    for (size_t index : inReach)
+        (isUnion || index == 0 ? first : second).Append(inputs[index].brep);
+
+    // Non-manifold inputs are used too: left out, they would be missing from
+    // the result without a word.
+    const bool manifoldOnly = false;
+    bool met = false;
+    bool ok = false;
+    ON_SimpleArray<ON_Brep*> output;
+    ON_SimpleArray<int> inputIndexForOutput;
+    if (isUnion)
+        ok = RhinoBooleanUnion(first, tolerance, &met, output, manifoldOnly);
+    else if (IEquals(operation, "difference"))
+        ok = RhinoBooleanDifference(first, second, tolerance, &met, output, inputIndexForOutput, manifoldOnly);
+    else if (IEquals(operation, "intersection"))
+        ok = RhinoBooleanIntersection(first, second, tolerance, &met, output, manifoldOnly);
+    else
+    {
+        ok = RhinoBooleanSplit(first, second, tolerance, output);
+    }
+
+    BrepPieces pieces;
+    for (int i = 0; i < output.Count(); ++i)
+    {
+        std::unique_ptr<ON_Brep> piece(output[i]);
+        // Where faces lie in one plane, a split also returns breps without any faces.
+        if (piece && piece->m_F.Count() > 0)
+            pieces.push_back(std::move(piece));
+    }
+    if (IEquals(operation, "split"))
+        met = pieces.size() > 1;
+    if (!ok || !met)
+        pieces.clear();
+    return pieces;
+}
+
+// True if part of 'piece' comes from 'input': the ends of every edge a boolean
+// makes lie on both inputs that made it.
+bool ShowsInput(const ON_Brep& piece, const ON_Brep& input, double tolerance)
+{
+    ON_BoundingBox box = input.BoundingBox();
+    box.Expand(ON_3dVector(2.0 * tolerance, 2.0 * tolerance, 2.0 * tolerance));
+    for (int i = 0; i < piece.m_V.Count(); ++i)
+    {
+        const ON_3dPoint point = piece.m_V[i].Point();
+        ON_COMPONENT_INDEX component;
+        double s = 0.0;
+        double t = 0.0;
+        if (box.IsPointIn(point) &&
+            RhinoBrepClosestPoint(input, point, &component, &s, &t, nullptr, 2.0 * tolerance))
+            return true;
+    }
+    return false;
+}
+
+bool SurfacesMeet(const ON_Brep& a, const ON_Brep& b, double tolerance)
+{
+    ON_SimpleArray<ON_Curve*> curves;
+    ON_3dPointArray points;
+    RhinoIntersectBreps(a, b, tolerance, false, curves, &points);
+    const bool meet = curves.Count() > 0 || points.Count() > 0;
+    for (int i = 0; i < curves.Count(); ++i)
+        delete curves[i];
+    return meet;
+}
+
+// The inputs that the result replaces. A split keeps its cutters. A tool that
+// did not touch the target stays too.
+std::vector<const BooleanInput*> InputsUsedUp(const std::string& operation,
+    const std::vector<BooleanInput>& inputs, const std::vector<size_t>& inReach,
+    const BrepPieces& pieces, double tolerance)
+{
+    const bool isUnion = IEquals(operation, "union");
+    const bool isSplit = IEquals(operation, "split");
+    std::vector<const BooleanInput*> usedUp;
+    for (size_t index : inReach)
+    {
+        bool isUsedUp = isUnion || index == 0;
+        if (!isUsedUp && !isSplit)
+        {
+            for (const auto& piece : pieces)
+                isUsedUp = isUsedUp || ShowsInput(*piece, *inputs[index].brep, tolerance);
+            isUsedUp = isUsedUp || SurfacesMeet(*inputs[0].brep, *inputs[index].brep, tolerance);
+        }
+        if (isUsedUp)
+            usedUp.push_back(&inputs[index]);
+    }
+    return usedUp;
+}
+
+// Adds the pieces and deletes what they replace. If either fails, everything
+// is put back and this throws.
+std::vector<ON_UUID> CommitBoolean(CRhinoDoc* pDoc, const std::string& operation,
+    const std::vector<BooleanInput>& inputs, const std::vector<size_t>& inReach,
+    const BrepPieces& pieces, const std::vector<const BooleanInput*>& toDelete, double tolerance)
+{
+    // The target gives its layer, name and other attributes to the result, as
+    // in Rhino. Pieces of a union or intersection can come from other inputs.
+    const bool fromTarget = IEquals(operation, "difference") || IEquals(operation, "split");
+
+    UndoScope undo(pDoc, L"Boolean");
+    std::vector<ON_UUID> added;
+    std::vector<const CRhinoObject*> deleted;
+    std::string failure;
+    for (const auto& piece : pieces)
+    {
+        size_t source = inReach.front();
+        for (size_t index : inReach)
+        {
+            if (fromTarget)
+                break;
+            if (ShowsInput(*piece, *inputs[index].brep, tolerance))
+            {
+                source = index;
+                break;
+            }
+        }
+        ON_3dmObjectAttributes attributes = inputs[source].object->Attributes();
+        attributes.m_uuid = ON_nil_uuid;
+        const CRhinoBrepObject* object = pDoc->AddBrepObject(*piece, &attributes);
+        if (!object)
+        {
+            failure = "Rhino did not accept the result";
+            break;
+        }
+        added.push_back(object->Attributes().m_uuid);
+    }
+    for (const BooleanInput* input : toDelete)
+    {
+        if (!failure.empty())
+            break;
+        if (pDoc->DeleteObject(CRhinoObjRef(input->object), true))
+            deleted.push_back(input->object);
+        else
+            failure = "Rhino did not delete input " + UuidToString(input->id);
+    }
+    if (failure.empty())
+        return added;
+
+    bool restored = true;
+    for (const CRhinoObject* object : deleted)
+        restored = pDoc->UndeleteObject(object) && restored;
+    for (const auto& id : added)
+    {
+        const CRhinoObject* object = pDoc->LookupObject(id);
+        restored = object && pDoc->DeleteObject(CRhinoObjRef(object), true) && restored;
+    }
+    pDoc->Redraw();
+    throw std::runtime_error("Boolean " + operation + " failed: " + failure + (restored
+        ? ". The objects are as they were, but what was undone before can no longer be redone"
+        : ". The document could NOT be fully restored. Check its objects before going on"));
+}
+
+} // namespace
 
 // ─── POST /boolean ──────────────────────────────────────────────────
 
@@ -94,128 +337,60 @@ void HandleBoolean(const httplib::Request& req, httplib::Response& res)
         [docSn, operation, ids = std::move(ids), keepOriginals]() -> WriteResult
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
-        UndoScope undo(pDoc, L"Boolean");
+        const double tolerance = pDoc->AbsoluteTolerance();
+        const std::vector<BooleanInput> inputs = ReadInputs(pDoc, ids);
 
-        // Validate all objects exist and are brep-like
-        for (const auto& uuid : ids)
-        {
-            const CRhinoObject* obj = pDoc->LookupObject(uuid);
-            if (!obj)
-                throw std::invalid_argument("Object not found: " + UuidToString(uuid));
-
-            const ON_Geometry* geom = obj->Geometry();
-            if (!ON_Brep::Cast(geom) && !ON_Extrusion::Cast(geom))
-                throw std::invalid_argument("Object " + UuidToString(uuid) +
-                    " is not a Brep or Extrusion (type: " + ObjectTypeToString(obj->ObjectType()) + ")");
-        }
-
-        // Deselect all
-        CRhinoObjectIterator clearIt(*pDoc,
-            CRhinoObjectIterator::normal_or_locked_objects,
-            CRhinoObjectIterator::active_objects);
-        for (const CRhinoObject* obj = clearIt.First(); obj; obj = clearIt.Next())
-            const_cast<CRhinoObject*>(obj)->Select(false);
-
-        // To keep the inputs, run the command on copies. Rhino remembers its
-        // DeleteInput option between runs, so passing _No would also change
-        // what the user's own next boolean does.
-        std::vector<ON_UUID> operands = ids;
-        auto deleteCopies = [&]()
-        {
-            if (!keepOriginals)
-                return;
-            for (const auto& uuid : operands)
-            {
-                const CRhinoObject* copy = pDoc->LookupObject(uuid);
-                if (copy && !copy->IsDeleted())
-                    pDoc->DeleteObject(CRhinoObjRef(copy));
-            }
-        };
-        if (keepOriginals)
-        {
-            operands.clear();
-            for (const auto& uuid : ids)
-            {
-                const CRhinoObject* copy = pDoc->TransformObject(
-                    pDoc->LookupObject(uuid), ON_Xform::IdentityTransformation, true, false, false);
-                if (!copy)
-                {
-                    deleteCopies();
-                    throw std::runtime_error("Could not copy object " + UuidToString(uuid) +
-                        " to keep the original. It may be locked or on a locked layer. "
-                        "Nothing was changed.");
-                }
-                operands.push_back(copy->Attributes().m_uuid);
-            }
-        }
-
-        // Build the boolean command string. DeleteInput is always given, because
-        // the remembered value may be No.
-        // Union takes a single set. Difference, intersection, and split take two:
-        //   Set 1 = target (first), Set 2 = cutters (the rest).
-        //   Keep everything deselected and pass explicit _SelId prompts
-        //   so Set 1 and Set 2 are delimited unambiguously.
-        const bool isUnion = IEquals(operation, "union");
-        ON_wString command;
-        if (isUnion)
-            command = L"_-BooleanUnion _DeleteInput=_Yes";
-        else if (IEquals(operation, "difference"))
-            command = L"_-BooleanDifference _DeleteInput=_Yes _DeleteCutters=_Yes";
-        else if (IEquals(operation, "intersection"))
-            command = L"_-BooleanIntersection _DeleteInput=_Yes";
-        else if (IEquals(operation, "split"))
-            command = L"_-BooleanSplit _DeleteInput=_Yes";
-
-        for (size_t i = 0; i < operands.size(); ++i)
-        {
-            command += L" _SelId ";
-            command += Utf8ToWide(UuidToString(operands[i]));
-            if (i == 0 && !isUnion)
-                command += L" _Enter";
-        }
-        command += L" _Enter";
-
-        // Track new objects
-        ObjectDiffTracker tracker(pDoc);
-
-        RhinoApp().RunScript(pDoc->RuntimeSerialNumber(),
-            static_cast<const wchar_t*>(command), 0);
-
-        std::vector<ON_UUID> newIds = tracker.GetNewObjects();
-        deleteCopies();
-
-        // Read from the document whether originals were deleted
-        bool deletedOriginals = false;
-        for (const auto& uuid : ids)
-        {
-            const CRhinoObject* obj = pDoc->LookupObject(uuid);
-            if (!obj || obj->IsDeleted())
-            {
-                deletedOriginals = true;
-                break;
-            }
-        }
+        const std::vector<size_t> inReach =
+            InputsInReach(inputs, IEquals(operation, "union"), tolerance);
+        BrepPieces pieces;
+        if (inReach.size() > 1)
+            pieces = ComputeBoolean(operation, inputs, inReach, tolerance);
 
         WriteResult wr;
-        if (newIds.empty() && !deletedOriginals)
+        if (pieces.empty())
         {
             wr.success = false;
-            wr.data["error"] = "Boolean " + operation + " produced no results. "
-                "Objects may not overlap or may not be valid solids.";
+            wr.data["error"] = "Boolean " + operation + " produced no results. Nothing was changed. "
+                "The surfaces may not meet (one object may lie entirely inside another), "
+                "or an object may not be a valid solid.";
             wr.data["operation"] = operation;
             wr.data["inputCount"] = static_cast<int>(ids.size());
             return wr;
         }
 
+        std::vector<const BooleanInput*> toDelete;
+        if (!keepOriginals)
+            toDelete = InputsUsedUp(operation, inputs, inReach, pieces, tolerance);
+        for (const BooleanInput* input : toDelete)
+        {
+            if (!input->object->IsNormal() || input->object->IsReference())
+                throw std::invalid_argument("Cannot delete input " + UuidToString(input->id) +
+                    ": it is locked, hidden, on a locked or hidden layer, or reference geometry. "
+                    "Nothing was changed. Unlock or show it, or send deleteInputs: false.");
+        }
+
+        const std::vector<ON_UUID> newIds =
+            CommitBoolean(pDoc, operation, inputs, inReach, pieces, toDelete, tolerance);
+
         nlohmann::json resultIds = nlohmann::json::array();
         for (const auto& uuid : newIds)
             resultIds.push_back(UuidToString(uuid));
+
+        // Read from the document which inputs are still there.
+        nlohmann::json remainingInputIds = nlohmann::json::array();
+        for (const auto& uuid : ids)
+        {
+            const CRhinoObject* obj = pDoc->LookupObject(uuid);
+            if (obj && !obj->IsDeleted())
+                remainingInputIds.push_back(UuidToString(uuid));
+        }
 
         wr.success = true;
         wr.data["operation"] = operation;
         wr.data["resultCount"] = static_cast<int>(newIds.size());
         wr.data["resultIds"] = std::move(resultIds);
-        wr.data["deletedOriginals"] = deletedOriginals;
+        wr.data["deletedOriginals"] = remainingInputIds.size() < ids.size();
+        wr.data["remainingInputIds"] = std::move(remainingInputIds);
         wr.data["inputCount"] = static_cast<int>(ids.size());
 
         pDoc->Redraw();

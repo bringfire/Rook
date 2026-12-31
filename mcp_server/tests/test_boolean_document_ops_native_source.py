@@ -1,12 +1,15 @@
 """Source-level guards for ``rhino_boolean`` and ``rhino_document_ops``.
 
-Four faults seen with Rook 1.9.1 in Rhino 8 and 9:
+Faults seen with Rook 1.9.1 in Rhino 8 and 9:
 
 - ``rhino_boolean`` ignored the documented ``deleteInputs``, and
   ``keepOriginals: true`` deleted the inputs while reporting it had not.
 - document ``new`` reported success when Rhino stayed on a modified document.
 - document ``open`` failed on forward slashes and blamed a corrupted file.
 - document ``save`` into a missing folder raised a dialog that blocks Rhino.
+
+A review then found that document ``open`` silently discarded unsaved changes,
+and that a boolean changed Rhino's remembered DeleteInput setting.
 
 The native plug-in only runs inside Rhino, so these tests pin the code that
 prevents this. The behavioural counterparts are in
@@ -48,38 +51,38 @@ def test_boolean_reads_the_documented_field_and_the_older_one() -> None:
     assert '"keepOriginals"' in handler
 
 
-def test_boolean_sets_delete_input_on_every_command() -> None:
-    """Rhino remembers DeleteInput between runs, so its default cannot be relied on."""
-    handler = _boolean()
-    commands = re.findall(r'L"(_-Boolean\w+[^"]*)"', handler)
+def test_boolean_leaves_rhinos_command_settings_alone() -> None:
+    """Rhino remembers a scripted DeleteInput for the user's own next boolean."""
+    source = _code(_read(BOOLEAN))
 
-    assert sorted(command.split()[0] for command in commands) == [
-        "_-BooleanDifference",
-        "_-BooleanIntersection",
-        "_-BooleanSplit",
-        "_-BooleanUnion",
-    ]
-    for command in commands:
-        assert "_DeleteInput=_Yes" in command, command
-    difference = next(c for c in commands if c.startswith("_-BooleanDifference"))
-    assert "_DeleteCutters=_Yes" in difference
+    assert "RunScript(" not in source
+    for operation in ("Union", "Difference", "Intersection", "Split"):
+        assert f"RhinoBoolean{operation}(" in source
 
 
-def test_boolean_keeps_inputs_by_working_on_copies() -> None:
+def test_boolean_computes_and_checks_before_it_changes_the_document() -> None:
+    """Opening an undo record, even one that is undone, clears what can be redone."""
     handler = _boolean()
 
-    copy = handler.index("TransformObject(")
-    run = handler.index("RunScript(")
-    assert "ON_Xform::IdentityTransformation" in handler[copy:run]
-    # Copies the command leaves behind are removed again.
-    assert "DeleteObject(" in handler
-    assert "deleteCopies();" in handler[run:]
+    compute, check, commit = (
+        handler.index(step) for step in ("ComputeBoolean(", "IsNormal()", "CommitBoolean(")
+    )
+    assert compute < check < commit
+    assert "UndoScope" not in handler
+    assert "UndoScope" in _extract_function(_read(BOOLEAN), "std::vector<ON_UUID> CommitBoolean(")
+
+
+def test_boolean_does_not_touch_the_selection() -> None:
+    source = _code(_read(BOOLEAN))
+
+    assert "Select(" not in source
 
 
 def test_boolean_reports_deletion_from_the_document_not_from_the_request() -> None:
     handler = _boolean()
 
-    assert "if (!keepOriginals)" not in handler[handler.index("RunScript(") :]
+    assert "keepOriginals" not in handler[handler.index("CommitBoolean(") :]
+    assert '"remainingInputIds"' in handler
 
 
 def test_boolean_accepts_target_and_tools() -> None:
@@ -95,8 +98,7 @@ def test_boolean_accepts_target_and_tools() -> None:
 def test_new_refuses_unsaved_work_before_running_the_command() -> None:
     handler = _document_op("New")
 
-    assert handler.index("IsModified()") < handler.index("RunScript(")
-    assert '"unsaved_changes"' in handler
+    assert handler.index("return UnsavedChanges(") < handler.index("RunScript(")
     assert "SetModifiedFlag" not in handler
 
 
@@ -121,11 +123,26 @@ def test_open_does_not_blame_the_file_when_the_cause_is_unknown() -> None:
     assert '"open_failed"' in handler
 
 
-def test_failed_open_leaves_unsaved_work_marked_as_unsaved() -> None:
+def test_open_refuses_unsaved_work_before_touching_it() -> None:
     handler = _document_op("Open")
 
-    assert "SetModifiedFlag(false)" in handler
-    assert "SetModifiedFlag(true)" in handler[handler.index("RunScript(") :]
+    refuse = handler.index("if (wasModified && !discardChanges)\n            return UnsavedChanges(")
+    assert refuse < handler.index("SetModifiedFlag(false)") < handler.index("RunScript(")
+
+
+def test_failed_open_leaves_unsaved_work_marked_as_unsaved() -> None:
+    handler = _document_op("Open")
+    failed = handler[handler.index("RunScript(") :]
+
+    assert "if (wasModified)\n                    pNewDoc->SetModifiedFlag(true);" in failed
+
+
+def test_new_does_not_report_success_without_a_document() -> None:
+    handler = _document_op("New")
+    after = handler[handler.index("RunScript(") :]
+
+    assert "if (!pNewDoc)\n        {\n            return OpFailure(" in after
+    assert '"Untitled"' not in after
 
 
 @pytest.mark.parametrize("name", ["Save", "SaveCopy"])
@@ -133,10 +150,17 @@ def test_saves_check_the_folder_and_cannot_raise_a_dialog(name: str) -> None:
     handler = _document_op(name)
     write = handler.index("WriteFile(")
 
-    assert "MissingFolderError(" in handler[:write]
+    assert "NoFolderFor(" in handler[:write]
     assert "SetUseBatchMode(true)" in handler[:write]
-    assert "WriteFailure(" in handler[write:]
-    assert '"save_failed"' in _extract_function(_read(DOCUMENT_OPS), "WriteResult WriteFailure(")
+    assert "WriteFile(opts, written)" in handler
+    assert ", written);" in handler[handler.index("WriteFailure(") :]
+
+
+def test_save_failure_passes_on_rhinos_reason() -> None:
+    failure = _extract_function(_read(DOCUMENT_OPS), "WriteResult WriteFailure(")
+
+    assert "WriteFailedReasonDescription()" in failure
+    assert '"save_failed"' in failure
 
 
 # --- The Python tools ---------------------------------------------------------

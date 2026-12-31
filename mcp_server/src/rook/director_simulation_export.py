@@ -482,6 +482,7 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
             "save the live document before rendering",
         )
 
+    package_root = None
     try:
         precomputed = args.get("precomputed_harvest")
         if precomputed is not None:
@@ -607,7 +608,12 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
             "capture": capture_result["passes"][0],
         }
     finally:
-        await call_native("/document/open", "POST", {"path": original_path})
+        request: dict[str, Any] = {"path": original_path}
+        live = (await call_native("/document", "GET")).get("data") or {}
+        # Capture leaves changes in the package's own copy. Only those may go.
+        if package_root and live.get("path") and Path(package_root) in Path(live["path"]).parents:
+            request["discardChanges"] = True
+        await call_native("/document/open", "POST", request)
 
 
 def _normalize_harvest(harvest: dict[str, Any]) -> tuple[list[str], list[list[float]], list[dict[str, Any]]]:

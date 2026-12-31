@@ -95,29 +95,62 @@ static const char* const kReadRhinoMessages =
     "Read what Rhino printed with rhino_execute: import Rhino; "
     "print(Rhino.RhinoApp.CommandHistoryWindowText[-500:]).";
 
-// Fills 'failure' when the folder that would hold 'path' does not exist.
-static bool MissingFolderError(const ON_wString& path, WriteResult& failure)
+// 'nothingDone' names what did not happen, 'repeat' the call to make again.
+static WriteResult UnsavedChanges(CRhinoDoc* pDoc, const std::string& nothingDone,
+                                  const std::string& repeat)
+{
+    const std::string title = WideToUtf8(pDoc->GetTitle());
+    return OpFailure("unsaved_changes",
+        nothingDone + ": " + (title.empty() ? std::string("the current document") : "'" + title + "'") +
+            " has unsaved changes and is still active.",
+        "Save it with rhino_document_ops {\"action\": \"save\", \"path\": ...}, then repeat " +
+            repeat + ". Only if the user agrees to lose the changes, mark it "
+            "unmodified first with rhino_execute: import Rhino; "
+            "Rhino.RhinoDoc.ActiveDoc.Modified = False.");
+}
+
+// Fills 'failure' when there is no folder that could hold 'path'. A folder that
+// cannot be checked is left for Rhino to try.
+static bool NoFolderFor(const ON_wString& path, WriteResult& failure)
 {
     const std::filesystem::path folder =
         std::filesystem::path(static_cast<const wchar_t*>(path)).parent_path();
-    std::error_code ec;
-    if (folder.empty() || std::filesystem::is_directory(folder, ec))
+    if (folder.empty())
         return false;
 
+    std::error_code ec;
+    const std::filesystem::file_type type = std::filesystem::status(folder, ec).type();
     const std::string folderName = WideToUtf8(ON_wString(folder.c_str()));
-    failure = OpFailure("folder_not_found",
-        "Nothing was saved: the folder does not exist: " + folderName,
-        "Create that folder or choose a path in an existing folder, then repeat the call.");
+    if (type == std::filesystem::file_type::not_found)
+    {
+        failure = OpFailure("folder_not_found",
+            "Nothing was saved: the folder does not exist: " + folderName,
+            "Create that folder or choose a path in an existing folder, then repeat the call.");
+    }
+    else if (type == std::filesystem::file_type::regular)
+    {
+        failure = OpFailure("not_a_folder",
+            "Nothing was saved: this is a file, not a folder: " + folderName,
+            "Choose a path in an existing folder, then repeat the call.");
+    }
+    else
+        return false;
+
     failure.data["folder"] = folderName;
     return true;
 }
 
-static WriteResult WriteFailure(const ON_wString& path)
+static WriteResult WriteFailure(const ON_wString& path, const CRhinoFileWriteOptions& written)
 {
-    return OpFailure("save_failed",
-        "Rhino could not write " + WideToUtf8(path) + ". The folder exists; Rhino gave no reason.",
+    const wchar_t* reason = written.WriteFailedReasonDescription();
+    const std::string reasonText = reason ? WideToUtf8(ON_wString(reason)) : std::string();
+    WriteResult wr = OpFailure("save_failed",
+        "Rhino could not write " + WideToUtf8(path) + ". " +
+            (reasonText.empty() ? std::string("Rhino gave no reason.") : "Rhino's reason: " + reasonText),
         "Check that the path is not a folder, and that the file is not read-only or open in "
         "another program, or save to a different path.");
+    wr.data["reasonCode"] = written.WriteFailedReason();
+    return wr;
 }
 
 // ─── POST /document/open ────────────────────────────────────────────
@@ -141,6 +174,14 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
+    // For callers that own the active document, such as a scratch copy they made.
+    if (body.contains("discardChanges") && !body["discardChanges"].is_boolean())
+    {
+        CRookServer::SendError(res, "'discardChanges' must be true or false");
+        return;
+    }
+    const bool discardChanges = body.value("discardChanges", false);
+
     // Verify file exists before attempting open (benign TOCTOU — Rhino handles missing files gracefully)
     // The scripted Open command fails on a path with forward slashes
     // ('Directory "" does not exist').
@@ -153,16 +194,19 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
     }
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [filePath, widePath]() -> WriteResult
+        [filePath, widePath, discardChanges]() -> WriteResult
     {
         // Capture current doc BEFORE open — used to detect whether open actually changed the doc
         CRhinoDoc* pOldDoc = RhinoApp().ActiveDoc();
         unsigned int oldSn = pOldDoc ? pOldDoc->RuntimeSerialNumber() : 0;
 
-        // Mark current doc as unmodified to suppress "Save changes?" dialog,
-        // which would block the main thread indefinitely in scripted mode.
+        // Opening replaces the current document, also when it is the same file.
         const bool wasModified = pOldDoc && pOldDoc->IsModified();
-        if (pOldDoc)
+        if (wasModified && !discardChanges)
+            return UnsavedChanges(pOldDoc, "No file was opened", "this call");
+
+        // Without this Rhino asks "Save changes?" and gets no answer.
+        if (wasModified)
             pOldDoc->SetModifiedFlag(false);
 
         // _-Open in scripted mode opens the file without the file-selection dialog
@@ -287,7 +331,7 @@ void HandleDocumentSave(const httplib::Request& req, httplib::Response& res)
         }
 
         WriteResult failure;
-        if (MissingFolderError(savePath, failure))
+        if (NoFolderFor(savePath, failure))
             return failure;
 
         CRhinoFileWriteOptions opts;
@@ -298,8 +342,9 @@ void HandleDocumentSave(const httplib::Request& req, httplib::Response& res)
         if (saveSmall)
             opts.SetIncludeRenderMeshes(false);
 
-        if (!pDoc->WriteFile(opts))
-            return WriteFailure(savePath);
+        CRhinoFileWriteOptions written;
+        if (!pDoc->WriteFile(opts, written))
+            return WriteFailure(savePath, written);
 
         WriteResult wr;
         wr.success = true;
@@ -362,7 +407,7 @@ void HandleDocumentSaveCopy(const httplib::Request& req, httplib::Response& res)
         ON_wString copyPath = Utf8ToWide(path);
 
         WriteResult failure;
-        if (MissingFolderError(copyPath, failure))
+        if (NoFolderFor(copyPath, failure))
             return failure;
 
         CRhinoFileWriteOptions opts;
@@ -371,8 +416,9 @@ void HandleDocumentSaveCopy(const httplib::Request& req, httplib::Response& res)
         opts.SetUseBatchMode(true);
         // Render meshes: default is included; never SetIncludeRenderMeshes(false) here.
 
-        if (!pDoc->WriteFile(opts))
-            return WriteFailure(copyPath);
+        CRhinoFileWriteOptions written;
+        if (!pDoc->WriteFile(opts, written))
+            return WriteFailure(copyPath, written);
 
         WriteResult wr;
         wr.success = true;
@@ -428,15 +474,7 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
         // the user's work.
         if (pDoc->IsModified())
         {
-            const std::string title = WideToUtf8(pDoc->GetTitle());
-            return OpFailure("unsaved_changes",
-                "No new document was created: " +
-                    (title.empty() ? std::string("the current document") : "'" + title + "'") +
-                    " has unsaved changes and is still active.",
-                "Save it with rhino_document_ops {\"action\": \"save\", \"path\": ...}, then repeat "
-                "{\"action\": \"new\"}. Only if the user agrees to lose the changes, mark it "
-                "unmodified first with rhino_execute: import Rhino; "
-                "Rhino.RhinoDoc.ActiveDoc.Modified = False.");
+            return UnsavedChanges(pDoc, "No new document was created", "{\"action\": \"new\"}");
         }
         const unsigned int oldSn = pDoc->RuntimeSerialNumber();
 
@@ -463,7 +501,13 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
         // After RunScript, the active doc may have changed
         CRhinoDoc* pNewDoc = RhinoApp().ActiveDoc();
 
-        if (pNewDoc && pNewDoc->RuntimeSerialNumber() == oldSn)
+        if (!pNewDoc)
+        {
+            return OpFailure("new_document_failed",
+                "Rhino has no active document after trying to create a new one.",
+                kReadRhinoMessages);
+        }
+        if (pNewDoc->RuntimeSerialNumber() == oldSn)
         {
             return OpFailure("new_document_failed",
                 "Rhino did not create a new document; the previous one is still active. "
@@ -475,17 +519,9 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
 
         WriteResult wr;
         wr.success = true;
-        if (pNewDoc)
-        {
-            wr.data["name"] = WideToUtf8(pNewDoc->GetTitle());
-            const ON_3dmUnitsAndTolerances& ut = pNewDoc->Properties().ModelUnitsAndTolerances();
-            wr.data["units"] = WideToUtf8(ut.m_unit_system.ToString());
-        }
-        else
-        {
-            wr.data["name"] = "Untitled";
-            wr.data["units"] = "Unknown";
-        }
+        wr.data["name"] = WideToUtf8(pNewDoc->GetTitle());
+        const ON_3dmUnitsAndTolerances& ut = pNewDoc->Properties().ModelUnitsAndTolerances();
+        wr.data["units"] = WideToUtf8(ut.m_unit_system.ToString());
         return wr;
     });
 

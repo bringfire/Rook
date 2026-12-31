@@ -119,7 +119,8 @@ async def _delete_block(name: str) -> None:
 
 async def _restore_and_cleanup(original_path: str, block_names: list[str],
                                before_count: int | None) -> None:
-    restore = await _post("/document/open", {"path": original_path})
+    restore = await _post(
+        "/document/open", {"path": original_path, "discardChanges": True})
     assert restore.get("success"), restore
     after_open = await _doc()
     assert (after_open.get("path") or "").lower() == original_path.lower()

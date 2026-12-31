@@ -1078,8 +1078,8 @@ Types:
             description="""Perform document operations using an action parameter. The operation alias is also accepted.
 
 Available actions:
-- open: Open an existing .3dm file (requires 'path' parameter). Returns document name, units, object count.
-- new: Create a new blank document
+- open: Open an existing .3dm file (requires 'path' parameter). Returns document name, units, object count. Refused with errorCode 'unsaved_changes' when the current document has unsaved changes, also when it is the same file.
+- new: Create a new blank document. Refused in the same way.
 - save: Save the document to a file (requires 'path' parameter, optional 'small': true for SaveSmall without render meshes)
 - save_copy: Write the active document to a target path WITHOUT retargeting the document, changing its modified flag, or touching its undo stack (requires 'path'). Includes render meshes.
 - undo: Undo the last operation

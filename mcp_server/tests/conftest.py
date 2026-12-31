@@ -17,7 +17,9 @@ Run live tests with:
     pytest -m requires_rhino mcp_server/tests/
 
 IMPORTANT: live tests REPLACE the active Rhino document. Run them in a
-throwaway Rhino session.
+throwaway Rhino session, named by `ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID`.
+Without these, `reset_document()` drops unsaved changes only from documents the
+run created itself.
 """
 
 from __future__ import annotations
@@ -243,20 +245,70 @@ def _is_error(result: Any) -> bool:
     return False
 
 
-async def reset_document() -> Any:
-    """Discard the active document and start a blank one; return the result.
+# (process id, document serial number) of the blank documents this run created.
+_documents_of_this_run: set[tuple[int, int]] = set()
 
-    `rhino_document_ops(action=new)` refuses a document with unsaved changes.
-    Live tests run in a throwaway session, so their changes are dropped first.
+
+async def _active_document(*, drop_changes: bool) -> dict[str, Any]:
+    """Read the active document. Drop its unsaved changes only if it is a test document.
+
+    That is a document this run created, or any document of the Rhino named by
+    ROOK_RHINO_PROCESS_ID. With one Rhino open, Rook connects to it by itself, so
+    without this check a test run would destroy whatever the user has open there.
     """
     from rook.server import _mcp_tool_executor
 
-    discard = await _mcp_tool_executor(
-        "rhino_execute", {"code": "import Rhino\nRhino.RhinoDoc.ActiveDoc.Modified = False"}
+    scope = _get_harness_scope_from_env()
+    result = await _mcp_tool_executor(
+        "rhino_execute",
+        {
+            "code": f"""
+import Rhino, System
+doc = Rhino.RhinoDoc.ActiveDoc
+pid = int(System.Diagnostics.Process.GetCurrentProcess().Id)
+serial = int(doc.RuntimeSerialNumber)
+is_test_document = pid == {scope[1] if scope else 0} or (pid, serial) in {sorted(_documents_of_this_run)}
+if {drop_changes} and is_test_document:
+    doc.Modified = False
+print(pid, serial, bool(doc.Modified))
+"""
+        },
     )
-    if _is_error(discard):
-        return discard
-    return await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+    if _is_error(result):
+        return {"success": False, "data": {"error": f"could not read the active document: {result!r}"}}
+    pid, serial, modified = result["output"].split()
+    return {"pid": int(pid), "serial": int(serial), "modified": modified == "True"}
+
+
+async def reset_document() -> Any:
+    """Start a blank document; return the result.
+
+    Refuses with errorCode `not_a_test_document`, and changes nothing, when that
+    would drop unsaved changes from a document that is not a test document.
+    """
+    from rook.server import _mcp_tool_executor
+
+    active = await _active_document(drop_changes=True)
+    if _is_error(active):
+        return active
+    if active["modified"]:
+        return {
+            "success": False,
+            "data": {
+                "errorCode": "not_a_test_document",
+                "error": f"The Rhino with process id {active['pid']} has unsaved changes that "
+                "may not come from this test run. Nothing was changed.",
+                "next_action": "Start a throwaway Rhino and set ROOK_RHINO_PORT and "
+                "ROOK_RHINO_PROCESS_ID to its port and process id.",
+            },
+        }
+    created = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+    if not _is_error(created):
+        active = await _active_document(drop_changes=False)
+        if _is_error(active):
+            return active
+        _documents_of_this_run.add((active["pid"], active["serial"]))
+    return created
 
 
 @pytest.fixture
@@ -267,9 +319,10 @@ def fresh_document():
     `requires_rhino` marker is not a hard gate, so absent-Rhino must be
     a graceful skip rather than a hard failure.
 
-    WARNING: calls `reset_document()`, which REPLACES the active document and
-    drops its unsaved changes. Run tests under this fixture in a throwaway
-    Rhino session.
+    WARNING: calls `reset_document()`, which REPLACES the active document. Run
+    tests under this fixture in a throwaway Rhino session. Skips the test when
+    the document has unsaved changes that are not the tests' own; any other
+    failure to reset is an error, not a skip.
     """
     from rook.server import _mcp_tool_executor
 
@@ -294,9 +347,10 @@ def fresh_document():
         # Reset to a blank document so tests start from a known empty state.
         new_doc = await reset_document()
         if _is_error(new_doc):
-            if harness_scope is not None:
-                raise RuntimeError(f"rhino_document_ops(new) failed: {new_doc!r}")
-            return False, f"rhino_document_ops(new) failed: {new_doc!r}"
+            data = new_doc.get("data") if isinstance(new_doc, dict) else None
+            if isinstance(data, dict) and data.get("errorCode") == "not_a_test_document":
+                return False, f"{data['error']} {data['next_action']}"
+            raise RuntimeError(f"resetting the document failed: {new_doc!r}")
 
         # `new` does NOT purge the InstanceDefinitions table on Rhino 8 —
         # block definitions from prior runs persist through the reset, and

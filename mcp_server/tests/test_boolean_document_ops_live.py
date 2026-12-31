@@ -2,14 +2,16 @@
 
 Covers, against a real document:
   - ``deleteInputs: false`` (and the older ``keepOriginals: true``) keeps both
-    inputs and leaves no copies behind; the default deletes them, whatever
-    DeleteInput value Rhino remembered from an earlier run
+    inputs; the default deletes them. Both ignore the DeleteInput value that
+    Rhino remembers for the user, and leave it as it is
+  - a boolean leaves inputs that take no part, the selection and, when it
+    fails, everything else alone, including what can be redone
   - ``targetId``/``toolIds`` subtracts the tools from the target
-  - ``new`` refuses a document with unsaved changes and leaves it alone
-  - ``open`` accepts forward slashes, and a failed open leaves unsaved work
-    marked as unsaved
-  - ``save`` and ``save_copy`` into a missing folder return a structured error
-    at once instead of raising a dialog
+  - ``new`` and ``open`` refuse a document with unsaved changes and leave it
+    alone
+  - ``open`` accepts forward slashes
+  - ``save`` and ``save_copy`` that cannot work return a structured error with
+    the reason at once instead of raising a dialog
 
 Run:
     pytest -m requires_rhino mcp_server/tests/test_boolean_document_ops_live.py
@@ -133,39 +135,153 @@ async def test_boolean_that_keeps_inputs_is_one_undo_step(fresh_document):
     assert sorted(await _volumes()) == sorted([target, tool])
 
 
-async def test_boolean_deletes_inputs_by_default_even_if_rhino_remembers_no(fresh_document):
-    target, tool = await _boxes()
+async def _rhinos_union_deletes_inputs(options: str = "") -> bool:
+    """Run Rhino's own BooleanUnion on two boxes of its own. True if it deleted them."""
+    output = await _script(
+        f"""
+import Rhino
+doc = Rhino.RhinoDoc.ActiveDoc
+before = set(o.Id for o in doc.Objects)
+ids = []
+for a, b in ((300, 310), (305, 325)):
+    box = Rhino.Geometry.BoundingBox(a, a, a, b, b, b)
+    ids.append(doc.Objects.AddBrep(Rhino.Geometry.Brep.CreateFromBox(box)))
+doc.Objects.UnselectAll()
+Rhino.RhinoApp.RunScript("_-BooleanUnion{options} _SelId %s _SelId %s _Enter" % tuple(ids), False)
+now = [o.Id for o in doc.Objects if o.Id not in before]
+print(len([i for i in now if i not in ids]), len([i for i in now if i in ids]))
+for i in now:
+    doc.Objects.Delete(i, True)
+"""
+    )
+    made, kept = output.split()
+    assert made == "1", "Rhino's own union did not run"
+    assert kept in ("0", "2")
+    return kept == "0"
+
+
+@pytest.mark.parametrize("remembered", ["Yes", "No"])
+@pytest.mark.parametrize("delete_inputs", [True, False])
+async def test_boolean_ignores_and_keeps_rhinos_delete_input(fresh_document, remembered, delete_inputs):
+    boxes = await _boxes()
+    original = "Yes" if await _rhinos_union_deletes_inputs() else "No"
     try:
-        # What a user leaves behind by setting DeleteInput=No on the command line.
-        await _script(
-            "import Rhino\nRhino.RhinoApp.RunScript("
-            f"'_-BooleanUnion _DeleteInput=_No _SelId {target} _SelId {tool} _Enter', False)\n"
-            "d = Rhino.RhinoDoc.ActiveDoc\n"
-            f"[d.Objects.Delete(o.Id, True) for o in list(d.Objects) if str(o.Id) not in ('{target}', '{tool}')]"
+        # What a user leaves behind by choosing DeleteInput on the command line.
+        await _rhinos_union_deletes_inputs(f" _DeleteInput=_{remembered}")
+        assert await _rhinos_union_deletes_inputs() is (remembered == "Yes")
+
+        result = await _tool(
+            "rhino_boolean", {"operation": "union", "ids": list(boxes), "deleteInputs": delete_inputs}
         )
-        assert sorted(await _volumes()) == sorted([target, tool])
 
-        result = await _tool("rhino_boolean", {"operation": "union", "ids": [target, tool]})
-
-        assert result["deletedOriginals"] is True
-        assert list(await _volumes()) == result["resultIds"]
+        assert result["deletedOriginals"] is delete_inputs
+        left = [] if delete_inputs else list(boxes)
+        assert result["remainingInputIds"] == left
+        assert sorted(await _volumes()) == sorted([*left, *result["resultIds"]])
+        assert await _rhinos_union_deletes_inputs() is (remembered == "Yes")
     finally:
-        await _script(
-            "import Rhino\nRhino.RhinoApp.RunScript('_-BooleanUnion _DeleteInput=_Yes _Enter', False)"
-        )
+        await _rhinos_union_deletes_inputs(f" _DeleteInput=_{original}")
 
 
-async def test_boolean_without_a_result_leaves_the_document_alone(fresh_document):
+async def _add_box(low: float, high: float) -> str:
+    return await _add_block((low, low, low), (high, high, high))
+
+
+async def _add_block(low: tuple[float, ...], high: tuple[float, ...]) -> str:
+    return await _script(
+        f"""
+import Rhino
+box = Rhino.Geometry.BoundingBox(*{low + high})
+print(Rhino.RhinoDoc.ActiveDoc.Objects.AddBrep(Rhino.Geometry.Brep.CreateFromBox(box)))
+"""
+    )
+
+
+async def test_split_with_a_face_in_the_same_plane(fresh_document):
+    """Rhino's split then also returns an empty piece, which no document accepts."""
+    target = await _add_block((0, 0, 0), (10, 10, 10))
+    beside = await _add_block((10, 2, 2), (20, 5, 5))
+    through = await _add_block((-5, 5, -5), (15, 15, 15))
+
+    nothing = await _tool("rhino_boolean", {"operation": "split", "ids": [target, beside]})
+    assert _is_error(nothing), nothing
+    assert "Nothing was changed" in str(nothing)
+    assert sorted(await _volumes()) == sorted([target, beside, through])
+
+    halves = await _tool("rhino_boolean", {"operation": "split", "ids": [target, beside, through]})
+    assert not _is_error(halves), halves
+    volumes = await _volumes()
+    assert [volumes[i] for i in halves["resultIds"]] == pytest.approx([500, 500])
+
+
+@pytest.mark.parametrize("operation", ["union", "difference", "intersection", "split"])
+async def test_boolean_leaves_an_input_that_takes_no_part(fresh_document, operation):
     target, tool = await _boxes()
-    await _tool("rhino_transform", {"ids": [tool], "operation": "move", "vector": [100, 0, 0]})
-    before = await _volumes()
+    apart = await _add_box(100, 110)
+
+    result = await _tool("rhino_boolean", {"operation": operation, "ids": [target, tool, apart]})
+
+    assert not _is_error(result), result
+    left = [tool, apart] if operation == "split" else [apart]
+    assert result["remainingInputIds"] == left
+    assert sorted(await _volumes()) == sorted([*left, *result["resultIds"]])
+
+
+async def test_boolean_result_has_the_targets_attributes(fresh_document):
+    target, tool = await _boxes()
+
+    result = await _tool("rhino_boolean", {"operation": "difference", "ids": [target, tool]})
+
+    assert await _script(
+        f"import Rhino, System\nprint(Rhino.RhinoDoc.ActiveDoc.Objects.FindId(System.Guid('{result['resultIds'][0]}')).Name)"
+    ) == "target"
+
+
+async def test_boolean_does_not_delete_a_locked_input(fresh_document):
+    target, tool = await _boxes()
+    await _script(
+        f"import Rhino, System\nRhino.RhinoDoc.ActiveDoc.Objects.Lock(System.Guid('{tool}'), True)"
+    )
+
+    refused = await _tool("rhino_boolean", {"operation": "difference", "ids": [target, tool]})
+    assert _is_error(refused), refused
+    assert tool in str(refused)
+    assert sorted(await _volumes()) == sorted([target, tool])
+
+    kept = await _tool(
+        "rhino_boolean", {"operation": "difference", "ids": [target, tool], "deleteInputs": False}
+    )
+    assert not _is_error(kept), kept
+    assert sorted(await _volumes()) == sorted([target, tool, *kept["resultIds"]])
+
+
+@pytest.mark.parametrize("delete_inputs", [True, False])
+@pytest.mark.parametrize("operation", ["union", "difference", "intersection", "split"])
+async def test_boolean_without_a_result_changes_nothing(fresh_document, operation, delete_inputs):
+    target, tool = await _boxes()
+    apart = await _add_box(100, 110)
+    # Something to redo, and a selection.
+    undone = await _add_box(200, 210)
+    state = """
+import Rhino
+doc = Rhino.RhinoDoc.ActiveDoc
+print(sorted(str(o.Id) for o in doc.Objects), sorted(str(o.Id) for o in doc.Objects.GetSelectedObjects(False, False)))
+"""
+    await _script("import Rhino\nRhino.RhinoApp.RunScript('_-Undo', False)")
+    await _script(
+        f"import Rhino, System\nRhino.RhinoDoc.ActiveDoc.Objects.Select(System.Guid('{tool}'))"
+    )
+    before = await _script(state)
+    assert undone not in before and tool in before.split("] [")[1]
 
     result = await _tool(
-        "rhino_boolean", {"operation": "union", "ids": [target, tool], "deleteInputs": False}
+        "rhino_boolean", {"operation": operation, "ids": [target, apart], "deleteInputs": delete_inputs}
     )
 
     assert _is_error(result), result
-    assert sorted(await _volumes()) == sorted(before)
+    assert await _script(state) == before
+    await _script("import Rhino\nRhino.RhinoApp.RunScript('_-Redo', False)")
+    assert undone in await _script(state)
 
 
 async def test_difference_takes_target_and_tools(fresh_document):
@@ -206,6 +322,25 @@ async def test_new_refuses_unsaved_changes_and_keeps_them(fresh_document):
     assert await _document() == before
 
 
+@pytest.mark.parametrize("same_file", [True, False])
+async def test_open_refuses_unsaved_changes_and_keeps_them(fresh_document, tmp_path, same_file):
+    await _boxes()
+    current, other = tmp_path / "current.3dm", tmp_path / "other.3dm"
+    for action, path in (("save_copy", other), ("save", current)):
+        saved = await _tool("rhino_document_ops", {"action": action, "path": str(path)})
+        assert not _is_error(saved), saved
+    await _add_box(100, 110)
+    before = await _document()
+    assert before["modified"] and before["count"] == 3
+
+    result = await _tool(
+        "rhino_document_ops", {"action": "open", "path": str(current if same_file else other)}
+    )
+
+    _failure(result, "unsaved_changes")
+    assert await _document() == before
+
+
 async def test_new_replaces_a_saved_document(fresh_document, tmp_path):
     await _boxes()
     before = await _document()
@@ -226,7 +361,9 @@ async def test_open_accepts_any_slashes(fresh_document, tmp_path, slashes):
     path = str(tmp_path / "with space.3dm")
     saved = await _tool("rhino_document_ops", {"action": "save", "path": path})
     assert not _is_error(saved), saved
-    await reset_document()
+    reset = await reset_document()
+    assert not _is_error(reset), reset
+    assert (await _document())["count"] == 0
     asked = {
         "back": path,
         "forward": path.replace("\\", "/"),
@@ -256,6 +393,18 @@ async def test_save_into_a_missing_folder_is_refused(fresh_document, tmp_path, a
 
 
 @pytest.mark.parametrize("action", ["save", "save_copy"])
+async def test_save_below_a_file_is_refused(fresh_document, tmp_path, action):
+    await _boxes()
+    parent = tmp_path / "file.txt"
+    parent.write_bytes(b"keep")
+
+    result = await _tool("rhino_document_ops", {"action": action, "path": str(parent / "a.3dm")})
+
+    _failure(result, "not_a_folder")
+    assert parent.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("action", ["save", "save_copy"])
 async def test_save_over_a_read_only_file_is_refused(fresh_document, tmp_path, action):
     await _boxes()
     path = tmp_path / "locked.3dm"
@@ -264,10 +413,34 @@ async def test_save_over_a_read_only_file_is_refused(fresh_document, tmp_path, a
     try:
         result = await _tool("rhino_document_ops", {"action": action, "path": str(path)})
 
-        _failure(result, "save_failed")
+        data = _failure(result, "save_failed")
+        assert "read-only" in data["next_action"]
         assert path.read_bytes() == b"keep"
     finally:
         path.chmod(0o666)
+
+
+@pytest.mark.parametrize("action", ["save", "save_copy"])
+async def test_save_over_a_file_in_use_gives_rhinos_reason(fresh_document, tmp_path, action):
+    import ctypes
+
+    await _boxes()
+    path = tmp_path / "in use.3dm"
+    path.write_bytes(b"keep")
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    # Open for reading, shared with nobody.
+    handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+    assert handle != ctypes.c_void_p(-1).value
+    try:
+        result = await _tool("rhino_document_ops", {"action": action, "path": str(path)})
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+    data = _failure(result, "save_failed")
+    assert data["reasonCode"] != 0
+    assert "Rhino's reason: " in data["error"]
+    assert path.read_bytes() == b"keep"
 
 
 async def test_save_still_retargets_the_document(fresh_document, tmp_path):

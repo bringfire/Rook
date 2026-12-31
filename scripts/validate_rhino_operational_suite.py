@@ -78,6 +78,9 @@ class Suite:
         self.record(label, ok, result)
         return result
 
+    def last_failed(self) -> bool:
+        return not self.checks[-1][1]
+
     def expect_raw(self, label: str, ok: bool, detail: Any) -> None:
         self.record(label, ok, detail)
 
@@ -228,6 +231,8 @@ async def main() -> int:
 
     doc_new = await tool("rhino_document_ops", {"action": "new"})
     suite.expect("rhino_document_ops new", doc_new, lambda r: isinstance(r, dict) and ("name" in r or r.get("success") is True or r.get("created") is True))
+    if suite.last_failed():
+        return suite.summarize()  # what follows would change the user's document
 
     doc_units = await tool("rhino_document_ops", {"action": "set_units", "units": "Millimeters"})
     suite.expect("rhino_document_ops set_units", doc_units, lambda r: isinstance(r, dict) and ("newUnits" in r or r.get("success") is True or "units" in r))
@@ -504,6 +509,8 @@ async def main() -> int:
 
     import_doc_new = await tool("rhino_document_ops", {"action": "new"})
     suite.expect("rhino_document_ops new before import", import_doc_new, lambda r: r.get("success") is True or r.get("created") is True or "name" in r)
+    if suite.last_failed():
+        return suite.summarize()
 
     import_result = await tool("rhino_import", {"path": str(export_3dm)})
     suite.expect("rhino_import", import_result, lambda r: r.get("success") is True or r.get("imported", 0) >= 1 or r.get("importedCount", 0) >= 1)
