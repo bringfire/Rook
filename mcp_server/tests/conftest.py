@@ -8,16 +8,18 @@ repository's tracked `knowledge/` files change (see below).
 
 The fixtures here exist for the `@pytest.mark.requires_rhino` live-integration
 tests (see test_block_replace_object_geometry_live.py). The live document reset
-fixture is opt-in via fixture request. The only autouse fixture here scopes
-Rhino bridge requests for marked live tests when the owned runtime harness sets
-`ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID`, so unit tests still avoid live
-Rhino side effects.
+fixture is opt-in via fixture request. The only autouse fixture here sends the
+Rhino bridge requests of marked live tests, and their tool calls that name no
+session, to the Rhino that `ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID` name.
+Unit tests still avoid live Rhino side effects.
 
 Run live tests with:
     pytest -m requires_rhino mcp_server/tests/
 
-IMPORTANT: live tests REPLACE the active Rhino document. Run them in a
-throwaway Rhino session.
+IMPORTANT: live tests REPLACE the active Rhino document. Run them in a Rhino
+started for testing, named by `ROOK_RHINO_PORT` and `ROOK_RHINO_PROCESS_ID`.
+Tests that use `fresh_document`, `named_rhino` or `reset_document()` are skipped
+without them.
 """
 
 from __future__ import annotations
@@ -204,11 +206,24 @@ def _harness_rhino_request_context_for_test() -> Iterator[None]:
         yield
         return
 
-    from rook import bridge
+    from rook import bridge, targeting
+
+    if targeting.effective_target_mode() != "default":
+        raise RuntimeError("unset ROOK_MCP_TARGET_MODE: it decides which Rhino the tests reach")
 
     port, pid = scope
-    with bridge.rhino_request_context(port=port, process_id=pid):
-        yield
+    # A tool call without a session does not look at the request context. It goes
+    # to the active target, and is refused when that Rhino is gone. Without one
+    # it would go to whatever Rhino is open.
+    previous = targeting.clear_active_target()
+    targeting.set_active_target(targeting.InstanceRef(port=port, process_id=pid))
+    try:
+        with bridge.rhino_request_context(port=port, process_id=pid):
+            yield
+    finally:
+        targeting.clear_active_target()
+        if previous is not None:
+            targeting.set_active_target(previous)
 
 
 @contextmanager
@@ -243,44 +258,90 @@ def _is_error(result: Any) -> bool:
     return False
 
 
+def named_test_rhino() -> str:
+    """The session of the Rhino that was started for testing. Sends nothing.
+
+    With one Rhino open, Rook connects to it by itself. So without a named one a
+    test that replaces the document would destroy what the user has open: skip.
+    """
+    scope = _get_harness_scope_from_env()
+    if scope is None:
+        pytest.skip(
+            "ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID not set: this test replaces the active "
+            "document, so it needs a Rhino that was started for testing"
+        )
+    from rook.rhino_launch import OwnedRhinoDiscovery
+
+    port, pid = scope
+    running = OwnedRhinoDiscovery().read_owned_record(pid)
+    if running.port != port:
+        raise RuntimeError(
+            "ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID do not name the same Rhino: "
+            f"process {pid} uses port {running.port}, not {port}"
+        )
+    return f"rhino-{pid}"
+
+
 @pytest.fixture
-def fresh_document():
-    """Ping Rhino, reset to a blank document, yield to the test.
+def named_rhino() -> str:
+    """For tests that replace the document themselves. Skips when no test Rhino is named."""
+    return named_test_rhino()
 
-    Skips the requesting test cleanly if Rhino is not reachable — the
-    `requires_rhino` marker is not a hard gate, so absent-Rhino must be
-    a graceful skip rather than a hard failure.
 
-    WARNING: calls `rhino_document_ops(action=new)`, which REPLACES the
-    active document. Run tests under this fixture in a throwaway Rhino
-    session.
+def reopen_request(original: str, active: str | None, scratch: Path) -> dict[str, str]:
+    """The `/document/open` body that goes back from a scratch file to `original`.
+
+    Unsaved changes may only be dropped in a file that this test made, so one
+    below `scratch`, its temporary folder. In any other document Rook refuses.
+    """
+    request = {"path": original}
+    if active and scratch.resolve() in Path(active).resolve().parents:
+        request["discardChangesIn"] = active
+    return request
+
+
+async def reset_document() -> Any:
+    """Replace the test Rhino's document, with its unsaved changes, by a blank one.
+
+    Skips when no test Rhino is named. Raises when the reset fails, because what
+    follows would then change the old document.
     """
     from rook.server import _mcp_tool_executor
 
-    harness_scope = _get_harness_scope_from_env()
+    session = named_test_rhino()
+    result = None
+    for name, arguments in (
+        ("rhino_execute", {"code": "import Rhino\nRhino.RhinoDoc.ActiveDoc.Modified = False"}),
+        # Refuses a document with unsaved changes.
+        ("rhino_document_ops", {"action": "new"}),
+    ):
+        result = await _mcp_tool_executor(name, {**arguments, "session": session})
+        if _is_error(result):
+            raise RuntimeError(f"resetting the document failed at {name}: {result!r}")
+    return result
 
-    async def _setup() -> tuple[bool, str | None]:
-        try:
-            ping = await asyncio.wait_for(
-                _mcp_tool_executor("rhino_ping", {}),
-                timeout=3.0,
-            )
-        except (asyncio.TimeoutError, Exception) as ex:  # noqa: BLE001 — skip path
-            if harness_scope is not None:
-                raise
-            return False, f"Rhino ping raised: {ex!r}"
 
+@pytest.fixture
+def fresh_document():
+    """Reset the test Rhino to a blank document, then yield to the test.
+
+    WARNING: `reset_document()` REPLACES the active document and drops its
+    unsaved changes. It only does so in the Rhino named by `ROOK_RHINO_PORT` and
+    `ROOK_RHINO_PROCESS_ID`. Without these the test is skipped; when they are
+    set, a Rhino that does not answer or does not reset is an error.
+    """
+    from rook.server import _mcp_tool_executor
+
+    session = named_test_rhino()
+
+    async def _setup() -> None:
+        ping = await asyncio.wait_for(
+            _mcp_tool_executor("rhino_ping", {"session": session}), timeout=3.0
+        )
         if _is_error(ping):
-            if harness_scope is not None:
-                raise RuntimeError(f"Rhino ping returned error: {ping!r}")
-            return False, f"Rhino ping returned error: {ping!r}"
+            raise RuntimeError(f"Rhino ping returned error: {ping!r}")
 
-        # Reset to a blank document so tests start from a known empty state.
-        new_doc = await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
-        if _is_error(new_doc):
-            if harness_scope is not None:
-                raise RuntimeError(f"rhino_document_ops(new) failed: {new_doc!r}")
-            return False, f"rhino_document_ops(new) failed: {new_doc!r}"
+        await reset_document()
 
         # `new` does NOT purge the InstanceDefinitions table on Rhino 8 —
         # block definitions from prior runs persist through the reset, and
@@ -289,23 +350,19 @@ def fresh_document():
         # Enumerate all surviving definitions and force-delete each.
         # Errors here are tolerated: the downstream test will fail loudly
         # on collision if a delete couldn't land.
-        blocks_list = await _mcp_tool_executor("rhino_blocks", {})
+        blocks_list = await _mcp_tool_executor("rhino_blocks", {"session": session})
         if isinstance(blocks_list, dict) and isinstance(blocks_list.get("blocks"), list):
             for entry in blocks_list["blocks"]:
                 name = entry.get("name") if isinstance(entry, dict) else None
                 if name:
                     await _mcp_tool_executor(
                         "rhino_block_delete",
-                        {"name": name, "deleteInstances": True},
+                        {"name": name, "deleteInstances": True, "session": session},
                     )
 
-        return True, None
-
-    ok, err = asyncio.run(_setup())
-    if not ok:
-        pytest.skip(err or "Rhino unavailable")
+    asyncio.run(_setup())
     yield
-    # No teardown — next test's setup wipes via `rhino_document_ops(new)`.
+    # No teardown — next test's setup wipes via `reset_document()`.
 
 
 def assert_bbox_x_range(bbox: dict, expected_min: float, expected_max: float, tol: float = 1e-5) -> None:

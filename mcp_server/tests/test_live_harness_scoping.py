@@ -1,9 +1,11 @@
+import asyncio
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
-from rook import bridge
+from rook import bridge, targeting
 from tests import conftest
 
 
@@ -137,3 +139,87 @@ def test_marker_aware_wrapper_scopes_requires_rhino_test_body(
     ):
         assert bridge.get_rhino_request_context()["port"] is None
         assert bridge.get_rhino_request_context()["process_id"] is None
+
+
+# --- Tool calls without a session, through the real routing --------------------
+
+USERS, NAMED = (9950, 7101), (9951, 7102)
+
+
+@pytest.fixture
+def reached(discovery_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    """The ports that requests went to. The user's Rhino is open."""
+    ports: list[int] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        ports.append(request.url.port)
+        return httpx.Response(200, json={"success": True, "data": {"objects": []}})
+
+    def client(**_kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    targeting.reset_targeting_state_for_tests()
+    monkeypatch.delenv("ROOK_MCP_TARGET_MODE", raising=False)
+    monkeypatch.setattr(bridge, "native_client", client)
+    monkeypatch.setenv("ROOK_RHINO_PORT", str(NAMED[0]))
+    monkeypatch.setenv("ROOK_RHINO_PROCESS_ID", str(NAMED[1]))
+    _open_rhino(discovery_dir, USERS)
+    yield ports
+    targeting.reset_targeting_state_for_tests()
+
+
+def _open_rhino(folder: Path, rhino: tuple[int, int]) -> None:
+    port, pid = rhino
+    _write_instance(
+        folder / f"instance-{pid}-native.json",
+        {"port": port, "processId": pid, "pluginType": "native"},
+    )
+
+
+def _tool_calls_of_a_live_test() -> list:
+    from rook.server import _mcp_tool_executor
+
+    async def run() -> list:
+        return [
+            await _mcp_tool_executor("rhino_objects", {}),
+            await _mcp_tool_executor("rhino_document_ops", {"action": "new"}),
+        ]
+
+    with conftest._harness_rhino_request_context_for_marked_test(_FakeRequest(has_requires_rhino=True)):
+        return asyncio.run(run())
+
+
+def test_tool_calls_do_not_go_to_the_users_rhino_when_the_named_one_is_gone(reached) -> None:
+    results = _tool_calls_of_a_live_test()
+
+    assert reached == []
+    assert all(conftest._is_error(result) for result in results), results
+    assert "active_rhino_instance_unavailable" in json.dumps(results)
+
+
+def test_tool_calls_go_to_the_named_rhino_when_both_are_open(reached, discovery_dir: Path) -> None:
+    _open_rhino(discovery_dir, NAMED)
+
+    results = _tool_calls_of_a_live_test()
+
+    assert set(reached) == {NAMED[0]}
+    assert not any(conftest._is_error(result) for result in results), results
+
+
+@pytest.mark.parametrize("before", [None, targeting.InstanceRef(*USERS)])
+def test_the_active_target_is_put_back_after_the_test(reached, before) -> None:
+    if before is not None:
+        targeting.set_active_target(before)
+
+    _tool_calls_of_a_live_test()
+
+    assert targeting.get_active_target() == before
+
+
+def test_a_target_mode_that_overrides_the_named_rhino_is_refused(reached, monkeypatch) -> None:
+    monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
+
+    with pytest.raises(RuntimeError, match="ROOK_MCP_TARGET_MODE"):
+        _tool_calls_of_a_live_test()
+
+    assert reached == []

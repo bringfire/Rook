@@ -1,5 +1,5 @@
 """Live-Rhino end-to-end for P7 Slice 5 — chained linked-block recomposition.
-HELD: requires a running Rhino with RookNative deployed; skips cleanly when no Rhino is live.
+HELD: requires a Rhino started for testing with RookNative deployed; skips when none is named.
 Hermetic P6/P7 registries (temp dbs) keep the in-process contract graph to exactly {A, B} and
 leave the real stores untouched.
 
@@ -14,6 +14,7 @@ import pytest
 
 from rook import artifacts, work_units, linked_blocks as lb
 from rook.server import _mcp_tool_executor
+from .conftest import named_test_rhino, reset_document
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
 
@@ -35,20 +36,6 @@ def hermetic_registries(tmp_path, monkeypatch):
 
 def _tmp(tag):
     return os.path.join(tempfile.gettempdir(), f"rook_p7chain_{os.getpid()}_{tag}.3dm")
-
-
-async def _single_live_session():
-    """The single-Rhino harness contract, enforced as the FIRST operation (read-only) so no
-    mutation can hit an ambiguous instance: skip on zero live; fail on more than one."""
-    sess = await _mcp_tool_executor("rhino_sessions", {})
-    items = (sess.get("data") or sess).get("sessions") or []
-    live = [s for s in items if (s.get("liveness") or {}).get("state") == "live"]
-    if not live:
-        pytest.skip("no live Rhino; held live test")
-    assert len(live) == 1, (
-        f"multiple live Rhino sessions ({len(live)}): close the extras, or run under an owned "
-        "Workbench in a later slice. Harness safety guard, not a product failure.")
-    return live[0]["session"]
 
 
 async def _new_doc_with_box(name, c1, c2, path):
@@ -94,8 +81,9 @@ async def _rook_block_names(session, *, top_level_only=False):
 
 
 async def test_chain_recomposition_end_to_end(hermetic_registries):
-    # 0. SESSION GUARD FIRST (read-only) — before any document mutation.
-    session = await _single_live_session()
+    # 0. SESSION GUARD FIRST — before any document mutation.
+    session = named_test_rhino()
+    await reset_document()
     s1 = _tmp("s1"); s2 = _tmp("s2"); inter = _tmp("inter"); master = _tmp("master")
     paths = [s1, s2, inter, master]
     try:

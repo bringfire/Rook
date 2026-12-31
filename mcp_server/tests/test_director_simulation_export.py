@@ -343,7 +343,11 @@ def test_resolve_canvas_roles_matches_exact_nickname_and_type():
     }
 
 
-def test_run_simulation_export_drives_capture_only_pipeline(tmp_path, monkeypatch):
+REFUSED = {"success": False, "data": {"errorCode": "unsaved_changes", "error": "it has unsaved changes"}}
+
+
+@pytest.mark.parametrize("answer", [{"success": True, "data": {}}, REFUSED], ids=["restored", "refused"])
+def test_run_simulation_export_drives_capture_only_pipeline(tmp_path, monkeypatch, answer):
     from rook import director_take_package as dtp
     from rook import director_worker_capture as dwcap
     from rook import director_worker_compile as dwc
@@ -471,7 +475,7 @@ def test_run_simulation_export_drives_capture_only_pipeline(tmp_path, monkeypatc
                 }
             if endpoint == "/document/open" and method == "POST":
                 self.opened.append(data["path"])
-                return {"success": True, "data": {}}
+                return answer
             raise AssertionError(f"unexpected {endpoint} {method} {data}")
 
     monkeypatch.setattr(sx, "resolve_canvas_roles", fake_resolve)
@@ -512,6 +516,104 @@ def test_run_simulation_export_drives_capture_only_pipeline(tmp_path, monkeypatc
         }
     ]
     assert fake_native.opened == ["C:/live/Pearson.3dm"]
+    if answer is REFUSED:
+        assert "Pearson.3dm" in result["restore_error"]
+        assert "it has unsaved changes" in result["restore_error"]
+    else:
+        assert result["restore_error"] is None
+
+
+@pytest.mark.parametrize(
+    ("live", "may_discard"),
+    [
+        ("take/scene.3dm", True),
+        ("take/prepared.3dm", True),
+        ("take/notes.3dm", False),
+        ("take/sim/scene.3dm", False),
+        ("scene.3dm", False),
+    ],
+)
+def test_going_back_discards_only_in_the_packages_own_files(tmp_path, live, may_discard):
+    sent = []
+
+    async def fake_native(endpoint, method="GET", data=None, *, port=None):
+        if endpoint == "/document":
+            path = sent[-1]["path"] if sent else str(tmp_path / live)
+            return {"success": True, "data": {"path": path, "modified": True}}
+        sent.append(data)
+        return {"success": True, "data": {}}
+
+    error = asyncio.run(sx._reopen_document(fake_native, "C:/live/Pearson.3dm", str(tmp_path / "take")))
+
+    assert error is None
+    want = {"path": "C:/live/Pearson.3dm"}
+    if may_discard:
+        want["discardChangesIn"] = str(tmp_path / live)
+    assert sent == [want]
+
+
+@pytest.mark.parametrize(
+    ("after", "restored"),
+    [("c:\\LIVE\\pearson.3dm", True), ("C:/out/take/scene.3dm", False), (None, False)],
+)
+def test_going_back_is_checked_in_the_document_itself(after, restored):
+    """Rook's answer alone does not prove which document is active."""
+    opened = []
+
+    async def fake_native(endpoint, method="GET", data=None, *, port=None):
+        if endpoint == "/document":
+            return {"success": True, "data": {"path": after if opened else "C:/out/take/scene.3dm"}}
+        opened.append(data["path"])
+        return {"success": True, "data": {}}
+
+    error = asyncio.run(sx._reopen_document(fake_native, "C:/live/Pearson.3dm", "C:/out/take"))
+
+    assert opened == ["C:/live/Pearson.3dm"]
+    if restored:
+        assert error is None
+    else:
+        assert "was not reopened" in error and repr(after) in error
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"success": False, "data": {"error": "Rhino is busy"}}, ConnectionError("Rhino is busy"), None],
+    ids=["refused", "raised", "no answer"],
+)
+def test_going_back_that_cannot_be_checked_says_so(answer):
+    opened = []
+
+    async def fake_native(endpoint, method="GET", data=None, *, port=None):
+        if endpoint == "/document/open":
+            opened.append(data["path"])
+        elif opened:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return {"success": True, "data": {"path": "C:/out/take/scene.3dm"}}
+
+    error = asyncio.run(sx._reopen_document(fake_native, "C:/live/Pearson.3dm", "C:/out/take"))
+
+    assert "could not be checked" in error and "not reopened" not in error
+    if answer is not None:
+        assert "Rhino is busy" in error
+
+
+def test_a_failed_restore_does_not_hide_the_earlier_error(monkeypatch, caplog):
+    async def fail(call_native):
+        raise sx.SimulationExportError("canvas_role_missing", "no clock")
+
+    async def fake_native(endpoint, method="GET", data=None, *, port=None):
+        if endpoint == "/document":
+            return {"success": True, "data": {"path": "C:/live/Pearson.3dm", "modified": False}}
+        raise ConnectionError("Rhino is gone")
+
+    monkeypatch.setattr(sx, "resolve_canvas_roles", fail)
+
+    with pytest.raises(sx.SimulationExportError, match="canvas_role_missing"):
+        asyncio.run(sx.run_simulation_export({}, call_native=fake_native))
+
+    assert "Pearson.3dm" in caplog.text and "Rhino is gone" in caplog.text
 
 
 def test_run_simulation_export_uses_precomputed_harvest_without_scrubbing(tmp_path, monkeypatch):

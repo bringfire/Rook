@@ -19,7 +19,7 @@ import pytest
 
 from rook.server import _mcp_tool_executor
 
-from .conftest import fresh_document  # noqa: F401 — fixture used by name
+from .conftest import fresh_document, reset_document  # noqa: F401 — fixture used by name
 
 pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
 
@@ -49,7 +49,7 @@ async def test_blocks_and_info_expose_linked_fields(fresh_document):
     src = _tmp("src")
     try:
         await _save_one_box_source(src)
-        await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        await reset_document()
 
         link = await _mcp_tool_executor("rhino_block_link", {"path": src, "name": "lb_linked"})
         assert link.get("success") is not False, f"block_link failed: {link!r}"
@@ -108,7 +108,7 @@ async def test_post_save_linked_path_form_observation(fresh_document, capsys):
     host = _tmp("host2")
     try:
         await _save_one_box_source(src)
-        await _mcp_tool_executor("rhino_document_ops", {"action": "new"})
+        await reset_document()
         await _mcp_tool_executor("rhino_block_link", {"path": src, "name": "lb_obs"})
 
         save = await _mcp_tool_executor("rhino_document_ops", {"action": "save", "path": host})

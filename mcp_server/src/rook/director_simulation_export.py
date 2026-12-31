@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 SAMPLES_SCHEMA_VERSION = 1
 SAMPLES_METADATA_KIND = "director_member_motion_samples_v1"
@@ -468,6 +471,9 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
 
     Video assembly is intentionally outside this function; the live driver calls
     director_video.assemble_director_video against the returned pass run root.
+
+    `restore_error` in the result is None when the user's document is active
+    again. Otherwise it says why not: the capture is complete all the same.
     """
     from rook import director_take_package as dtp
     from rook import director_worker_capture as dwcap
@@ -482,6 +488,8 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
             "save the live document before rendering",
         )
 
+    package_root = None
+    result: dict[str, Any] | None = None
     try:
         precomputed = args.get("precomputed_harvest")
         if precomputed is not None:
@@ -598,7 +606,7 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
             },
             call_native=call_native,
         )
-        return {
+        result = {
             "package_root": package_root,
             "artifact": artifact,
             "harvest": harvest_payload,
@@ -607,7 +615,53 @@ async def run_simulation_export(args: dict[str, Any], *, call_native) -> dict[st
             "capture": capture_result["passes"][0],
         }
     finally:
-        await call_native("/document/open", "POST", {"path": original_path})
+        restore_error = await _reopen_document(call_native, original_path, package_root)
+        if result is not None:
+            result["restore_error"] = restore_error
+        elif restore_error:
+            # An exception is on its way out. Do not put this one in its place.
+            _log.error("%s", restore_error)
+    return result
+
+
+async def _reopen_document(call_native, original_path: str, package_root: str | None) -> str | None:
+    """Go back to the user's document. Returns what went wrong, or None."""
+    from rook.director_worker_common import norm_path
+
+    opened = False
+    try:
+        request = {"path": original_path}
+        # Capture leaves changes in the package's own two files. Only those may go.
+        live = (await call_native("/document", "GET")).get("data")
+        live_path = live.get("path") if isinstance(live, dict) else None
+        if package_root and live_path and norm_path(live_path) in {
+            norm_path(str(Path(package_root) / name)) for name in ("scene.3dm", "prepared.3dm")
+        }:
+            request["discardChangesIn"] = live_path
+        answer = await call_native("/document/open", "POST", request)
+        if isinstance(answer, dict) and answer.get("success") is True:
+            opened = True
+            answer = await call_native("/document", "GET")
+            live = answer.get("data")
+            if answer.get("success") is True and isinstance(live, dict):
+                live_path = live.get("path")
+                if norm_path(live_path or "") == norm_path(original_path):
+                    return None
+                return (
+                    f"The document {original_path!r} was not reopened in Rhino: "
+                    f"the active document is {live_path!r}"
+                )
+        reason = answer.get("data") if isinstance(answer, dict) else answer
+        if isinstance(reason, dict):
+            reason = reason.get("error") or reason
+    except Exception as error:
+        reason = repr(error)
+    if opened:
+        return (
+            f"Rhino answered that it reopened the document {original_path!r}, "
+            f"but this could not be checked: {reason}"
+        )
+    return f"The document {original_path!r} was not reopened in Rhino: {reason}"
 
 
 def _normalize_harvest(harvest: dict[str, Any]) -> tuple[list[str], list[list[float]], list[dict[str, Any]]]:

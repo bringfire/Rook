@@ -21,7 +21,13 @@ from rook import director_take_package as dtp
 from rook import director_worker_compile as dwc
 from rook import director_worker_prepare as dprep
 
-pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
+from .conftest import reopen_request
+
+pytestmark = [
+    pytest.mark.requires_rhino,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("named_rhino"),
+]
 
 PEARSON_ROOF_BLOCK_NAME = "3D_BLOCK_ARCH_ROOF_0502 UPLIFT ROOF - VERTICAL"
 PEARSON_ROOF_INSTANCE_ID = "a28cbdb5-51fa-46b2-b18b-ab880b54ded7"
@@ -156,7 +162,9 @@ async def test_pearson_roof_tl_brep_prepare_compile(tmp_path):
         print(f"Pearson TL_Brep package_root={package_root}")
         print(f"Pearson TL_Brep conversions={conversions}")
     finally:
-        restore = await _post("/document/open", {"path": original_path})
+        restore = await _post(
+            "/document/open",
+            reopen_request(original_path, (await _doc())["path"], tmp_path))
         assert restore.get("success"), restore
         after = await _doc()
         assert (after.get("path") or "").lower() == original_path.lower()

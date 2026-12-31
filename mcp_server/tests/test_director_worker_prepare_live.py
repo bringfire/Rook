@@ -4,8 +4,8 @@ DOCUMENT-SWITCHING TEST. Requires ROOK_S2_DOC_SWITCH=1, an unmodified live
 document, and a SCRATCH document (the fixture is temporarily saved into it).
 
 Flow rationale: prepare_take's document_not_saved guard refuses to switch
-away from a dirty document (correct: native /document/open silently
-discards unsaved edits). So the single-instance gate mirrors the real v3
+away from a dirty document (correct: opening would discard its unsaved
+edits). So the single-instance gate mirrors the real v3
 workflow -- fixture objects (a nested-block pair) are created in the live
 doc and the doc is SAVED before prepare runs. An earlier draft tried to
 let the fixture "evaporate" by switching away from the dirty doc; the
@@ -29,9 +29,13 @@ import pytest
 
 from rook import director_take_package as dtp
 from rook import director_worker_prepare as dwp
-from .conftest import _create_brep
+from .conftest import _create_brep, reopen_request
 
-pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.requires_rhino,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("named_rhino"),
+]
 
 
 def _require_opt_in() -> None:
@@ -194,7 +198,9 @@ async def test_prepare_round_trip_with_nested_block(tmp_path):
     # Restore the original document (the fixture is saved in it), then
     # remove the fixture blocks and save the document back to its
     # pre-gate state.
-    restore = await _post("/document/open", {"path": original_path})
+    restore = await _post(
+        "/document/open",
+        reopen_request(original_path, (await _doc())["path"], tmp_path))
     assert restore.get("success"), restore
     after = await _doc()
     assert (after.get("path") or "").lower() == original_path.lower()

@@ -27,10 +27,14 @@ from rook import director_take_package as dtp
 from rook import director_worker_compile as dwc
 from rook import director_worker_play as dwp
 from rook import director_worker_prepare as dprep
-from .conftest import _create_brep
+from .conftest import _create_brep, reopen_request
 from .test_director_worker_play import envelope
 
-pytestmark = [pytest.mark.requires_rhino, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.requires_rhino,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("named_rhino"),
+]
 
 
 def _require_opt_in() -> None:
@@ -126,8 +130,10 @@ async def _delete_block(name: str) -> None:
 
 
 async def _restore_and_cleanup(original_path: str, block_names: list[str],
-                               before_count: int | None) -> None:
-    restore = await _post("/document/open", {"path": original_path})
+                               before_count: int | None, scratch: Path) -> None:
+    restore = await _post(
+        "/document/open",
+        reopen_request(original_path, (await _doc())["path"], scratch))
     assert restore.get("success"), restore
     after_open = await _doc()
     assert (after_open.get("path") or "").lower() == original_path.lower()
@@ -299,7 +305,7 @@ async def test_gate_a_composition_order(tmp_path):
                 package_root, probe, tolerance=tolerance)
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
 
 
 async def _build_gate_a_package(tmp_path: Path, run: str,
@@ -348,7 +354,7 @@ async def test_gate_b_reset_authority(tmp_path):
         assert len(status["evidence"]["play_runs"]) >= 2
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
 
 
 async def test_gate_c_pristine_gate_fires(tmp_path):
@@ -366,7 +372,7 @@ async def test_gate_c_pristine_gate_fires(tmp_path):
         assert exc_info.value.code == "worker_scene_not_pristine"
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
 
 
 async def test_gate_d_throughput_measurement(tmp_path):
@@ -414,4 +420,4 @@ async def test_gate_d_throughput_measurement(tmp_path):
         print(f"S3 Gate D throughput: total_ms={total_ms:.3f}, mean_frame_ms={mean_ms:.3f}")
     finally:
         await _restore_and_cleanup(
-            original_path, block_names, before.get("objectCount"))
+            original_path, block_names, before.get("objectCount"), tmp_path)
