@@ -274,7 +274,10 @@ RECONCILE_TOOLS: tuple[Tool, ...] = (
                 "capture_viewport": {
                     "type": "boolean",
                     "default": False,
-                    "description": "When action='focus', also capture a live viewport PNG.",
+                    "description": (
+                        "When action='focus', also capture a PNG in the shape of the viewport "
+                        "(viewport_image_path). Without a picture, viewport_image_error says why."
+                    ),
                 },
                 "apply_auto_only": {
                     "type": "boolean",

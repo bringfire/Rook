@@ -448,6 +448,7 @@ void HandleReconcileOverlayShow(const httplib::Request& req, httplib::Response& 
         unsigned int expectedDocSn = 0;
         unsigned int actualDocSn = 0;
         bool cameraFramed = false;
+        ON_2iSize viewportSize = ON_2iSize::Zero;
         std::string error;
     };
 
@@ -500,6 +501,9 @@ void HandleReconcileOverlayShow(const httplib::Request& req, httplib::Response& 
             {
                 r.cameraFramed = FrameActiveViewportToBounds(targetDoc, unionBox, paddingFactor);
             }
+            // POST /viewport captures this view. Only a picture of its shape shows all of it.
+            if (CRhinoView* view = targetDoc->ActiveView())
+                r.viewportSize = view->MainViewport().m_v.m_vp.ScreenPortSize();
             r.ok = true;
             return r;
         });
@@ -524,6 +528,7 @@ void HandleReconcileOverlayShow(const httplib::Request& req, httplib::Response& 
         {"lineCount", lineCount},
         {"badgeCount", badgeCount},
         {"cameraFramed", r.cameraFramed},
+        {"viewportSize", {{"width", r.viewportSize.cx}, {"height", r.viewportSize.cy}}},
     });
 }
 

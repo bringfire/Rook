@@ -164,3 +164,22 @@ async def test_tool_description_states_what_the_reported_size_is(monkeypatch) ->
     assert "width x scale" in tool.inputSchema["properties"]["scale"]["description"]
     assert "locked" in tool.inputSchema["properties"]["zoomExtents"]["description"]
     assert "minimized" in tool.inputSchema["properties"]["displayMode"]["description"]
+
+
+def test_the_overlay_route_reports_the_size_of_the_view_that_is_captured() -> None:
+    """The reconcile review asks /viewport for a picture of that shape."""
+    from rook.reconcile import review
+
+    overlay = _extract_function(
+        _read(NATIVE / "Handlers" / "ReconcileOverlayHandler.cpp"), "void HandleReconcileOverlayShow("
+    )
+    framed = overlay.index("FrameActiveViewportToBounds(")
+    # The same view as in /viewport, after the framing.
+    assert overlay.index("targetDoc->ActiveView()") > framed
+    assert "ScreenPortSize()" in overlay
+    assert '{"viewportSize", ' in overlay
+
+    limits = f"{review.CAPTURE_MIN_PX}, {review.CAPTURE_MAX_PX})"
+    source = _read(VIEWPORT)
+    assert f'"width", 800, {limits}' in source
+    assert f'"height", 600, {limits}' in source

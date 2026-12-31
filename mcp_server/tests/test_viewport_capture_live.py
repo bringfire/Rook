@@ -345,6 +345,62 @@ async def test_zoom_extents_shows_the_whole_view_in_a_picture_of_any_shape(
         assert await _frustum() == pytest.approx(before)
 
 
+@pytest.mark.parametrize("shape", [_WIDE, _TALL])
+async def test_the_review_picture_shows_all_that_the_overlay_framed(
+    shape: tuple[int, int], _view_closed_after: None
+) -> None:
+    from rook.bridge import call_rhino
+    from rook.reconcile.review import _focus_item
+
+    port, process_id = (int(os.environ[f"ROOK_RHINO_{name}"]) for name in ("PORT", "PROCESS_ID"))
+
+    async def call(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await call_rhino(endpoint, method, data, port=port, process_id=process_id)
+
+    await _set_up_view("Top", shape)
+    await _ok("rhino_display_mode_set", {"name": "Shaded"})
+    serial_number, object_id = (await _run(
+        "import scriptcontext as sc\nimport rhinoscriptsyntax as rs\n"
+        "print(sc.doc.RuntimeSerialNumber, rs.AllObjects()[0])"
+    )).split()
+    session = {"document_serial_number": int(serial_number), "unit_scale": 1.0}
+    # The whole box is the target, so the label of the overlay is in the middle, not at an end.
+    box = {"min": [0, 0, 0], "max": [100, 5, 5] if shape == _WIDE else [5, 100, 5]}
+    item = {
+        "item_id": "R1", "after_uuid": object_id, "risk_tier": "routine_proposal",
+        "summary_line": "", "why_needs_review": "", "after_bounds_m": box,
+    }
+    try:
+        focused = await _focus_item(call, session, item, capture_viewport=True)
+        assert focused["viewport_image_error"] is None
+        assert focused["camera_framed"] is True
+        assert _png(focused["viewport_image_path"])[:2] == shape
+
+        # The two ends of the box along the long side of the view, in pixels.
+        side = 0 if shape == _WIDE else 1
+        corners = await _run(f"""
+import scriptcontext as sc
+from Rhino.Geometry import Point3d
+viewport = sc.doc.Views.ActiveView.ActiveViewport
+for corner in ({box["min"]!r}, {box["max"]!r}):
+    at = viewport.WorldToClient(Point3d(*corner))
+    print(at.X, at.Y)
+""")
+        ends = sorted(float(line.split()[side]) for line in corners.splitlines())
+        assert 0 < ends[0] < ends[1] < shape[side]
+
+        # The box is what differs from the same picture without it.
+        await _run("import rhinoscriptsyntax as rs\nrs.DeleteObjects(rs.AllObjects())")
+        empty = await _capture(width=shape[0], height=shape[1])
+        with Image.open(focused["viewport_image_path"]) as a, Image.open(empty["filePath"]) as b:
+            changed = ImageChops.difference(a.convert("RGB"), b.convert("RGB")).convert("L")
+        shown = changed.point(lambda value: 255 * (value > _SAME)).getbbox()
+        assert (shown[side], shown[side + 2]) == pytest.approx(ends, abs=4)
+    finally:
+        await call("/reconcile/overlay/clear", "POST", {"documentSerialNumber": int(serial_number)})
+    await _assert_idle()
+
+
 async def test_the_corrected_camera_is_not_in_the_view_undo_list(_view_closed_after: None) -> None:
     undo = "import rhinoscriptsyntax as rs\nrs.Command('_UndoView')"
     zoom = "import rhinoscriptsyntax as rs\nrs.Command('_-Zoom {}')"

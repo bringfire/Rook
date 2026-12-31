@@ -92,6 +92,11 @@ def _make_fake_rhino(
         "selects": [],
         "writes": [],
         "doc_path": doc_path,
+        # The view that the overlay route framed, in pixels; None: an older plug-in.
+        "viewport_size": (900, 300),
+        "overlay_error": None,
+        "captures": [],
+        "capture_error": None,
     }
 
     async def _call(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
@@ -143,7 +148,18 @@ def _make_fake_rhino(
         if endpoint == "/reconcile/overlay/show":
             state["overlay_active"] = True
             state["overlay_shows"].append(data)
-            return {"success": True, "data": {"active": True, "cameraFramed": True}}
+            if state["overlay_error"]:
+                return {"success": False, "data": state["overlay_error"]}
+            shown: dict[str, Any] = {"active": True, "cameraFramed": True}
+            if state["viewport_size"]:
+                width, height = state["viewport_size"]
+                shown["viewportSize"] = {"width": width, "height": height}
+            return {"success": True, "data": shown}
+        if endpoint == "/viewport":
+            state["captures"].append(data)
+            if state["capture_error"]:
+                return {"success": False, "data": state["capture_error"]}
+            return {"success": True, "data": {"filePath": "C:/captures/viewport_1.png"}}
         if endpoint == "/reconcile/overlay/clear":
             state["overlay_active"] = False
             state["overlay_clears"] += 1
@@ -1104,3 +1120,84 @@ def test_wave5a_dense_overlay_framing_and_badge_declutter() -> None:
     assert any("(+1 far)" in b["text"] for b in p_nw["badges"])
 
 
+# Picture of a focused item: Rhino fills a picture of another shape than the viewport by its
+# shorter side, so a picture without a size (800 x 600) cuts off what the overlay framed.
+def _focus_with_picture(tmp_path: Path, **rhino: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    before = _make_record(_uuid(100), cid=_uuid(100))
+    after = _make_record(_uuid(200))
+    _seed_session(
+        tmp_path,
+        proposals=[
+            ConfirmationProposal(
+                after_uuid=after.rhino_object_guid,
+                candidate_canonical_ids=(before.canonical_id,),
+                proposed_canonical_id=before.canonical_id,
+                selected_option="C1",
+                probability=0.60,
+                runner_up_margin=0.1,
+                has_field_note_conflict=False,
+                is_topology_change=False,
+                reason="low margin",
+            )
+        ],
+        before_recs=[before],
+        after_recs=[after],
+    )
+    call_rhino, state, _calls = _make_fake_rhino([after])
+    state.update(rhino)
+    result = asyncio.run(
+        run_reconcile_review(
+            call_rhino,
+            {
+                "action": "focus",
+                "after_uuid": after.rhino_object_guid,
+                "capture_viewport": True,
+                "project_root": str(tmp_path),
+            },
+        )
+    )
+    return result["data"]["focused"], state
+
+
+@pytest.mark.parametrize(
+    ("viewport", "picture"),
+    [
+        ((900, 300), (900, 300)),
+        ((300, 900), (300, 900)),
+        # /viewport takes 100 to 4000 pixels a side.
+        ((5120, 1440), (4000, 1125)),
+        ((1440, 5120), (1125, 4000)),
+        ((600, 40), (1500, 100)),
+    ],
+)
+def test_review_picture_has_the_shape_of_the_viewport(
+    tmp_path: Path, viewport: tuple[int, int], picture: tuple[int, int]
+) -> None:
+    focused, state = _focus_with_picture(tmp_path, viewport_size=viewport)
+    (asked,) = state["captures"]
+    assert (asked.get("width"), asked.get("height")) == picture
+    # It would replace the framing of the review.
+    assert not asked.get("zoomExtents")
+    assert focused["viewport_image_path"] == "C:/captures/viewport_1.png"
+    assert focused["viewport_image_error"] is None
+
+
+@pytest.mark.parametrize(
+    ("rhino", "cause", "next_call", "captures"),
+    [
+        ({"viewport_size": None}, "did not report the size", "Update Rook", 0),
+        # The active view of a minimized Rhino, for example.
+        ({"viewport_size": (0, 0)}, "0 x 0", "action='focus' again", 0),
+        ({"viewport_size": (8000, 60)}, "8000 x 60", "action='focus' again", 0),
+        ({"overlay_error": "No active Rhino document available"}, "No active Rhino document", "action='focus' again", 0),
+        ({"capture_error": "Rhino is minimized. Restore it"}, "Rhino is minimized. Restore it", "action='focus' again", 1),
+    ],
+)
+def test_review_says_why_there_is_no_picture(
+    tmp_path: Path, rhino: dict[str, Any], cause: str, next_call: str, captures: int
+) -> None:
+    focused, state = _focus_with_picture(tmp_path, **rhino)
+    assert focused["viewport_image_path"] is None
+    assert cause in focused["viewport_image_error"]
+    assert next_call in focused["viewport_image_error"]
+    assert len(state["captures"]) == captures
