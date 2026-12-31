@@ -4460,6 +4460,19 @@ void HandleBlockLink(const httplib::Request& req, httplib::Response& res)
     catch (const std::exception& ex) { CRookServer::SendError(res, ex.what()); }
 }
 
+// Whether a file starts the way every .3dm does. Given one that does not, Rhino
+// opens a message box, even when it is asked to be quiet, and waits for a person.
+// Only the start is read: Rhino loads some files whose end is missing.
+static bool Has3dmStartSection(const wchar_t* path)
+{
+    ON_BinaryFile file(ON::archive_mode::read3dm, path);
+    // Rhino may still get at a file that cannot be opened here.
+    if (!file.FileIsOpen()) return true;
+    int version = 0;
+    ON_String comment;
+    return file.Read3dmStartSection(&version, comment);
+}
+
 // POST /block/refresh
 void HandleBlockRefresh(const httplib::Request& req, httplib::Response& res)
 {
@@ -4485,6 +4498,14 @@ void HandleBlockRefresh(const httplib::Request& req, httplib::Response& res)
         if (linkedPath.IsEmpty())
             throw std::invalid_argument("Block '" + name + "' is not a linked block");
 
+        const std::string sourcePath = WideToUtf8(linkedPath);
+        if (!CRhinoFileUtilities::FileExists(linkedPath))
+            throw std::invalid_argument("Source file not found: " + sourcePath +
+                ". Block '" + name + "' was left as it was.");
+        if (ON_FileSystemPath::FilePathHas3dmExtension(linkedPath, false) && !Has3dmStartSection(linkedPath))
+            throw std::invalid_argument("Source file is not a readable .3dm (damaged, empty or another format): " +
+                sourcePath + ". Block '" + name + "' was left as it was.");
+
         // #28 audit — UserData behavior on refresh:
         // UpdateLinkedInstanceDefinition reloads the linked definition's
         // GEOMETRY from the source .3dm. Linked definitions are wrappers
@@ -4506,8 +4527,11 @@ void HandleBlockRefresh(const httplib::Request& req, httplib::Response& res)
         WriteResult wr;
         wr.success = refreshed;
         wr.data["name"] = name;
-        wr.data["sourcePath"] = WideToUtf8(linkedPath);
-        wr.data["refreshed"] = true;
+        wr.data["sourcePath"] = sourcePath;
+        wr.data["refreshed"] = refreshed;
+        if (!refreshed)
+            wr.data["error"] = "Rhino did not load the source file: " + sourcePath + ". Block '" + name +
+                "' was left as it was. The file may be damaged, hold no objects or come from a newer Rhino.";
 
         pDoc->Redraw();
         return wr;

@@ -816,7 +816,12 @@ Examples:
     ),
     Tool(
         name="rhino_block_refresh",
-        description="Refresh a linked block from its source file.",
+        description=(
+            "Refresh a linked block from its source file. If the file is missing, is not a readable .3dm or "
+            "cannot be loaded, the call fails and the block is left as it was. "
+            "Rhino can still ask in its own window and waits for an answer: import options for a file that is "
+            "not a .3dm (such as DWG, OBJ or STEP), or a message about a damaged file linked inside the source file."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
