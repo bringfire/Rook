@@ -7,8 +7,8 @@ old plug-in these tests fail on the count, or the Rhino is gone.
 Run:
     pytest -m requires_rhino mcp_server/tests/test_script_document_closed_live.py
 
-The Rhino named by ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID must be a Rhino 8
-that runs a RookNative built from this source. The tests REPLACE its active
+The Rhino named by ROOK_RHINO_PORT and ROOK_RHINO_PROCESS_ID must run a
+RookNative built from this source. The tests REPLACE its active
 document. Freed memory often still looks valid, so to be sure that nothing uses
 it, start that Rhino under a debugger: Windows then overwrites freed memory.
 """
@@ -69,7 +69,7 @@ async def _active() -> dict[str, Any]:
 
 
 async def _start(tmp_path: Path) -> tuple[Path, Path]:
-    """A blank document, a Rhino 8 file with two objects, and one that Rhino 8 refuses."""
+    """A blank document, a Rhino 8 file with two objects, and one that this Rhino refuses."""
     await reset_document()
     good, refused = tmp_path / "two.3dm", tmp_path / "newer.3dm"
     await _ok("/execute", {"code": f"""{_DOC}
@@ -78,10 +78,11 @@ f.Objects.AddPoint(rg.Point3d(1, 2, 3))
 f.Objects.AddLine(rg.Line(0, 0, 0, 5, 0, 0))
 assert f.Write({str(good)!r}, 8)
 """})
-    # Says it is a Rhino 9 file. Damaged files are no use here: Rhino shows a dialog.
+    running = int((await _ok("/execute", {"code": "import Rhino\nprint(Rhino.RhinoApp.ExeVersion)"}))["output"])
+    # Says that the next Rhino saved it. Damaged files are no use here: Rhino shows a dialog.
     content = good.read_bytes()
     assert content[24:32] == b"      80"
-    refused.write_bytes(content[:24] + b"      90" + content[32:])
+    refused.write_bytes(content[:24] + b"%8d" % ((running + 1) * 10) + content[32:])
     return good, refused
 
 
