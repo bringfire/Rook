@@ -176,12 +176,12 @@ static WriteResult WriteFailure(const ON_wString& path, const CRhinoFileWriteOpt
 // from a newer Rhino or with damaged tables by replacing the active document with
 // an empty one. So this has to be known before Rhino is asked.
 //
-// Returns false and fills 'failure' for such a file. 'endMissing' is set when only
-// what follows the geometry is cut off, which Rhino reads without.
+// Returns false and fills 'failure' for such a file. 'partMissing' is set when a part
+// is missing that Rhino reads the file without.
 // Reads where the tables start and end, not what is in them; needs no document.
 // Call it on the main thread: openNURBS notes unreadable files in an error log and
 // a counter that all of Rhino shares.
-static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& endMissing)
+static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& partMissing)
 {
     const std::string name = WideToUtf8(path);
 
@@ -230,12 +230,16 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& end
     if (version == 1)
         return true;
 
-    // Tables follow one another up to an end mark. Rhino gives up unless the object
-    // table is there and, since version 4, the history table. Each of them ends with a
-    // mark of its own, also when it is empty.
-    const std::uintmax_t markSize = version >= 50 ? 12 : 8;  // a type code and a length
+    // Tables follow one another up to an end mark. Rhino gives up unless the property,
+    // settings and object tables are there, and the history table if the openNURBS that
+    // wrote the file knew it. The last two end with a mark of their own, also when empty.
+    const std::uintmax_t lengthSize = version >= 50 ? 8 : 4;
+    const std::uintmax_t markSize = 4 + lengthSize;  // a type code and a length
+    unsigned int writtenBy = 0;  // version of openNURBS
+    bool haveProperties = false;
+    bool haveSettings = false;
     bool haveObjects = false;
-    bool haveHistory = version < 4;
+    bool haveHistory = false;
     for (;;)
     {
         unsigned int typecode = 0;
@@ -249,14 +253,41 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& end
             static_cast<std::uintmax_t>(length) <= fileSize - position));
         if (isComplete && typecode == TCODE_ENDOFFILE)
         {
-            endMissing = false;
+            // It holds the length that the file had when it was written.
+            ON__UINT64 written = 0;
+            unsigned int shortWritten = 0;
+            if (static_cast<std::uintmax_t>(length) < lengthSize)
+                partMissing = false;
+            else if (lengthSize == 8)
+                partMissing = !archive.ReadBigInt(&written);
+            else
+            {
+                partMissing = !archive.ReadInt(&shortWritten);
+                written = shortWritten;
+            }
+            partMissing = partMissing || fileSize - archive.ArchiveStartOffset() < written;
             break;
         }
-        endMissing = true;
+        partMissing = true;
         if (!isComplete)
             break;
 
-        if (typecode == TCODE_OBJECT_TABLE || typecode == TCODE_HISTORYRECORD_TABLE)
+        if (typecode == TCODE_SETTINGS_TABLE)
+            haveSettings = true;
+        else if (typecode == TCODE_PROPERTIES_TABLE)
+        {
+            haveProperties = true;
+            unsigned int record = 0;
+            ON__INT64 value = 0;
+            while (writtenBy == 0 && archive.BeginRead3dmBigChunk(&record, &value))
+            {
+                if (record == TCODE_PROPERTIES_OPENNURBS_VERSION)
+                    writtenBy = static_cast<unsigned int>(value);
+                if (!archive.EndRead3dmChunk(true) || record == 0 || record == TCODE_ENDOFTABLE)
+                    break;
+            }
+        }
+        else if (typecode == TCODE_OBJECT_TABLE || typecode == TCODE_HISTORYRECORD_TABLE)
         {
             unsigned int mark = 0;
             if (static_cast<std::uintmax_t>(length) < markSize ||
@@ -269,7 +300,10 @@ static bool RhinoCanRead(const ON_wString& path, WriteResult& failure, bool& end
             break;
     }
 
-    if (haveObjects && haveHistory)
+    // Same rule as ON_BinaryArchive::ArchiveContains3dmTable(). A file that does not say
+    // which openNURBS wrote it counts as written by a current one.
+    const bool needsHistory = version >= 4 && (writtenBy == 0 || writtenBy >= 200601180);
+    if (haveProperties && haveSettings && haveObjects && (haveHistory || !needsHistory))
         return true;
     failure = OpFailure("file_damaged",
         "No file was opened: " + name + " is incomplete or damaged. Part of its geometry or of "
@@ -348,8 +382,8 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
             return failure;
 
         // Here and not before: the file could change while this waits for the main thread.
-        bool endMissing = false;
-        if (isModelFile && !RhinoCanRead(widePath, failure, endMissing))
+        bool partMissing = false;
+        if (isModelFile && !RhinoCanRead(widePath, failure, partMissing))
             return failure;
 
         // Opening replaces the current document, also when it is the same file.
@@ -440,11 +474,11 @@ void HandleDocumentOpen(const httplib::Request& req, httplib::Response& res)
             wr.data["units"] = WideToUtf8(ut.m_unit_system.ToString());
             wr.data["objectCount"] = countObjects(pNewDoc);
             wr.data["path"] = filePath;
-            if (endMissing)
+            if (partMissing)
             {
-                wr.data["warning"] = "The end of the file, after the geometry, is missing or damaged. "
-                    "What is stored there, such as data of plug-ins, may be lost. Compare with "
-                    "another copy before saving over this file.";
+                wr.data["warning"] = "Rhino opened the file, but part of it is missing or damaged. "
+                    "Something other than the objects, such as data of plug-ins, may be lost. "
+                    "Compare with another copy before saving over this file.";
             }
         }
         return wr;

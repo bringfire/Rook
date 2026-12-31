@@ -139,7 +139,7 @@ def test_open_checks_the_file_before_rhino_is_asked() -> None:
     handler = _document_op("Open")
 
     # On the main thread: the check can write to an error log that all of Rhino shares.
-    check = handler.index("!RhinoCanRead(widePath, failure, endMissing)")
+    check = handler.index("!RhinoCanRead(widePath, failure, partMissing)")
     assert handler.index("Dispatch(") < check < handler.index("IsModified()") < handler.index("RunScript(")
 
     readable = _code(_extract_function(_read(DOCUMENT_OPS), "bool RhinoCanRead("))
