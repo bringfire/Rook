@@ -323,6 +323,13 @@ async def test_boolean_leaves_a_tool_that_only_touches(fresh_document, operation
 
     result = await _tool("rhino_boolean", {"operation": operation, "ids": [target, tool, touching]})
 
+    if operation == "intersection" and contact in ("edge", "part of a face"):
+        if await _script("import Rhino\nprint(Rhino.RhinoApp.ExeVersion)") == "8":
+            # Rhino 8 itself finds no intersection with such a tool.
+            assert _is_error(result), result
+            assert "Nothing was changed" in str(result)
+            assert sorted(await _volumes()) == sorted([target, tool, touching])
+            return
     assert not _is_error(result), result
     assert result["remainingInputIds"] == [touching]
     volumes = await _volumes()
@@ -412,7 +419,9 @@ def tube(height, other_end):
 async def _add(*shapes: str) -> list[str]:
     """Adds RhinoCommon shapes, given as expressions, to a document with tolerance 0.01."""
     output = await _script(
-        "from Rhino.Geometry import *\nimport Rhino\n"
+        # Named one by one: scripts in Rhino 8 get nothing from "import *" here.
+        "from Rhino.Geometry import (AreaMassProperties, BoundingBox, Brep, BrepLoopType,\n"
+        "    BrepTrimType, Circle, Cylinder, NurbsSurface, Plane, Point3d, Vector3d)\nimport Rhino\n"
         "doc = Rhino.RhinoDoc.ActiveDoc\ndoc.ModelAbsoluteTolerance = 0.01\n"
         "def block(a, b): return Brep.CreateFromBox(BoundingBox(Point3d(*a), Point3d(*b)))\n"
         "def cylinder(x, y, r, a, b):\n"
