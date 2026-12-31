@@ -69,7 +69,8 @@ class ExecutionFailure:
     attempted_route: str
     error_detail: str
     recovery_suggestion: str | None = None
-    # What the plugin answered, unchanged (errorCode, next_action, ...)
+    # The structured answer or refusal behind the failure, unchanged
+    # (errorCode, next_action, ...)
     response_data: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:

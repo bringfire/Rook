@@ -234,12 +234,13 @@ class TestKnownCommandExecution:
 
     def test_stalled_command_reports_interactive_prompt(self):
         """Command that stalls at a prompt, no interactive fallback."""
-        caller = make_caller({
-            "/command": {
-                "success": False,
-                "data": {"waitingFor": "Select objects to fillet"},
-            },
-        })
+        stalled = {
+            "waitingFor": "Select objects to fillet",
+            "execution_may_have_occurred": True,
+            "state_uncertain": True,
+            "recovery": "Inspect the prompt, then retry with a typed Rook tool.",
+        }
+        caller = make_caller({"/command": {"success": False, "data": dict(stalled)}})
         executor = SmartExecutor(
             http_caller=caller,
             command_knowledge_store=safe_command_store(),
@@ -257,6 +258,7 @@ class TestKnownCommandExecution:
         assert result.success is False
         assert result.failure.layer == FailureLayer.INTERACTIVE_PROMPT
         assert "Select objects to fillet" in result.failure.error_detail
+        assert result.to_dict()["failure"]["response_data"] == stalled
 
     def test_stalled_command_with_interactive_fallback_fails_without_prompt_driving(self):
         """Interactive fallback is disabled even when listed in legacy plans."""
@@ -313,6 +315,10 @@ class TestKnownCommandExecution:
         assert result.success is False
         assert result.failure.layer == FailureLayer.ROUTING
         assert "run_script_safety_refusal" in result.failure.error_detail
+        refusal = result.to_dict()["failure"]["response_data"]
+        assert refusal["error_code"] == "run_script_safety_refusal"
+        assert refusal["retry_allowed"] is False
+        assert refusal["recovery"]
         assert calls == []
 
 

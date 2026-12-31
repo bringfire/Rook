@@ -186,7 +186,8 @@ class SmartExecutor:
             self._resolve_command_knowledge_store(),
         )
         if preflight_error is not None:
-            detail = json.dumps(preflight_error.get("data", preflight_error), sort_keys=True)
+            refusal = preflight_error.get("data", preflight_error)
+            detail = json.dumps(refusal, sort_keys=True)
             trace.append(f"Command safety preflight rejected command: {detail}")
             return self._execution_failure(
                 plan,
@@ -194,6 +195,7 @@ class SmartExecutor:
                 detail,
                 FailureLayer.ROUTING,
                 "Use typed Rook tools or a known-safe fully scripted command.",
+                response_data=refusal,
             )
 
         try:
@@ -226,6 +228,7 @@ class SmartExecutor:
                         "parameters, use typed Rook tools, or use a known-safe fully "
                         "scripted command."
                     ),
+                    response_data=data,
                 ),
             )
 
@@ -424,6 +427,7 @@ class SmartExecutor:
         detail: str,
         layer: FailureLayer = FailureLayer.COMMAND_EXECUTION,
         suggestion: str | None = None,
+        response_data: dict[str, Any] | None = None,
     ) -> ExecutionResult:
         return ExecutionResult(
             success=False,
@@ -435,5 +439,6 @@ class SmartExecutor:
                 attempted_route=route,
                 error_detail=detail,
                 recovery_suggestion=suggestion,
+                response_data=response_data,
             ),
         )

@@ -33,11 +33,12 @@ def _schema_properties():
 
 
 def _dispatch(arguments, response=None):
-    """Return (result, the calls that reached Rhino)."""
+    """Return (result, the calls that reached Rhino as endpoint, method, body, port)."""
     rhino = AsyncMock(return_value=response or {"success": True, "data": {}})
     with patch("rook.agent.tool_dispatcher.call_rhino", rhino):
         result = asyncio.run(ToolDispatcher().dispatch("rhino_document_ops", arguments))
-    return result, [call.args[:3] for call in rhino.await_args_list]
+    assert all(not call.kwargs for call in rhino.await_args_list)
+    return result, [call.args for call in rhino.await_args_list]
 
 
 @pytest.mark.parametrize("key", ["action", "operation"])
@@ -47,14 +48,20 @@ def test_every_action_in_the_schema_reaches_its_route(key):
 
     for action in offered:
         arguments, endpoint, body = EXPECTED[action]
-        result, calls = _dispatch({key: action, **arguments})
-        assert calls == [(endpoint, "POST", body)], (action, result)
+        result, calls = _dispatch({key: action, **arguments, "port": 9201})
+        assert calls == [(endpoint, "POST", body, 9201)], (action, result)
         assert result["success"] is True
 
 
 def test_save_small_reaches_rhino():
     _, calls = _dispatch({"action": "save", "path": PATH, "small": True})
-    assert calls == [("/document/save", "POST", {"path": PATH, "small": True})]
+    assert calls == [("/document/save", "POST", {"path": PATH, "small": True}, None)]
+
+
+def test_open_never_passes_on_permission_to_discard_changes():
+    # The native route takes 'discardChangesIn'; the tool does not offer it.
+    _, calls = _dispatch({"action": "open", "path": PATH, "discardChangesIn": PATH})
+    assert calls == [("/document/open", "POST", {"path": PATH}, None)]
 
 
 @pytest.mark.parametrize("action", ["open", "save", "save_copy"])
@@ -74,13 +81,29 @@ def test_unknown_action_is_refused_with_the_valid_ones():
         assert action in result["data"]
 
 
-@pytest.mark.parametrize("action", ["open", "new", "save_copy"])
-def test_structured_refusal_comes_back_unchanged(action):
-    refusal = {
-        "errorCode": "unsaved_changes",
-        "error": "Nothing was done: 'part.3dm' has unsaved changes and is still active.",
-        "next_action": "Save it, then repeat this call.",
-    }
+UNSAVED = {
+    "errorCode": "unsaved_changes",
+    "error": "Nothing was done: 'part.3dm' has unsaved changes and is still active.",
+    "next_action": "Save it, then repeat this call.",
+}
+NO_FOLDER = {
+    "errorCode": "folder_not_found",
+    "error": "Nothing was saved: the folder does not exist: C:/models",
+    "next_action": "Create that folder, then repeat the call.",
+    "folder": "C:/models",
+}
+SAVE_FAILED = {
+    "errorCode": "save_failed",
+    "error": "Rhino could not write C:/models/part.3dm.",
+    "next_action": "Save to a different path.",
+    "reasonCode": 3,
+}
+
+
+@pytest.mark.parametrize("action, refusal", [
+    ("open", UNSAVED), ("new", UNSAVED), ("save", SAVE_FAILED), ("save_copy", NO_FOLDER),
+])
+def test_structured_refusal_comes_back_unchanged(action, refusal):
     result, _ = _dispatch(
         {"action": action, **EXPECTED[action][0]},
         {"success": False, "data": dict(refusal)},
