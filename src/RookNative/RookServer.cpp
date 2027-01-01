@@ -52,6 +52,8 @@
 #include "Handlers/SessionHandler.h"
 #include "Handlers/GrasshopperProxyHandler.h"
 #include "Infrastructure/HostGenerationId.h"
+#include "Infrastructure/RequestDocument.h"
+#include "Models/DocumentHelpers.h"
 #include "Interactive/SessionRecorder.h"  // C10: McpRequestGuard
 #include "RookNativePlugin.h"             // IsRhinoInside() for discovery file
 
@@ -2217,20 +2219,33 @@ void CRookServer::RegisterRoutes()
 
     // Exception handler — maintains the JSON envelope contract on unhandled throws.
     // Without this, httplib returns a 500 with an empty body and a non-standard header.
+    // Many handlers read the document number, or wait for its lookup, outside a try:
+    // those refusals are answered here, as 400 like everywhere else.
     m_server->set_exception_handler(
         [](const httplib::Request& /*req*/, httplib::Response& res, std::exception_ptr ep) {
-            std::string what = "Unknown internal error";
+            int status = 500;
+            nlohmann::json data = "Unknown internal error";
             try
             {
                 if (ep) std::rethrow_exception(ep);
             }
-            catch (const std::exception& e) { what = e.what(); }
+            catch (const Rook::StrictDocError& e)
+            {
+                status = 400;
+                data = {{"errorCode", e.code}, {"errorMessage", e.what()}};
+            }
+            catch (const std::invalid_argument& e)
+            {
+                status = 400;
+                data = e.what();
+            }
+            catch (const std::exception& e) { data = e.what(); }
             catch (...) {}
 
             nlohmann::json envelope;
             envelope["success"] = false;
-            envelope["data"] = what;
-            res.status = 500;
+            envelope["data"] = data;
+            res.status = status;
             res.set_content(envelope.dump(), "application/json");
         });
 }
@@ -3044,6 +3059,11 @@ bool CRookServer::Start()
             };
             res.status = 409;
             res.set_content(payload.dump(), "application/json");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        const std::string addressError = Rook::AddressDocSnError(req);
+        if (!addressError.empty()) {
+            SendError(res, addressError);
             return httplib::Server::HandlerResponse::Handled;
         }
         return httplib::Server::HandlerResponse::Unhandled;

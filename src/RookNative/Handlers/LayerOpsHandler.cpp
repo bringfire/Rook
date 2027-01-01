@@ -1861,16 +1861,15 @@ void HandleLayerMerge(const httplib::Request& req, httplib::Response& res)
 void HandleLayerDependencies(const httplib::Request& req, httplib::Response& res)
 {
     // Accept layer name from query param or body
+    auto [docSn, body] = ParseBodyAndDocSn(req);
     std::string name;
     if (req.has_param("name"))
     {
         name = req.get_param_value("name");
     }
-    else if (!req.body.empty())
+    else if (body.contains("name"))
     {
-        auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (!body.is_discarded() && body.contains("name"))
-            name = body["name"].get<std::string>();
+        name = body["name"].get<std::string>();
     }
 
     if (name.empty())
@@ -1879,20 +1878,10 @@ void HandleLayerDependencies(const httplib::Request& req, httplib::Response& res
         return;
     }
 
-    unsigned int docSn = 0;
-    if (req.has_param("documentSerialNumber"))
-    {
-        try { docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
-        catch (...) {}
-    }
-
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, name]() -> WriteResult
     {
-        CRhinoDoc* pDoc = nullptr;
-        if (docSn > 0) pDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
-        if (!pDoc) pDoc = GetDocument();
-        if (!pDoc) throw std::runtime_error("No active document");
+        CRhinoDoc* pDoc = ResolveDoc(docSn);
 
         const ResolvedLayerRef layerRef = ResolveLayerRef(pDoc, name, "name");
         const int layerIdx = layerRef.index;

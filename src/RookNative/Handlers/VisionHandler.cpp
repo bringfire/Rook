@@ -1077,11 +1077,7 @@ bool TryPopulateNativeZBufferDepth(
         auto future = CMainThreadDispatcher::Instance().Dispatch(
             [docSn, viewName, viewId, targetW, targetH, invert, hasCamera, cameraSpec]() -> nlohmann::json
         {
-            CRhinoDoc* pDoc = (docSn > 0)
-                ? CRhinoDoc::FromRuntimeSerialNumber(docSn)
-                : RhinoApp().ActiveDoc();
-            if (!pDoc)
-                return nlohmann::json{ { "__error", "No active Rhino document." } };
+            CRhinoDoc* pDoc = ResolveDoc(docSn);
 
             CRhinoViewport* pHostVp = nullptr;
             const CRhinoViewport* pSourceVp = nullptr;

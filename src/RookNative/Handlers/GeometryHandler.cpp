@@ -6,6 +6,7 @@
 #include "stdafx.h"
 #include "Handlers/GeometryHandler.h"
 #include "Models/Snapshots.h"
+#include "Infrastructure/JsonHelpers.h"
 #include "Models/DocumentHelpers.h"
 #include "Serialization/RhinoSerializer.h"
 #include "Threading/MainThreadDispatcher.h"
@@ -281,28 +282,13 @@ AttributeSnapshot CaptureAttributes(const ON_3dmObjectAttributes& attrs)
 void HandleGeometry(const httplib::Request& req, httplib::Response& res)
 {
     // Parse object ID and documentSerialNumber from query params or body
-    std::string idStr;
-    unsigned int docSn = 0;
+    auto [docSn, body] = ParseBodyAndDocSn(req);
 
+    std::string idStr;
     if (req.has_param("id"))
         idStr = req.get_param_value("id");
-    if (req.has_param("documentSerialNumber"))
-    {
-        try { docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
-        catch (...) {}
-    }
-
-    if (idStr.empty() && !req.body.empty())
-    {
-        auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (!body.is_discarded() && body.is_object())
-        {
-            if (body.contains("id") && body["id"].is_string())
-                idStr = body["id"].get<std::string>();
-            if (docSn == 0 && body.contains("documentSerialNumber"))
-                docSn = body.value("documentSerialNumber", 0u);
-        }
-    }
+    if (idStr.empty() && body.contains("id") && body["id"].is_string())
+        idStr = body["id"].get<std::string>();
 
     if (idStr.empty())
     {
@@ -321,14 +307,7 @@ void HandleGeometry(const httplib::Request& req, httplib::Response& res)
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [uuid, idStr, docSn]() -> GeometrySnapshot
     {
-        // Resolve document (cannot use thread-local g_request_doc_serial across threads)
-        CRhinoDoc* pDoc = nullptr;
-        if (docSn > 0)
-            pDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
-        if (!pDoc)
-            pDoc = GetDocument();
-        if (!pDoc)
-            throw std::runtime_error("No active document");
+        CRhinoDoc* pDoc = ResolveDoc(docSn);
 
         const CRhinoObject* obj = pDoc->LookupObject(uuid);
         if (!obj)

@@ -6,9 +6,12 @@
 
 #pragma once
 
+#include "Handlers/ScriptDocument.h"
+#include "Threading/MainThreadDispatcher.h"
 #include "Threading/RequestContext.h"
 #include "Models/Snapshots.h"
 #include "Models/ObjectBounds.h"
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -96,19 +99,16 @@ inline CRhinoDoc* GetDocument()
     return CRhinoDoc::FromRuntimeSerialNumber(sn);
 }
 
-// Resolve a CRhinoDoc* from an explicit serial number, falling back to GetDocument().
-// Throws std::runtime_error if no document is available.
-// Shared by all write handlers — avoids duplicate definitions.
-inline CRhinoDoc* ResolveDoc(unsigned int docSn)
+// What a message says about a document, or nothing for nullptr.
+inline std::optional<Handlers::ActiveDocument> DescribeDocument(const CRhinoDoc* pDoc)
 {
-    CRhinoDoc* pDoc = nullptr;
-    if (docSn > 0)
-        pDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
     if (!pDoc)
-        pDoc = GetDocument();
-    if (!pDoc)
-        throw std::runtime_error("No active document");
-    return pDoc;
+        return std::nullopt;
+    return Handlers::ActiveDocument{
+        pDoc->RuntimeSerialNumber(),
+        WideToUtf8(pDoc->GetTitle()),
+        WideToUtf8(pDoc->GetPathName()),
+    };
 }
 
 struct StrictDocError : public std::runtime_error
@@ -120,6 +120,54 @@ struct StrictDocError : public std::runtime_error
     }
 };
 
+// Resolve the CRhinoDoc* a request works in: the one it names, or GetDocument()
+// if it names none (0). A named document that is not open is refused and never
+// replaced by the active one, which would change the wrong file.
+// Throws StrictDocError for that, std::runtime_error if no document is active.
+inline CRhinoDoc* ResolveDoc(unsigned int docSn)
+{
+    if (docSn > 0)
+    {
+        CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
+        if (pDoc)
+            return pDoc;
+        throw StrictDocError("stale_document_serial",
+            Handlers::ClosedDocumentText(docSn, DescribeDocument(GetDocument())));
+    }
+
+    CRhinoDoc* pDoc = GetDocument();
+    if (!pDoc)
+        throw std::runtime_error("No active document");
+    return pDoc;
+}
+
+// ResolveDoc for work that Rhino does only in the active document. Call it in
+// the same Dispatch lambda as the work. nothingDone starts the refusal and says
+// what did not happen, e.g. "The gumball was not activated".
+inline CRhinoDoc* ResolveActiveDoc(unsigned int docSn, const std::string& nothingDone)
+{
+    CRhinoDoc* pDoc = ResolveDoc(docSn);
+    if (pDoc != GetDocument())
+    {
+        throw StrictDocError(
+            "document_not_active",
+            nothingDone + ": it works only in the active document, and this call names another "
+                "one (documentSerialNumber " + std::to_string(docSn) + "). Ask the user to make "
+                "that document active, then repeat the call.");
+    }
+    return pDoc;
+}
+
+// For a worker thread that is about to touch files: throws what ResolveDoc
+// throws if the named document is not open. The work itself resolves it again.
+// MUST NOT be called on the main thread, which it waits for.
+inline void RequireNamedDocument(unsigned int docSn)
+{
+    if (docSn == 0)
+        return;
+    CMainThreadDispatcher::Instance().Dispatch([docSn]() { ResolveDoc(docSn); }).get();
+}
+
 struct StrictDocRequest
 {
     unsigned int docSn = 0;
@@ -130,9 +178,9 @@ struct StrictDocRequest
 };
 
 // Resolve CRhinoDoc* enforcing Speckle-scoped strict custody when requested.
-// Legacy callers omitting strictDocumentSerial and expectedHostGenerationId
-// keep ResolveDoc() fallback semantics (or preserve positive-serial rejection
-// on /create when requireExistingPositiveSerial=true).
+// Callers omitting strictDocumentSerial and expectedHostGenerationId get what
+// ResolveDoc() gives, and so does requireExistingPositiveSerial: ResolveDoc()
+// itself refuses a named document that is not open.
 inline CRhinoDoc* ResolveDocStrict(
     const StrictDocRequest& spec,
     const std::string& liveHostGenerationId,
@@ -162,27 +210,11 @@ inline CRhinoDoc* ResolveDocStrict(
                 "stale_document_serial",
                 "strictDocumentSerial requires a positive documentSerialNumber");
         }
-        CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(spec.docSn);
-        if (!pDoc)
-        {
-            throw StrictDocError(
-                "stale_document_serial",
-                "Requested documentSerialNumber is not open: " + std::to_string(spec.docSn));
-        }
-        return pDoc;
+        return ResolveDoc(spec.docSn);
     }
 
     if (requireExistingPositiveSerial && spec.docSn > 0)
-    {
-        CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(spec.docSn);
-        if (!pDoc)
-        {
-            throw StrictDocError(
-                "stale_document_serial",
-                "Requested documentSerialNumber is not open: " + std::to_string(spec.docSn));
-        }
-        return pDoc;
-    }
+        return ResolveDoc(spec.docSn);
 
     return ResolveDoc(spec.docSn);
 }

@@ -387,22 +387,7 @@ bool TrySerializeHistoryValue(
 
 unsigned int ParseDocumentSerialNumber(const httplib::Request& req)
 {
-    unsigned int docSn = 0;
-
-    if (req.has_param("documentSerialNumber"))
-    {
-        try { docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
-        catch (...) {}
-    }
-
-    if (docSn == 0 && !req.body.empty())
-    {
-        auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (!body.is_discarded() && body.is_object() && body.contains("documentSerialNumber"))
-            docSn = body.value("documentSerialNumber", 0u);
-    }
-
-    return docSn;
+    return RequestDocSn(req, ParseJsonBody(req));
 }
 
 std::string ParseObjectId(const httplib::Request& req)

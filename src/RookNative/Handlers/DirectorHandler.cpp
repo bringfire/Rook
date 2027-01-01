@@ -164,26 +164,7 @@ std::pair<unsigned int, nlohmann::json> ParseStrictBodyAndDocSn(const httplib::R
     if (!body.is_object())
         throw DirectorFrameValidationError("invalid_input", "request body must be a JSON object");
 
-    unsigned int docSn = 0;
-    if (body.contains("documentSerialNumber"))
-    {
-        if (body["documentSerialNumber"].is_number_unsigned())
-        {
-            docSn = body["documentSerialNumber"].get<unsigned int>();
-        }
-        else if (body["documentSerialNumber"].is_number_integer())
-        {
-            const auto signedValue = body["documentSerialNumber"].get<nlohmann::json::number_integer_t>();
-            if (signedValue < 0 || signedValue > static_cast<nlohmann::json::number_integer_t>((std::numeric_limits<unsigned int>::max)()))
-                throw DirectorFrameValidationError("invalid_input", "documentSerialNumber must be a non-negative integer");
-            docSn = static_cast<unsigned int>(signedValue);
-        }
-        else
-        {
-            throw DirectorFrameValidationError("invalid_input", "documentSerialNumber must be a non-negative integer");
-        }
-    }
-
+    const unsigned int docSn = RequestDocSn(req, body);
     return { docSn, std::move(body) };
 }
 
