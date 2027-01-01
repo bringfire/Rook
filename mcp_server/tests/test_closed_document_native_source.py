@@ -644,10 +644,6 @@ def test_a_closed_document_is_not_taken_for_something_else() -> None:
             assert body.count("StrictDocError&) { throw; }") == body.count("catch (const std::exception&") == 1, function
 
 
-# Functions whose general error code may still hide the closed document.
-HIDES_THE_CODE = {"HandleBlockDistributeAlongCurve": "BlocksHandler.cpp is being changed in another branch"}
-
-
 def _block(source: str, start: int) -> tuple[str, int]:
     """The block whose brace is the next one after start, and where it ends."""
     block = _extract_function(source[start:], source[start])
@@ -686,11 +682,11 @@ def test_a_closed_document_keeps_its_code() -> None:
     # The search finds them: these have such a catch.
     for name in ("DispatchRadialDim", "HandleText", "HandleTextDot", "HandleLeader", "HandleDimAngle", "HandleDimAligned",
                  "HandleDimLinear", "HandleLinear", "HandleDirectorFrameCapture", "HandleUserTextDocumentGet",
-                 "HandleReconstructionImport"):
+                 "HandleReconstructionImport", "HandleBlockDistributeAlongCurve"):
         assert name in found, name
     hidden = {name for name, catches in found.items()
               if not all("ex.code" in strict and "ex.what()" in strict for _, strict in catches)}
-    assert hidden <= HIDES_THE_CODE.keys()
+    assert hidden == set()
 
 
 def test_an_annotation_answers_a_closed_document_like_its_other_errors() -> None:
