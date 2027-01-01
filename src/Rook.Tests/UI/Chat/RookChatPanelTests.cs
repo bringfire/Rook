@@ -8,8 +8,49 @@ using Xunit;
 
 namespace Rook.Tests.UI.Chat
 {
+    [Collection(Rook.Tests.UI.EtoUiCollection.Name)]
     public sealed class RookChatPanelTests
     {
+        [Fact]
+        public void Reopening_a_conversation_that_a_tab_still_has_selects_that_tab()
+        {
+            using var ui = new AgentChatProgressTests.PanelThread();
+            ui.Run(() =>
+            {
+                Rook.Tests.UI.EtoTestPlatform.Ensure();
+                using var panel = new RookChatPanel(1);
+                using var tab = AgentChatProgressTests.CreateTab(
+                    AgentChatClient.ForTests(new System.Net.Http.HttpClientHandler(), new Uri("http://127.0.0.1:1")), new List<string>());
+                var page = panel.AddPanelTab("Prime", tab, null);
+                var other = panel.AddPanelTab("Other", new Eto.Forms.Panel(), null);
+                var tabs = (Eto.Forms.TabControl)other.Parent;
+                Assert.Same(other, tabs.SelectedPage);
+                var notices = new List<string>();
+
+                panel.ReopenConversationAsync(
+                    new ConversationSummary { ConversationId = "offline-fixture" }, new PanelDocument(), notices.Add).GetAwaiter().GetResult();
+
+                Assert.Equal(new[] { page, other }, tabs.Pages);
+                Assert.Same(page, tabs.SelectedPage);
+                Assert.Equal(
+                    "This conversation is already open in this tab. If it no longer responds, close the tab and reopen the conversation.",
+                    Assert.Single(notices));
+            });
+        }
+
+        [Fact]
+        public void A_disposed_panel_does_not_name_a_document()
+        {
+            using var ui = new AgentChatProgressTests.PanelThread();
+            ui.Run(() =>
+            {
+                Rook.Tests.UI.EtoTestPlatform.Ensure();
+                var panel = new RookChatPanel(1);
+                panel.Dispose();
+                Assert.Throws<InvalidOperationException>(() => panel.DescribePanelDocument());
+            });
+        }
+
         [Theory]
         [InlineData("anthropic/claude", true)]
         [InlineData("openrouter/anthropic/claude-sonnet-4.5", true)]

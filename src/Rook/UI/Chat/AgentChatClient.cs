@@ -74,6 +74,16 @@ namespace Rook.UI.Chat
         public string? Reasoning { get; set; }
     }
 
+    /// <summary>The document a panel belongs to, read once when the user opens a conversation.</summary>
+    public sealed class PanelDocument
+    {
+        public string HostGenerationId { get; set; } = "";
+        public uint DocumentSerialNumber { get; set; }
+        public int RouteProcessId { get; set; }
+        public string? SavedDocumentDirectory { get; set; }
+        public string DisplayName { get; set; } = "";
+    }
+
     public sealed class ConversationView
     {
         [JsonPropertyName("effectiveSettings")]
@@ -86,6 +96,9 @@ namespace Rook.UI.Chat
 
         [JsonPropertyName("targetAvailable")]
         public bool TargetAvailable { get; set; }
+
+        [JsonPropertyName("documentChanged")]
+        public bool DocumentChanged { get; set; }
 
         [JsonIgnore]
         public Uri? BaseUri { get; set; }
@@ -398,13 +411,21 @@ namespace Rook.UI.Chat
             return view;
         }
 
-        public async Task<ConversationView> ReopenAsync(string conversationId, CancellationToken ct = default)
+        public async Task<ConversationView> ReopenAsync(string conversationId, PanelDocument document, CancellationToken ct = default)
         {
+            if (document == null) throw new ArgumentNullException(nameof(document));
             var baseUri = await GetBaseUriAsync(startIfNeeded: true, ct);
+            var payload = new Dictionary<string, object?>
+            {
+                ["hostGenerationId"] = document.HostGenerationId,
+                ["documentSerialNumber"] = document.DocumentSerialNumber,
+                ["routeProcessId"] = document.RouteProcessId,
+                ["savedDocumentDirectory"] = document.SavedDocumentDirectory,
+            };
             var view = await SendJsonAsync<ConversationView>(
                 HttpMethod.Post,
                 ConversationRoute(baseUri, conversationId, "reopen"),
-                EmptyBody(),
+                payload,
                 ct);
             if (!string.Equals(view.ConversationId, conversationId, StringComparison.Ordinal))
                 throw new ReopenIdentityMismatchException(baseUri, conversationId);
@@ -690,7 +711,8 @@ namespace Rook.UI.Chat
 
         private static bool IsPromptAdmissionRefusal(JsonElement root, HttpStatusCode status)
         {
-            // These closed envelopes originate before start_prompt acquires a supervisor.
+            // These closed envelopes originate before start_prompt acquires a supervisor, except
+            // document_change_not_saved: there the service gave up before it sent anything.
             // HTTP status alone (especially 500 or a broken response) proves no such thing.
             if (root.ValueKind != JsonValueKind.Object) return false;
             var rootFields = 0;
@@ -707,7 +729,7 @@ namespace Rook.UI.Chat
             {
                 HttpStatusCode.BadRequest => code is "invalid_request" or "invalid_conversation_id" or "invalid_prompt" or "invalid_image",
                 HttpStatusCode.Forbidden => code is "origin_refused" or "invalid_session_token",
-                HttpStatusCode.Conflict => code is "conversation_not_open" or "conversation_busy" or "image_unsupported",
+                HttpStatusCode.Conflict => code is "conversation_not_open" or "conversation_busy" or "image_unsupported" or "document_change_not_saved",
                 HttpStatusCode.RequestEntityTooLarge => code == "request_too_large",
                 _ => false,
             };

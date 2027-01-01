@@ -33,7 +33,10 @@ namespace Rook.UI.Chat
 
         internal static readonly TimeSpan CloseDeadline = TimeSpan.FromSeconds(45);
         private readonly object _gate = new();
-        private readonly Dictionary<string, Task> _pending = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, PendingClose> _pending = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Reservation> _reservations = new(StringComparer.Ordinal);
+        private readonly TaskCompletionSource<bool> _disposal =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Func<Uri, string, string?, CancellationToken, Task> _closeAsync;
         private bool _disposed;
 
@@ -54,24 +57,55 @@ namespace Rook.UI.Chat
             if (request == null) throw new ArgumentNullException(nameof(request));
             lock (_gate)
             {
-                if (_disposed || _pending.ContainsKey(request.ConversationId)) return;
-                var task = Task.Run(() => DeliverAsync(request));
-                _pending.Add(request.ConversationId, task);
+                if (_disposed) return;
+                // One close is enough, unless the earlier one was queued while a tab was opening the
+                // conversation: it can have reached the service before that tab opened it.
+                if (_pending.TryGetValue(request.ConversationId, out var earlier) && !earlier.QueuedWhileReserved) return;
+                var close = new PendingClose(_reservations.ContainsKey(request.ConversationId));
+                close.Delivery = Task.Run(() => DeliverAsync(request, close, earlier?.Delivery));
+                _pending[request.ConversationId] = close;
+            }
+        }
+
+        /// <summary>
+        /// Waits until no other tab is opening the conversation and no close of it is pending, then
+        /// keeps others from opening it until the result is disposed. The close of a tab that opened
+        /// under a reservation is therefore never taken for a duplicate of an earlier tab's close.
+        /// </summary>
+        internal async Task<IDisposable> ReserveAsync(string conversationId)
+        {
+            while (true)
+            {
+                Task blocker;
+                lock (_gate)
+                {
+                    if (_disposed) throw new ObjectDisposedException(nameof(ConversationCloseCoordinator));
+                    if (_reservations.TryGetValue(conversationId, out var held)) blocker = held.Released;
+                    else if (_pending.TryGetValue(conversationId, out var close)) blocker = close.Delivery;
+                    else
+                    {
+                        var reservation = new Reservation(this, conversationId);
+                        _reservations.Add(conversationId, reservation);
+                        return reservation;
+                    }
+                }
+                await Task.WhenAny(blocker, _disposal.Task).ConfigureAwait(false);
             }
         }
 
         public async Task<bool> DrainAsync(TimeSpan deadline)
         {
             Task[] snapshot;
-            lock (_gate) snapshot = _pending.Values.ToArray();
+            lock (_gate) snapshot = _pending.Values.Select(close => close.Delivery).ToArray();
             if (snapshot.Length == 0) return true;
             var all = Task.WhenAll(snapshot);
             var timeout = Task.Delay(deadline);
             return ReferenceEquals(await Task.WhenAny(all, timeout).ConfigureAwait(false), all);
         }
 
-        private async Task DeliverAsync(ConversationCloseRequest request)
+        private async Task DeliverAsync(ConversationCloseRequest request, PendingClose close, Task? earlier)
         {
+            if (earlier != null) await earlier.ConfigureAwait(false);
             try
             {
                 using var cts = new CancellationTokenSource(CloseDeadline);
@@ -84,7 +118,10 @@ namespace Rook.UI.Chat
             }
             finally
             {
-                lock (_gate) _pending.Remove(request.ConversationId);
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_pending[request.ConversationId], close)) _pending.Remove(request.ConversationId);
+                }
             }
         }
 
@@ -102,6 +139,40 @@ namespace Rook.UI.Chat
         public void Dispose()
         {
             lock (_gate) _disposed = true;
+            _disposal.TrySetResult(true);
+        }
+
+        private sealed class PendingClose
+        {
+            public PendingClose(bool queuedWhileReserved) => QueuedWhileReserved = queuedWhileReserved;
+            public bool QueuedWhileReserved { get; }
+            public Task Delivery { get; set; } = Task.CompletedTask;
+        }
+
+        private sealed class Reservation : IDisposable
+        {
+            private readonly ConversationCloseCoordinator _owner;
+            private readonly string _conversationId;
+            private readonly TaskCompletionSource<bool> _released =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Reservation(ConversationCloseCoordinator owner, string conversationId)
+            {
+                _owner = owner;
+                _conversationId = conversationId;
+            }
+
+            public Task Released => _released.Task;
+
+            public void Dispose()
+            {
+                lock (_owner._gate)
+                {
+                    if (_released.Task.IsCompleted) return;
+                    _owner._reservations.Remove(_conversationId);
+                    _released.SetResult(true);
+                }
+            }
         }
     }
 }

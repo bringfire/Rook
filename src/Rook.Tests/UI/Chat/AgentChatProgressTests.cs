@@ -607,16 +607,20 @@ namespace Rook.Tests.UI.Chat
             public static Harness Create(HttpMessageHandler handler)
                 => Create(AgentChatClient.ForTests(handler, new Uri("http://127.0.0.1:1")), new List<string>());
 
-            public static Harness Create(AgentChatClient client, List<string> scripts)
+            /// <param name="reopened">A tab under test that is not open yet; without it, an open one is made.</param>
+            public static Harness Create(AgentChatClient client, List<string> scripts, AgentChatTab? reopened = null)
             {
                 Rook.Tests.UI.EtoTestPlatform.Ensure();
                 SynchronizationContext.SetSynchronizationContext(null);
                 var h = new Harness { Client = client, Scripts = scripts };
-                var tab = new AgentChatTab(new CreateConversationRequest(), h.Client, null, initializePresentation: false);
+                var tab = reopened ?? new AgentChatTab(new CreateConversationRequest(), h.Client, null, initializePresentation: false);
                 Invoke(tab, typeof(ChatTab), "InitializeComponents");
                 Set(tab, typeof(ChatTab), "_statusStack", new StackLayout());
-                Set(tab, typeof(AgentChatTab), "_conversationBaseUri", new Uri("http://127.0.0.1:1"));
-                Set(tab, typeof(AgentChatTab), "_conversationId", "offline-fixture");
+                if (reopened == null)
+                {
+                    Set(tab, typeof(AgentChatTab), "_conversationBaseUri", new Uri("http://127.0.0.1:1"));
+                    Set(tab, typeof(AgentChatTab), "_conversationId", "offline-fixture");
+                }
                 var surface = Get(tab, typeof(ChatTab), "_webSurface");
                 // Replace only Eto's native script executor. The actual tab, HTTP parser,
                 // ChatTab and RookWebSurface execute unchanged; no browser/service is started.
