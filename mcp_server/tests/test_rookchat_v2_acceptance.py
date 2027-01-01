@@ -16,7 +16,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,7 @@ from rook.agent.chat import (
     server as chat_server,
 )
 from rook.agent.chat.acp_conversation import (
+    REBOUND_DOCUMENT_NOTICE,
     AcpConversationManager,
     CreateConversationRequest,
     DirectAcpProcessFactory,
@@ -1480,3 +1481,117 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
                 with contextlib.suppress(Exception):
                     await daemon.shutdown()
         await provider.stop()
+
+
+@pytest.fixture
+def installed_prime_copy(tmp_path_factory: pytest.TempPathFactory):
+    """A private copy of the installed Prime runtime, for a machine without the staging folders.
+
+    The installed folder is only read.
+    """
+    if env_root := os.environ.get("ROOK_ACCEPTANCE_PRIME_ROOT"):
+        source = Path(env_root)
+    else:
+        source = Path(os.environ["LOCALAPPDATA"]) / "Rook/app/prime"
+    runtime_id = kernel_env = None
+    if (source / "current.json").is_file():
+        runtime_id = artifact.read_current_runtime_id(source)
+        manifest = json.loads((source / "runtimes" / runtime_id / "runtime-manifest.json").read_text(encoding="utf-8"))
+        kernel_env = manifest.get("kernelEnv")
+    if kernel_env is None:
+        message = f"No Prime runtime with its own kernel environment in {source}"
+        if os.environ.get("ROOK_ACCEPTANCE_REQUIRE_LIVE") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+
+    # Short names: the kernel environment has deep paths.
+    prime_root = tmp_path_factory.mktemp("rook") / "app/prime"
+    shutil.copytree(
+        source / "runtimes" / runtime_id,
+        prime_root / "runtimes" / runtime_id,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    kernel_folder = Path("kernel-venvs") / kernel_env["kernelEnvId"]
+    shutil.copytree(source / kernel_folder, prime_root / kernel_folder)
+    shutil.copy2(source / "current.json", prime_root / "current.json")
+    prime_runtime.load_and_verify_runtime(prime_root, runtime_id)
+    yield prime_root
+    shutil.rmtree(prime_root, ignore_errors=True)  # about 450 MB
+
+
+@pytest.mark.asyncio
+async def test_closed_document_conversation_moves_to_another_document(
+    installed_prime_copy: Path,
+    tmp_path: Path,
+) -> None:
+    """The document and its folder are gone; the conversation goes on in another document."""
+    data_dir = tmp_path / "data"
+    base_env = _isolated_base_env(tmp_path / "isolated", installed_prime_copy.parent, data_dir)
+    folder_a = tmp_path / "folder A"
+    folder_b = tmp_path / "Jürgen's part 2"
+    folder_a.mkdir()
+    folder_b.mkdir()
+
+    def responder(_index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        if body["messages"][-1]["role"] == "tool":
+            return {"type": "text", "content": "TURN_DONE"}
+        code = "import os\nprint(ascii(os.getcwd()))"
+        return {"type": "tool_call", "id": f"call_{_index}", "name": "ipython", "arguments": {"code": code}}
+
+    def kernel_folder() -> str:
+        """What the kernel printed in the turn that has just ended."""
+        return _messages_text(provider.requests[-1]["body"]["messages"][-1:])
+
+    provider = MockOpenAiProvider(responder)
+    await provider.start()
+    manager = None
+    try:
+        _write_local_gw_config(data_dir, provider)
+        _, manager, _ = _build_stack(
+            installed_prime_copy,
+            data_dir,
+            base_env,
+            rhino_pid=os.getpid(),
+            service_instance_id="closed-document",
+        )
+        first = _binding()
+        view = await manager.create(CreateConversationRequest(first, str(folder_a), None, None))
+        conversation_id = view.conversation_id
+        result, _ = await _run_turn_with_timeout(manager, conversation_id, "Remember CLOSED_DOC_TOKEN_417")
+        assert result.outcome == "settled"
+        assert ascii(str(folder_a)) in kernel_folder()
+        session_file = _acp_paths_for(data_dir).session_path(conversation_id)
+        header = session_file.read_bytes().splitlines(keepends=True)[0]
+        assert (await manager.close(conversation_id)).outcome == "clean"
+        shutil.rmtree(folder_a)
+
+        # The host generation stays the same, so only the document differs.
+        request = replace(
+            _reopen(replace(first, rhino_document_serial=2)),
+            saved_document_directory=str(folder_b),
+        )
+        reopened = await manager.reopen(conversation_id, request)
+        assert reopened.document_changed is True
+        sent_before = len(provider.requests)
+        result, _ = await _run_turn_with_timeout(manager, conversation_id, "WHERE_ARE_WE_NOW")
+        assert result.outcome == "settled"
+
+        messages = provider.requests[sent_before]["body"]["messages"]
+        assert "CLOSED_DOC_TOKEN_417" in _messages_text(messages[:-1])
+        assert messages[-1]["role"] == "user"
+        assert _messages_text(messages[-1:]).split("\n") == [REBOUND_DOCUMENT_NOTICE, "WHERE_ARE_WE_NOW"]
+        assert ascii(str(folder_b)) in kernel_folder()
+        assert not folder_a.exists()
+        assert session_file.read_bytes().splitlines(keepends=True)[0] == header
+
+        assert (await manager.close(conversation_id)).outcome == "clean"
+        again = await manager.reopen(conversation_id, request)
+        assert again.document_changed is False
+    finally:
+        if manager is not None:
+            await manager.shutdown()
+        await provider.stop()
+    # Running it must not have changed the sealed package.
+    prime_runtime.load_and_verify_runtime(
+        installed_prime_copy, artifact.read_current_runtime_id(installed_prime_copy)
+    )

@@ -179,7 +179,7 @@ RookChat C# panel
 → Rook gateway / RookNative
 ```
 
-RookChat owns the durable conversation association, directly owned ACP process and connection, transport correlation, bounded presentation, runtime identity, and immutable Rook target binding. Prime owns reasoning, transcript, goals, compaction, model context, and semantic completion. Normal Rook tools are delivered through the service-declared MCP server and remain subject to Rook's capability, target, command, and gateway enforcement.
+RookChat owns the durable conversation association, directly owned ACP process and connection, transport correlation, bounded presentation, runtime identity, and the Rook target binding. The binding is fixed while a conversation is open and is set to the panel's document when it is reopened. A call that names a closed Rhino document is refused, with the exceptions listed in CURRENT_ARCHITECTURE.md. Prime owns reasoning, transcript, goals, compaction, model context, and semantic completion. Normal Rook tools are delivered through the service-declared MCP server and remain subject to Rook's capability, target, command, and gateway enforcement.
 
 The modules under `agent/chat/` implement ACP transport, conversation storage, bounded presentation, runtime verification, and the authenticated HTTP surface. RookChat does not retain the internal `RookAgent`/`ToolRegistry` loop as a second chat backend. Shared helpers that remain under this package serve classified non-chat or internal-agent consumers; they do not form another RookChat implementation.
 
