@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import subprocess
 import sys
@@ -433,3 +434,71 @@ def test_notice_marker_is_beside_the_record_and_is_not_listed(paths: AcpDataPath
     assert AssociationStore(paths).list() == (published,)
     with pytest.raises(ValueError):
         paths.notice_path("../escape")
+
+
+@pytest.mark.parametrize("names_the_same_folder", [True, False])
+def test_header_check_with_unreachable_folders(
+    paths: AcpDataPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names_the_same_folder: bool
+) -> None:
+    def unreachable(path):
+        raise OSError(22, "The network location cannot be reached", str(path), 1231)
+
+    session = paths.sessions_root / "one.jsonl"
+    expected = tmp_path / "Project"
+    _write_header(session, cwd=Path(str(expected).upper()) if names_the_same_folder else tmp_path / "other")
+    finalpath = ntpath._getfinalpathname
+    monkeypatch.setattr(
+        ntpath,
+        "_getfinalpathname",
+        lambda path: finalpath(path) if str(path).lower().startswith(str(paths.root).lower()) else unreachable(path),
+    )
+
+    def check() -> PrimeSessionHeader:
+        return validate_prime_session_header(
+            session, expected_id=None, expected_cwd=expected, sessions_root=paths.sessions_root
+        )
+
+    if names_the_same_folder:
+        assert check().working_directory == str(expected).upper()
+    else:
+        with pytest.raises(SessionUnavailable, match="does not match the association"):
+            check()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_get_retries_a_record_that_is_being_replaced(
+    paths: AcpDataPaths, published, monkeypatch: pytest.MonkeyPatch, recovers: bool
+) -> None:
+    read_bytes = Path.read_bytes
+    attempts = []
+
+    def busy(path):
+        attempts.append(path)
+        if recovers and len(attempts) > 1:
+            return read_bytes(path)
+        raise PermissionError("injected")
+
+    monkeypatch.setattr(Path, "read_bytes", busy)
+    store = AssociationStore(paths)
+    if recovers:
+        assert store.get(published.conversation_id) == published
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(SessionUnavailable):
+            store.get(published.conversation_id)
+        assert len(attempts) > 1
+
+
+def test_get_does_not_retry_a_missing_record(
+    paths: AcpDataPaths, published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = []
+
+    def missing(path):
+        attempts.append(path)
+        raise FileNotFoundError("injected")
+
+    monkeypatch.setattr(Path, "read_bytes", missing)
+    with pytest.raises(SessionUnavailable, match="association is missing"):
+        AssociationStore(paths).get(published.conversation_id)
+    assert len(attempts) == 1

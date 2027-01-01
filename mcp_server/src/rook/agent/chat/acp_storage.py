@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -20,6 +21,8 @@ MAX_SESSION_HEADER_BYTES = 64 * 1024
 MAX_ASSOCIATION_BYTES = 64 * 1024
 SUPPORTED_SESSION_HEADER_VERSIONS = frozenset({3})
 ASSOCIATION_SCHEMA_VERSION = 1
+_RECORD_READ_ATTEMPTS = 5
+_RECORD_READ_RETRY_SECONDS = 0.01
 _WINDOWS_ATOMIC_PUBLISH = os.name == "nt"
 
 
@@ -129,6 +132,15 @@ def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(str(_canonical_path(left))) == os.path.normcase(str(_canonical_path(right)))
 
 
+def _same_folder(left: Path, right: Path) -> bool:
+    if os.path.normcase(str(left)) == os.path.normcase(str(right)):
+        return True
+    try:
+        return _same_path(left, right)
+    except OSError:  # resolve(strict=False) still raises for some unreachable network drives
+        return False
+
+
 def _is_under(path: Path, root: Path) -> bool:
     try:
         _canonical_path(path).relative_to(_canonical_path(root))
@@ -199,12 +211,16 @@ def validate_prime_session_header(
     if not isinstance(stored_cwd, str) or not stored_cwd.strip():
         raise SessionUnavailable("session working directory is invalid")
     stored_path = Path(stored_cwd)
-    if not stored_path.is_absolute() or not _same_path(stored_path, expected_cwd):
+    if not stored_path.is_absolute() or not _same_folder(stored_path, expected_cwd):
         raise SessionUnavailable("session working directory does not match the association")
+    try:
+        stored_path = _canonical_path(stored_path)
+    except OSError:  # unreachable, as in _same_folder
+        pass
     return PrimeSessionHeader(
         version=version,
         session_id=session_id,
-        working_directory=str(_canonical_path(stored_path)),
+        working_directory=str(stored_path),
     )
 
 
@@ -342,10 +358,8 @@ class AssociationStore:
 
     def get(self, conversation_id: str) -> ConversationAssociation:
         path = self.paths.conversation_path(conversation_id)
-        if _is_symlink_or_reparse(path):
-            raise SessionUnavailable("association is a reparse point")
         try:
-            raw = path.read_bytes()
+            raw = _read_record(path)
         except OSError as exc:
             raise SessionUnavailable("association is missing") from exc
         if not raw or len(raw) > MAX_ASSOCIATION_BYTES:
@@ -389,6 +403,20 @@ class AssociationStore:
         if not path.is_file() or _is_symlink_or_reparse(path):
             raise SessionUnavailable("association is unavailable")
         return str(self.paths.session_path(conversation_id).resolve(strict=False))
+
+
+def _read_record(path: Path) -> bytes:
+    attempt = 1
+    while True:
+        try:
+            if _is_symlink_or_reparse(path):
+                raise SessionUnavailable("association is a reparse point")
+            return path.read_bytes()
+        except PermissionError:  # another Rook service may be replacing the record just now
+            if attempt == _RECORD_READ_ATTEMPTS:
+                raise
+            attempt += 1
+            time.sleep(_RECORD_READ_RETRY_SECONDS)
 
 
 def _association_bytes(association: ConversationAssociation) -> bytes:

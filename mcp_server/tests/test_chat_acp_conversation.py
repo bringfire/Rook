@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ntpath
 import os
 import platform
 import sys
@@ -1923,6 +1924,32 @@ async def test_reopening_does_not_need_the_stored_folder(tmp_path: Path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("winerror", [64, 1231, 1326])
+async def test_an_unreachable_folder_opens_in_the_workspace(tmp_path: Path, monkeypatch, winerror):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    finalpath = ntpath._getfinalpathname
+
+    def unreachable(path):
+        if str(path).lower() == str(used.folder_a).lower():
+            raise OSError(22, "injected", str(path), winerror)
+        return finalpath(path)
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", unreachable)
+    with pytest.raises(OSError):
+        used.folder_a.resolve()
+
+    view = await used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_a)))
+
+    assert view.document_changed is True
+    assert used.factory.launch_count == launches + 1
+    workspace = used.paths.workspace_path(used.cid)
+    assert Path(used.factory.processes[-1].mcp_cwd) == workspace.resolve()
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop_reason", ["cancelled", "max_tokens"])
 async def test_a_first_prompt_that_does_not_end_normally_keeps_the_notice_due(tmp_path: Path, stop_reason):
     used = await _used_in_a(tmp_path)
@@ -2062,15 +2089,22 @@ async def _blocked_first_prompt_in_b(used: SimpleNamespace, *, ends: str) -> Act
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ends", ["cancelled", "end_turn"])
-@pytest.mark.parametrize("operation", ["close", "shutdown"])
+@pytest.mark.parametrize("operation", ["close", "shutdown", "daemon_exit"])
 async def test_closing_during_the_first_prompt_keeps_the_notice_for_the_next_opening(tmp_path: Path, operation, ends):
     used = await _used_in_a(tmp_path)
     supervisor = await _blocked_first_prompt_in_b(used, ends=ends)
 
     if operation == "close":
         await used.manager.close(used.cid)
-    else:
+    elif operation == "shutdown":
         await used.manager.shutdown()
+    else:
+        from rook.agent.chat.acp_process import PrimeLaunch
+
+        _open_process(used.manager, used.cid).launch = PrimeLaunch(
+            argv=(), environment={}, cwd=tmp_path, schema_version=2, daemon_generation_id=10
+        )
+        await used.manager._handle_daemon_exit(SimpleNamespace(generation_id=10))
 
     result = await supervisor.result_task
     assert result.outcome == ("settled" if ends == "end_turn" else "cancelled")
@@ -2078,6 +2112,11 @@ async def test_closing_during_the_first_prompt_keeps_the_notice_for_the_next_ope
     assert used.store.get(used.cid).binding == _binding()
 
     later, store, _, _, _ = _manager(tmp_path)
+    if operation == "daemon_exit":
+        with pytest.raises(SessionRecoveryRequired):
+            await later.reopen(used.cid, _reopen(BINDING_B))
+        (claim,) = used.paths.claims_root.glob("*.open.claim")
+        claim.unlink()
     assert (await later.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
     assert await _sent_texts(later, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
     assert store.get(used.cid).binding == BINDING_B
