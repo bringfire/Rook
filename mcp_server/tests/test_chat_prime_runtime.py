@@ -237,7 +237,7 @@ def test_new_launch_uses_exact_flags_and_reopen_has_no_model_override(verified_r
         "high",
     )
 
-    reopened = build_prime_argv(contract, session_path, None, None, reopen=True)
+    reopened = build_prime_argv(contract, session_path, None, None, reopen=True, working_directory=tmp_path)
     assert "--model" not in reopened
     assert "--thinking" not in reopened
     assert "--no-approve" in reopened
@@ -535,7 +535,7 @@ def test_relocated_payload_reaches_real_argv_consumer(tmp_path):
     new = tmp_path / "new"
     old.rename(new)
     contract = load_and_verify_runtime(new, runtime_id)
-    argv = build_prime_argv(contract, tmp_path / "session.jsonl", None, None, True)
+    argv = build_prime_argv(contract, tmp_path / "session.jsonl", None, None, True, working_directory=tmp_path)
     assert argv[0] == str(new / "runtimes" / runtime_id / "pi.exe")
     assert str(old) not in " ".join(argv)
 
@@ -579,7 +579,8 @@ def test_new_release_provenance_does_not_reject_recorded_historical_runtime(tmp_
         contract = load_and_verify_runtime(prime, runtime_id)
         assert contract.compatibility_patch_commit == expected_prime
         assert contract.uv_version == expected_uv
-        assert build_prime_argv(contract, tmp_path / "session.jsonl", None, None, True)[0] == str(prime / "runtimes" / runtime_id / "pi.exe")
+        assert build_prime_argv(contract, tmp_path / "session.jsonl", None, None, True,
+                                working_directory=tmp_path)[0] == str(prime / "runtimes" / runtime_id / "pi.exe")
     assert (prime / "runtimes" / old_id / "runtime-manifest.json").read_bytes() == old_manifest
 
     (prime / "runtimes" / old_id / "pi.exe").write_bytes(b"changed history")
@@ -935,3 +936,32 @@ def test_prime_child_environments_scrub_rook_session_nonce_for_v1_and_v2(
     service_main.main()
     assert len(captured) == 1
     assert not any(k.upper() == "ROOK_SESSION_NONCE" for k in captured[0])
+
+
+@pytest.fixture(params=[1, 2], ids=["schema1", "schema2"])
+def contract_and_socket(request, tmp_path: Path):
+    if request.param == 1:
+        contract, _ = request.getfixturevalue("verified_runtime")
+        return contract, {}
+    return _v2_contract(tmp_path, {}), {"daemon_socket": "fixture"}
+
+
+def test_reopen_names_the_working_folder(contract_and_socket, tmp_path: Path) -> None:
+    contract, socket = contract_and_socket
+    folder = tmp_path / "J\u00fcrgen's part 2"
+    argv = build_prime_argv(contract, tmp_path / "s.jsonl", None, None, True, working_directory=folder, **socket)
+    assert _pair(argv, "--cwd") == str(folder)
+    assert argv.count("--cwd") == 1
+
+
+def test_reopen_without_a_folder_is_refused(contract_and_socket, tmp_path: Path) -> None:
+    contract, socket = contract_and_socket
+    with pytest.raises(PrimeLaunchError, match="working_directory_required"):
+        build_prime_argv(contract, tmp_path / "s.jsonl", None, None, True, **socket)
+
+
+def test_a_new_conversation_sends_no_folder_flag(contract_and_socket, tmp_path: Path) -> None:
+    contract, socket = contract_and_socket
+    argv = build_prime_argv(contract, tmp_path / "s.jsonl", None, None, False,
+                            working_directory=tmp_path, **socket)
+    assert "--cwd" not in argv

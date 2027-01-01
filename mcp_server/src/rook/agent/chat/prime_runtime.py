@@ -329,12 +329,15 @@ def build_prime_argv(
     requested_reasoning: str | None,
     reopen: bool,
     *,
+    working_directory: Path | None = None,
     daemon_socket: str | None = None,
 ) -> tuple[str, ...]:
     if not session_path.is_absolute():
         session_path = session_path.resolve()
     if reopen and (requested_model is not None or requested_reasoning is not None):
         raise PrimeLaunchError("reopen_override_refused")
+    if reopen and working_directory is None:
+        raise PrimeLaunchError("working_directory_required")
     if requested_model is not None and (
         "/" not in requested_model or any(not part.strip() for part in requested_model.split("/", 1))
     ):
@@ -395,6 +398,9 @@ def build_prime_argv(
         values.extend(("--model", requested_model))
     if requested_reasoning is not None:
         values.extend(("--thinking", requested_reasoning))
+    if reopen:
+        # Without it a resumed session keeps the folder stored in its session file.
+        values.extend(("--cwd", str(working_directory)))
     argv = tuple(values)
     if "--api-key" in argv or "--provider" in argv:
         raise PrimeLaunchError("forbidden_launch_argument")

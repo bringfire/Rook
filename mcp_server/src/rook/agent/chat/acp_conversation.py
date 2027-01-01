@@ -269,6 +269,7 @@ class PreparedV2AcpLaunch:
                 None if self.reopen else self.association.requested_initial_model,
                 None if self.reopen else self.association.requested_initial_reasoning,
                 self.reopen,
+                working_directory=Path(self.association.working_directory),
                 daemon_socket=daemon_gen.daemon_socket,
             )
             environment = build_prime_v2_env(
@@ -326,6 +327,7 @@ class DirectAcpProcessFactory:
             None if reopen else association.requested_initial_model,
             None if reopen else association.requested_initial_reasoning,
             reopen,
+            working_directory=Path(association.working_directory),
         )
         # The service injects this canonical root; neither cwd nor session paths own configuration.
         environment = (build_configuration_env(self._base_environment, contract,

@@ -970,7 +970,7 @@ async def test_prepared_launch_carries_association_cwd_through_real_sdk(tmp_path
     # Replace only the executable behavior; retain factory -> prepared launch -> SDK subprocess.
     argv = (sys.executable, "-I", "-c",
             f"from pathlib import Path; Path({str(output)!r}).write_text(str(Path.cwd()), encoding='utf-8')")
-    monkeypatch.setattr("rook.agent.chat.acp_conversation.build_prime_argv", lambda *_: argv)
+    monkeypatch.setattr("rook.agent.chat.acp_conversation.build_prime_argv", lambda *_, **__: argv)
     prepared = DirectAcpProcessFactory({"PATH": str(Path(sys.executable).parent),
         "ROOK_DATA_DIR": str(tmp_path / "data")}).prepare(contract, provisional, reopen)
     claim = OpenClaim.acquire(paths.claims_root, provisional.session_path)
@@ -982,6 +982,40 @@ async def test_prepared_launch_carries_association_cwd_through_real_sdk(tmp_path
         result = await process.retire(send_close=False)
         assert result.child_exit_observed
         assert not claim.path.exists()
+
+
+@pytest.mark.asyncio
+async def test_v2_prepared_reopen_names_the_association_folder(tmp_path: Path, monkeypatch):
+    from .test_chat_prime_runtime import _v2_contract
+
+    contract = _v2_contract(tmp_path, {})
+    paths = _paths(tmp_path)
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    provisional = AssociationStore(paths).reserve_provisional(
+        binding=_binding(), runtime_id=contract.runtime_id, working_directory=saved,
+        requested_model=None, requested_reasoning=None)
+
+    async def ensure_running(_contract):
+        return SimpleNamespace(daemon_socket="fixture", daemon_state_dir=tmp_path / "state",
+                               daemon_cache_dir=tmp_path / "cache", generation_id=1)
+
+    observed = {}
+
+    async def fake_start(launch, received_claim, *, launch_generation):
+        observed["argv"] = launch.argv
+        received_claim.release_no_child_created()
+        return object()
+
+    monkeypatch.setattr("rook.agent.chat.acp_conversation.OwnedAcpProcess.start", fake_start)
+    factory = DirectAcpProcessFactory(
+        {"PATH": "C:/approved"},
+        daemon_manager=SimpleNamespace(data_root=tmp_path / "data", ensure_running=ensure_running))
+    claim = OpenClaim.acquire(paths.claims_root, provisional.session_path)
+    await factory.prepare(contract, provisional, True).start(claim, launch_generation=2)
+
+    argv = observed["argv"]
+    assert argv[argv.index("--cwd") + 1] == provisional.working_directory
 
 
 @pytest.mark.asyncio
@@ -1020,6 +1054,7 @@ async def test_direct_factory_reopen_drops_creation_time_model_overrides(tmp_pat
     await prepared.start(claim, launch_generation=2)
     assert "--model" not in observed["argv"]
     assert "--thinking" not in observed["argv"]
+    assert observed["argv"][observed["argv"].index("--cwd") + 1] == provisional.working_directory
     environment = observed["environment"]
     assert not any(value == "must-not-reach-child" for value in environment.values())
     assert environment == {
