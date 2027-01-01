@@ -885,11 +885,155 @@ namespace Rook.Tests.UI.Chat
                 Assert.Null(BlockReason(h.Tab));
                 Assert.Equal("Conversation connected", h.StatusText);
 
-                // Afterwards Clear is an ordinary Clear again.
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_reopened_message_again_until_a_prompt_was_submitted()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", Error("internal_error", "cache unreadable"), HttpStatusCode.InternalServerError);
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                var shown = new[]
+                {
+                    AddMessage("system", AgentChatTab.ReopenedMessage(true, "part.3dm")),
+                    AddMessage("system", "Earlier messages could not be loaded: cache unreadable"),
+                };
+
+                for (var clears = 1; clears <= 2; clears++)
+                {
+                    ClickClear(h);
+                    h.Pump();
+                    Assert.Equal("Chat cleared", h.StatusText);
+                    LoadPage(h); // must not double it
+                    h.Pump();
+                    var cleared = h.Scripts.LastIndexOf("window.chatAPI.clearMessages()");
+                    Assert.Equal(shown, h.Scripts.Skip(cleared).Where(s => s.Contains("addMessage(")));
+                    Assert.Null(BlockReason(h.Tab));
+                }
+
+                h.Submit();
                 ClickClear(h);
                 h.Pump();
-                Assert.Single(h.Scripts, AddMessage("system", "Conversation reopened."));
+                Assert.DoesNotContain(
+                    h.Scripts.Skip(h.Scripts.LastIndexOf("window.chatAPI.clearMessages()")), s => s.Contains("addMessage("));
                 Assert.Equal("Chat cleared", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_reopened_message_that_the_page_had_not_taken_yet()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History(turns: 3));
+                using var h = ReopeningTab(http, coordinator);
+                h.Pump();
+                var message = AddMessage("system", "Conversation reopened.");
+                // All but one of the scripts that the page may run at a time do not finish.
+                h.HoldScripts = true;
+                var setProcessing = typeof(ChatTab).GetMethod("SetProcessingUi", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                for (var i = 1; i < RookWebSurface.MaxInFlightScripts; i++) setProcessing.Invoke(h.Tab, new object[] { false });
+                h.Pump();
+                // The result is applied in one go, however slow this machine is.
+                typeof(PresentationQueue).GetField("_drainBudget", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(h.Presentation, TimeSpan.FromMinutes(1));
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                Assert.Null(BlockReason(h.Tab)); // the message was handed over ...
+                Assert.Contains(AddMessage("user", "question 1"), h.Scripts);
+                Assert.DoesNotContain(message, h.Scripts); // ... and waits behind the unfinished scripts
+
+                ClickClear(h);
+                h.Pump();
+                h.ReleaseAll();
+                Assert.Single(h.Scripts, message);
+                Assert.True(h.Scripts.IndexOf(message) > h.Scripts.IndexOf("window.chatAPI.clearMessages()"));
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_reopened_message_on_a_page_that_was_loaded_again_after_its_process_ended()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                h.Scripts.Clear(); // the page that showed them is gone
+
+                typeof(RookWebSurface).GetField("_webViewReady", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(h.Surface, false);
+                ClickClear(h);
+                h.Pump();
+                Assert.Empty(h.Scripts);
+                LoadPage(h);
+                h.Pump();
+
+                Assert.Single(h.Scripts, AddMessage("system", "Conversation reopened."));
+                Assert.Null(BlockReason(h.Tab));
+            });
+        }
+
+        [Fact]
+        public void The_message_shown_again_does_not_end_the_prompt_that_follows_the_Clear()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                var prompt = http.Hold("prompt");
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                ClickClear(h); // its content is still queued when the prompt is submitted
+                var submitted = h.SubmitWithoutPumping();
+                h.Pump();
+                Assert.True(h.IsProcessing);
+                Assert.Equal(2, h.Scripts.Count(s => s == AddMessage("system", "Conversation reopened.")));
+
+                prompt.SetResult(RecordingHandler.Response(SettledTerminal));
+                h.WaitForCompletion(submitted);
+                h.Pump();
+                Assert.False(h.IsProcessing);
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_error_of_a_failed_reopen_every_time()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", Error("session_recovery_required", "service says no"), HttpStatusCode.Conflict);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                ClickClear(h);
+                h.Pump();
+                h.Submit(); // nothing was sent, because no conversation is open
+                ClickClear(h);
+                h.Pump();
+
+                Assert.Equal(3, h.Scripts.Count(s => s == AddMessage("error", "service says no")));
             });
         }
 
@@ -934,6 +1078,32 @@ namespace Rook.Tests.UI.Chat
 
                 h.Submit();
                 Assert.Contains(AddMessage("error", "marker not written"), h.Scripts);
+                Assert.Null(BlockReason(h.Tab));
+                h.Submit();
+                Assert.Contains("prompt 2 done", http.Entries);
+                Assert.Equal("Ready", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_command_refused_before_the_document_notice_is_explained_and_the_next_prompt_is_taken()
+        {
+            const string refusal = "This conversation now works in another document. Send a normal message first, " +
+                "so that Prime is told; then repeat the command.";
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", History());
+                http.Answer("prompt", Error("invalid_prompt", refusal), HttpStatusCode.BadRequest);
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                h.Submit();
+                Assert.Contains(AddMessage("error", refusal), h.Scripts);
                 Assert.Null(BlockReason(h.Tab));
                 h.Submit();
                 Assert.Contains("prompt 2 done", http.Entries);

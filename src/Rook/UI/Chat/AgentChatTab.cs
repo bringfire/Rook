@@ -208,7 +208,7 @@ namespace Rook.UI.Chat
         private volatile bool _uiAttached = true;
         private bool _deleted;
         private bool _promptOutcomeUnconfirmed;
-        // Reopening only: true until the result of it was shown, and what shows that result once it is known.
+        // Reopening only: true until the result of it was shown, and what shows that result, kept until a prompt is submitted.
         private volatile bool _opening;
         private Action? _showOpeningResult;
         private int? _openingResultGeneration; // the display generation it was queued for
@@ -391,8 +391,8 @@ namespace Rook.UI.Chat
                 : "Conversation reopened.";
 
         /// <summary>
-        /// Show the result of reopening and, behind it, end the block on prompts. Kept until it was
-        /// applied, because it waits for the page, and because Clear drops queued content.
+        /// Show the result of reopening and, behind it, end the block on prompts. Kept until the first
+        /// prompt is submitted: it waits for the page, and Clear drops what the page has not taken yet.
         /// </summary>
         private void ShowOpeningResult(Action addMessages, Action setStatus)
         {
@@ -401,8 +401,8 @@ namespace Rook.UI.Chat
                 addMessages();
                 EnqueueContent("opening:end", () =>
                 {
+                    if (!_opening) return; // shown again after a Clear
                     _opening = false;
-                    _showOpeningResult = null;
                     SetProcessingUi(false);
                     // Queued again, so that it lands behind a status that a Clear queued in the meantime.
                     setStatus();
@@ -449,6 +449,7 @@ namespace Rook.UI.Chat
             GetConversation(out var baseUri, out var conversationId);
             if (baseUri == null || string.IsNullOrEmpty(conversationId))
                 throw new InvalidOperationException("Prime conversation is not open.");
+            _showOpeningResult = null; // from here on a Clear removes it like everything else
 
             // Request truth (Contract 1): reader-owned, synchronous, never queued, and
             // scoped to this request. Settlement of request N can re-enable the composer
