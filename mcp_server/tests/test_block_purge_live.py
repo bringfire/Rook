@@ -185,3 +185,11 @@ for name in {placed!r}: place(name)
     assert await _merge(*names, dry_run=False) == expected
     left = await _purge()
     assert {name: name not in left for name in expected} == expected
+
+
+@pytest.mark.parametrize("state", ["Hide", "Lock"])
+async def test_a_merged_source_can_be_purged_when_its_instance_is_hidden_or_locked(fresh_document, state):
+    await _run(f'define("Target"); define("Source"); doc.Objects.{state}(place("Source"), True)')
+    assert await _merge("Target", "Source", dry_run=True) == {"Source": True}
+    assert await _merge("Target", "Source", dry_run=False) == {"Source": True}
+    assert await _purge() == ["Target"]
