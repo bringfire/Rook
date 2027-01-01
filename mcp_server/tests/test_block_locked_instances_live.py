@@ -45,6 +45,10 @@ def put(state, made):
     layer = doc.Layers.FindName("Kept")
     if state == "locked-layer": layer.IsLocked = True
     if state == "hidden-layer": layer.IsVisible = False
+    if state == "locked-parent-layer":
+        parent = doc.Layers.Add("Parent", System.Drawing.Color.Black)
+        layer.ParentLayerId = doc.Layers[parent].Id
+        doc.Layers[parent].IsLocked = True
 """
 
 _MODEL = """
@@ -193,23 +197,40 @@ BUILDS = {
 }
 
 
-@pytest.mark.parametrize("delete", [False, True], ids=["keep", "delete"])
-@pytest.mark.parametrize("state", STATES)
-@pytest.mark.parametrize("route", BUILDS)
-async def test_no_temporary_copy_stays_behind(fresh_document, route, state, delete):
-    option, args = BUILDS[route]
+async def _seed_block() -> None:
+    """Block OLD, one cube, with its base point off the origin and no instance."""
     seed = json.loads((await _run(_SETUP + """
 print(json.dumps(str(doc.Objects.AddBrep(cube(20)))))
 """)).splitlines()[-1])
     res = await _mcp_tool_executor("rhino_block_create", {
         "name": "OLD", "ids": [seed], "basePoint": [20, 0, 0], "replaceWithInstance": False})
     assert not _is_error(res), res
-    source = json.loads((await _run(_SETUP + f"""
-doc.Objects.Delete(System.Guid({seed!r}), True)
-made = doc.Objects.AddBrep(cube(30), on_layer())
+    await _run(_SETUP + f"doc.Objects.Delete(System.Guid({seed!r}), True)")
+
+
+async def _original(state: str, x: int = 30) -> str:
+    return json.loads((await _run(_SETUP + f"""
+made = doc.Objects.AddBrep(cube({x}), on_layer())
 put("{state}", made)
 print(json.dumps(str(made)))
 """)).splitlines()[-1])
+
+
+async def _definitions() -> list:
+    return json.loads((await _run("""
+import json, Rhino
+print(json.dumps(sorted([d.Name, sorted(str(o.Id) for o in d.GetObjects())]
+    for d in Rhino.RhinoDoc.ActiveDoc.InstanceDefinitions if d and not d.IsDeleted)))
+""")).splitlines()[-1])
+
+
+@pytest.mark.parametrize("state,delete", [
+    *((state, False) for state in STATES), *((state, True) for state in EDITABLE)])
+@pytest.mark.parametrize("route", BUILDS)
+async def test_no_temporary_copy_stays_behind(fresh_document, route, state, delete):
+    option, args = BUILDS[route]
+    await _seed_block()
+    source = await _original(state)
     before = await _model()
     assert len(before) == 1
 
@@ -217,9 +238,79 @@ print(json.dumps(str(made)))
     assert not _is_error(res), res
     after = await _model()
 
-    if delete and route == "rhino_block_create":
+    if route != "rhino_block_create":
+        assert res["originalsDeleted"] is delete, res
+    elif delete:
+        assert res["originalsDeleted"] is True, res
         [placed] = [o for o in after if o[0] == "NEW"]
         assert placed[1] == before[0][1]
         after.remove(placed)
-    # An original that Rhino will not delete stays, as the tool description says.
-    assert after == ([] if delete and state in EDITABLE else before)
+    assert after == ([] if delete else before)
+
+
+REFUSED = {**KEPT, "locked-parent-layer": "locked"}
+
+
+@pytest.mark.parametrize("chosen", [(), (True,)], ids=["default", "asked"])
+@pytest.mark.parametrize("state", REFUSED)
+@pytest.mark.parametrize("route", BUILDS)
+async def test_an_original_that_would_stay_is_refused_and_nothing_changes(fresh_document, route, state, chosen):
+    option, args = BUILDS[route]
+    await _seed_block()
+    source = await _original(state)
+    before, definitions = await _model(), await _definitions()
+
+    res = await _mcp_tool_executor(route, {**args, "ids": [source], **{option: True for _ in chosen}})
+
+    assert await _model() == before
+    assert await _definitions() == definitions
+    assert _is_error(res), res
+    assert source in str(res) and REFUSED[state] in str(res), res
+    # The way out that needs no change to the object.
+    assert f"{option}=false" in str(res) and "Nothing was changed" in str(res), res
+
+
+@pytest.mark.parametrize("route", BUILDS)
+async def test_every_original_that_would_stay_is_named(fresh_document, route):
+    _, args = BUILDS[route]
+    await _seed_block()
+    fine, locked, hidden = [await _original(state, x) for state, x in (("normal", 30), ("locked", 40), ("hidden", 50))]
+    before, definitions = await _model(), await _definitions()
+
+    if "basePoint" in args:
+        # At the origin Rhino gets the originals themselves and not copies of them.
+        args = {**args, "basePoint": [0, 0, 0]}
+    res = await _mcp_tool_executor(route, {**args, "ids": [fine, locked, hidden]})
+
+    assert await _model() == before
+    assert await _definitions() == definitions
+    assert _is_error(res), res
+    assert locked in str(res) and hidden in str(res) and fine not in str(res), res
+
+
+@pytest.mark.parametrize("route", BUILDS)
+async def test_an_original_in_a_reference_file_is_refused(fresh_document, tmp_path, route):
+    option, args = BUILDS[route]
+    await _seed_block()
+    path = str(tmp_path / "reference.3dm")
+    source = json.loads((await _run(_SETUP + f"""
+source = Rhino.FileIO.File3dm()
+made = source.Objects.AddBrep(cube(30))
+assert source.Write({path!r}, 8)
+assert Rhino.RhinoApp.RunScript('_-Worksession _Attach "' + {path!r} + '" _Enter', False)
+settings = Rhino.DocObjects.ObjectEnumeratorSettings()
+settings.ReferenceObjects = True
+print(json.dumps([str(o.Id) for o in doc.Objects.GetObjectList(settings) if o.IsReference]))
+""")).splitlines()[-1])
+    try:
+        assert len(source) == 1, "the reference file was not attached"
+        definitions = await _definitions()
+        res = await _mcp_tool_executor(route, {**args, "ids": source})
+        assert await _definitions() == definitions
+        assert _is_error(res), res
+        assert source[0] in str(res) and "reference file" in str(res), res
+    finally:
+        await _run(f"""
+import Rhino
+Rhino.RhinoApp.RunScript('_-Worksession _Detach "' + {path!r} + '" _Enter', False)
+""")

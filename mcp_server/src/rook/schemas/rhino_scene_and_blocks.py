@@ -25,7 +25,7 @@ RHINO_BLOCKS_AND_OPS_TOOLS: tuple[Tool, ...] = (
                 "basePoint": _point3_schema("Block base point [x, y, z]"),
                 "point": _point3_schema("Alias for basePoint"),
                 "insertionPoint": _point3_schema("Alias for basePoint"),
-                "replaceWithInstance": {"type": "boolean", "description": "Replace objects with a block instance after definition creation (default true). An original that is locked, hidden or on a locked layer stays where it is."},
+                "replaceWithInstance": {"type": "boolean", "description": "Replace objects with a block instance after definition creation (default true). If one is locked, hidden, on a locked layer or in a reference file, the call is refused and nothing changes: unlock or show it, or send false to keep the originals."},
                 "deleteObjects": {"type": "boolean", "description": "Legacy alias for replaceWithInstance"}
             },
             "required": ["name"]
@@ -121,7 +121,7 @@ Examples:
             "properties": {
                 "name": {"type": "string", "description": "Block name"},
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Object GUIDs to add to block"},
-                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after adding (default true). An original that is locked, hidden or on a locked layer stays where it is."}
+                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after adding (default true). If one is locked, hidden, on a locked layer or in a reference file, the call is refused and nothing changes: unlock or show it, or send false to keep the originals."}
             },
             "required": ["name", "ids"]
         }
@@ -146,7 +146,7 @@ Examples:
             "properties": {
                 "name": {"type": "string", "description": "Block name"},
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Object GUIDs to use as new block geometry"},
-                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after replacing (default true). An original that is locked, hidden or on a locked layer stays where it is."}
+                "deleteOriginals": {"type": "boolean", "description": "Delete original objects after replacing (default true). If one is locked, hidden, on a locked layer or in a reference file, the call is refused and nothing changes: unlock or show it, or send false to keep the originals."}
             },
             "required": ["name", "ids"]
         }

@@ -179,6 +179,55 @@ static void DeleteTemporaryCopies(CRhinoDoc* pDoc, const std::vector<ON_UUID>& t
             /*bQuiet*/ true, /*bIgnoreModes*/ true);
 }
 
+// Refuses a call that is to delete its originals when Rhino would keep one of
+// them: the object would then be both in the model and in the block. Names every
+// such object, before anything is changed.
+static void RequireDeletableOriginals(CRhinoDoc* pDoc,
+    const std::vector<const CRhinoObject*>& sources, const char* option)
+{
+    std::string kept;
+    int count = 0;
+    for (const CRhinoObject* obj : sources)
+    {
+        const int layerIdx = obj->Attributes().m_layer_index;
+        std::string why;
+        if (obj->IsReference())
+            why = "in a reference file";
+        else if (layerIdx >= 0 && layerIdx < pDoc->m_layer_table.LayerCount() &&
+            pDoc->m_layer_table[layerIdx].IsLocked())
+            why = "on the locked layer '" + WideToUtf8(pDoc->m_layer_table[layerIdx].Name()) + "'";
+        else if (obj->Attributes().Mode() == ON::locked_object)
+            why = "locked";
+        else if (obj->Attributes().Mode() == ON::hidden_object)
+            why = "hidden";
+        else if (!obj->IsDeletable())
+            why = "not deletable";
+        else
+            continue;
+        if (++count <= 20)
+            kept += (kept.empty() ? "" : "; ") + UuidToString(obj->Attributes().m_uuid) + " is " + why;
+    }
+    if (count == 0) return;
+    if (count > 20) kept += "; and " + std::to_string(count - 20) + " more";
+
+    throw std::invalid_argument(
+        "Rhino would not delete these originals: " + kept + ". Nothing was changed. "
+        "Unlock or show them, then retry, or send " + option + "=false to keep all originals in the model.");
+}
+
+// Deletes the originals. True when none of them is left.
+static bool DeleteOriginals(CRhinoDoc* pDoc, const std::vector<ON_UUID>& ids)
+{
+    bool allGone = true;
+    for (const ON_UUID& id : ids)
+    {
+        pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), id), /*bQuiet*/ true);
+        const CRhinoObject* left = pDoc->LookupObject(id);
+        if (left && !left->IsDeleted()) allGone = false;
+    }
+    return allGone;
+}
+
 static std::vector<ON_UUID> ParseUuidsFromAliases(
     const nlohmann::json& body,
     std::initializer_list<const char*> keys)
@@ -1439,6 +1488,7 @@ void HandleBlockCreate(const httplib::Request& req, httplib::Response& res)
 
         if (resolvedSources.empty())
             throw std::invalid_argument("No valid objects found");
+        if (replaceWithInstance) RequireDeletableOriginals(pDoc, resolvedSources, "replaceWithInstance");
 
         // Two paths:
         //  - basePoint at origin: no coord transform is needed, so pass the
@@ -1510,11 +1560,7 @@ void HandleBlockCreate(const httplib::Request& req, httplib::Response& res)
 
         if (replaceWithInstance)
         {
-            for (const auto& id : objectIds)
-            {
-                const CRhinoObject* obj = pDoc->LookupObject(id);
-                if (obj) pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), id));
-            }
+            wr.data["originalsDeleted"] = DeleteOriginals(pDoc, objectIds);
 
             // Definition geometry is stored in local coords; instance transform
             // must translate by basePoint so the visible instance matches the
@@ -2009,6 +2055,7 @@ void HandleBlockAddObjects(const httplib::Request& req, httplib::Response& res)
         }
         if (resolvedSources.empty())
             throw std::invalid_argument("No valid objects found to add");
+        if (deleteOriginals) RequireDeletableOriginals(pDoc, resolvedSources, "deleteOriginals");
 
         // Existing definition objects are already in local coords. Incoming
         // objects are in world coords and must be normalized via basePoint
@@ -2069,18 +2116,14 @@ void HandleBlockAddObjects(const httplib::Request& req, httplib::Response& res)
 
         int addedCount = static_cast<int>(resolvedSources.size());
 
-        if (deleteOriginals)
-        {
-            for (const auto& id : objectIds)
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), id));
-        }
+        const bool originalsDeleted = deleteOriginals && DeleteOriginals(pDoc, objectIds);
 
         WriteResult wr;
         wr.success = true;
         wr.data["blockName"] = name;
         wr.data["addedCount"] = addedCount;
         wr.data["newObjectCount"] = allObjects.Count();
-        wr.data["originalsDeleted"] = deleteOriginals;
+        wr.data["originalsDeleted"] = originalsDeleted;
 
         pDoc->Redraw();
         return wr;
@@ -2210,6 +2253,7 @@ void HandleBlockReplaceGeometry(const httplib::Request& req, httplib::Response& 
         }
         if (resolvedSources.empty())
             throw std::invalid_argument("No valid objects found for replacement");
+        if (deleteOriginals) RequireDeletableOriginals(pDoc, resolvedSources, "deleteOriginals");
 
         // Incoming objects are in world coords. Transform to local coords
         // when the definition's basePoint is non-origin; otherwise pass the
@@ -2256,18 +2300,14 @@ void HandleBlockReplaceGeometry(const httplib::Request& req, httplib::Response& 
         // Soft-delete temps now that the definition owns the geometry.
         DeleteTemporaryCopies(pDoc, tempIds);
 
-        if (deleteOriginals)
-        {
-            for (const auto& id : objectIds)
-                pDoc->DeleteObject(CRhinoObjRef(pDoc->RuntimeSerialNumber(), id));
-        }
+        const bool originalsDeleted = deleteOriginals && DeleteOriginals(pDoc, objectIds);
 
         WriteResult wr;
         wr.success = true;
         wr.data["blockName"] = name;
         wr.data["previousObjectCount"] = oldCount;
         wr.data["newObjectCount"] = newObjects.Count();
-        wr.data["originalsDeleted"] = deleteOriginals;
+        wr.data["originalsDeleted"] = originalsDeleted;
 
         pDoc->Redraw();
         return wr;

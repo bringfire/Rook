@@ -101,6 +101,25 @@ def test_temporary_copies_go_whatever_layer_they_are_on(signature: str) -> None:
     assert "/*bQuiet*/ true, /*bIgnoreModes*/ true" in helper
 
 
+@pytest.mark.parametrize("signature,option,change", [
+    ("void HandleBlockCreate(", "replaceWithInstance", "AddInstanceDefinition("),
+    ("void HandleBlockAddObjects(", "deleteOriginals", "ModifyInstanceDefinitionGeometry("),
+    ("void HandleBlockReplaceGeometry(", "deleteOriginals", "ModifyInstanceDefinitionGeometry("),
+])
+def test_originals_that_would_stay_are_refused_before_anything_is_made(signature: str, option: str, change: str) -> None:
+    body = _body(signature)
+    _in_order(
+        body,
+        f'if ({option}) RequireDeletableOriginals(pDoc, resolvedSources, "{option}");',
+        "MaterializeTransformedSource(",
+        change,
+        # The answer is what Rhino did and not what the caller asked for.
+        'wr.data["originalsDeleted"] = ',
+    )
+    assert "DeleteOriginals(pDoc, objectIds)" in body
+    assert f'wr.data["originalsDeleted"] = {option};' not in body
+
+
 @pytest.mark.asyncio
 async def test_the_descriptions_say_what_happens_to_locked_and_hidden_objects(monkeypatch) -> None:
     tools = await _public_tools(monkeypatch)
@@ -116,4 +135,5 @@ async def test_the_descriptions_say_what_happens_to_locked_and_hidden_objects(mo
         ("rhino_block_replace_geometry", "deleteOriginals"),
     ):
         text = tools[name].inputSchema["properties"][option]["description"]
-        assert "locked, hidden or on a locked layer stays" in text, name
+        assert "locked, hidden, on a locked layer or in a reference file" in text, name
+        assert "refused and nothing changes" in text and "false" in text, name
