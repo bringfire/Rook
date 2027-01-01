@@ -5446,20 +5446,22 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
         };
         std::vector<SourceInfo> validSources;
 
+        // Rhino ignores case in block names, so compare what was found, not the names.
+        std::set<int> seenSources;
         for (const auto& srcName : sourceNames)
         {
-            if (srcName == targetName)
-            {
-                errors.push_back({ {"name", srcName}, {"error", "target_in_sources"} });
-                continue;
-            }
-
             int srcIdx = FindDefByName(pDoc, srcName);
             if (srcIdx < 0)
             {
                 errors.push_back({ {"name", srcName}, {"error", "not_found"} });
                 continue;
             }
+            if (srcIdx == targetIdx)
+            {
+                errors.push_back({ {"name", srcName}, {"error", "target_in_sources"} });
+                continue;
+            }
+            if (!seenSources.insert(srcIdx).second) continue;
             const CRhinoInstanceDefinition* pSrcDef = pDoc->m_instance_definition_table[srcIdx];
             if (!pSrcDef)
             {

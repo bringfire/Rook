@@ -193,3 +193,23 @@ async def test_a_merged_source_can_be_purged_when_its_instance_is_hidden_or_lock
     assert await _merge("Target", "Source", dry_run=True) == {"Source": True}
     assert await _merge("Target", "Source", dry_run=False) == {"Source": True}
     assert await _purge() == ["Target"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_block_is_the_same_source_in_any_letter_case(fresh_document, dry_run):
+    await _run('define("Chair"); define("Stool"); place("Chair"); place("Stool")')
+    res = await _mcp_tool_executor("rhino_block_merge", {
+        "target": "Chair", "sources": ["chair", "Stool", "STOOL"], "dryRun": dry_run})
+    assert not _is_error(res), res
+    assert [(s["name"], s["instanceCount"]) for s in res["sources"]] == [("Stool", 1)]
+    assert res["errors"] == [{"name": "chair", "error": "target_in_sources"}]
+
+
+async def test_a_merge_into_itself_in_another_letter_case_is_refused(fresh_document):
+    await _run('define("Chair"); place("Chair")')
+    ids = "print(sorted(str(o.Id) for o in doc.Objects))"
+    before = await _run(ids)
+    res = await _mcp_tool_executor(
+        "rhino_block_merge", {"target": "Chair", "sources": ["chair"], "dryRun": False})
+    assert _is_error(res), res
+    assert await _run(ids) == before
