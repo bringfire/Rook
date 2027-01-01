@@ -240,7 +240,6 @@ async def _another_document() -> AsyncIterator[tuple[int, str]]:
 
 @_each(
     [
-        ("/execute", {"code": WRITE}),
         ("/document/units", {"units": "Feet"}),
         ("/gumball/extrude", {**TOP_FACE, "distance": 5}),
     ]
@@ -256,10 +255,7 @@ async def test_an_open_document_is_changed_although_another_is_active(route: str
 
         other_after = await _state(other)
         assert await _state() == active_before
-        if route == "/execute":
-            assert other_after["strings"] != other_before["strings"]
-            assert "wrong" in str(other_after["strings"])
-        elif route == "/document/units":
+        if route == "/document/units":
             assert other_before["document"]["units"] != "feet"
             assert other_after["document"]["units"] == "feet"
         else:
@@ -268,7 +264,8 @@ async def test_an_open_document_is_changed_although_another_is_active(route: str
             assert (_height(other_before), _height(other_after)) == (10, 15)
 
 
-@_each([("/gumball/activate", {"ids": [BOX]}), ("/scene/graph/reconcile", {})])
+# Rhino gives a Python script the active document, whatever document /execute names.
+@_each([("/execute", {"code": WRITE}), ("/gumball/activate", {"ids": [BOX]}), ("/scene/graph/reconcile", {})])
 async def test_work_for_the_active_document_only_is_refused_in_another(route: str, body: dict[str, Any]) -> None:
     await reset_document()
     await _fill()
@@ -279,7 +276,8 @@ async def test_work_for_the_active_document_only_is_refused_in_another(route: st
 
         assert result["success"] is False, result
         assert result["data"]["errorCode"] == "document_not_active"
-        assert f"documentSerialNumber {other}" in result["data"]["errorMessage"]
+        text = result["data"]["error" if route == "/execute" else "errorMessage"]
+        assert f"documentSerialNumber {other}" in text
         assert (await _state(), await _state(other)) == before
 
 

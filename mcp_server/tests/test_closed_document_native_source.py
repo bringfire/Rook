@@ -37,6 +37,7 @@ INTERACTIVE = NATIVE / "Handlers" / "CommandInteractiveHandler.cpp"
 INTERSECTION = NATIVE / "Handlers" / "IntersectionHandler.cpp"
 OBJECTS = NATIVE / "Handlers" / "ObjectsHandler.cpp"
 OVERLAY = NATIVE / "Handlers" / "ReconcileOverlayHandler.cpp"
+PROXY = NATIVE / "Handlers" / "GrasshopperProxyHandler.cpp"
 SCENE = NATIVE / "Handlers" / "SceneGraphHandler.cpp"
 SESSION = NATIVE / "Handlers" / "SessionHandler.cpp"
 VISION = NATIVE / "Handlers" / "VisionHandler.cpp"
@@ -55,6 +56,7 @@ _PROGRAM = r"""
 #include <cerrno>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 namespace Rook {
 struct CRhinoDoc { unsigned int serialNumber; };
 static CRhinoDoc* ResolveDoc(unsigned int docSn) { static CRhinoDoc doc; doc.serialNumber = docSn; return &doc; }
@@ -105,6 +107,18 @@ int main(int, char** argv)
             req.body = argv[3];
             std::cout << ResolveDocStrict(ParseStrictDocRequest(req), "host")->serialNumber;
         }
+        else if (what == "vision")
+        {
+            nlohmann::json body = nlohmann::json::parse(argv[2]);
+            uint32_t docSn = 99;
+            std::string error;
+            if (ValidateAndCanonicalizeDocumentSerial(body, docSn, error))
+                std::cout << docSn << " " << body.dump();
+            else
+                std::cout << "refused: " << error;
+        }
+        else if (what == "proxy")
+            std::cout << BuildRequestJson(Call("GET", argv[2]));
         else if (what == "active")
         {
             static CRhinoDoc active{static_cast<unsigned int>(std::stoul(argv[2]))};
@@ -135,6 +149,8 @@ def _program() -> str:
         _extract_function(_read(HELPERS), "inline CRhinoDoc* ResolveDocStrict("),
         _extract_function(_read(JSON_HELPERS), "inline bool IEquals("),
         _extract_function(_read(JSON_HELPERS), "inline StrictDocRequest ParseStrictDocRequest("),
+        _extract_function(_read(VISION), "bool ValidateAndCanonicalizeDocumentSerial("),
+        _extract_function(_read(PROXY), "std::string BuildRequestJson("),
     ]
     return _PROGRAM.replace("//STRICT//", "\n".join(strict))
 
@@ -277,6 +293,42 @@ def test_a_commit_for_another_document_says_what_to_do(run) -> None:
 ])
 def test_the_strict_reading_takes_0_as_none_too(run, address, body, expected) -> None:
     assert run("strict", address, body) == expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("{}", "0 {}"), ('{"documentSerialNumber":null}', '0 {"documentSerialNumber":null}'),
+    # 0 means none, in either spelling.
+    ('{"documentSerialNumber":0}', '0 {"documentSerialNumber":0}'),
+    ('{"document_serial_number":0}', '0 {"document_serial_number":0}'),
+    ('{"documentSerialNumber":7}', '7 {"documentSerialNumber":7}'),
+    # The companion gets the number under the first name.
+    ('{"documentSerialNumber":0,"document_serial_number":7}', '7 {"documentSerialNumber":7,"document_serial_number":7}'),
+    ('{"documentSerialNumber":7,"document_serial_number":0}', '7 {"documentSerialNumber":7,"document_serial_number":0}'),
+])
+def test_the_depth_capture_takes_0_as_none_too(run, body, expected) -> None:
+    assert run("vision", body) == expected
+
+
+@pytest.mark.parametrize("number", ["-1", "4294967296", "18446744073709551615", "7.5", "0.0", "true", '"7"'])
+@pytest.mark.parametrize("name", ["documentSerialNumber", "document_serial_number"])
+def test_the_depth_capture_refuses_what_is_not_a_serial_number(run, name, number) -> None:
+    assert run("vision", f'{{"{name}":{number}}}') == (
+        f"refused: Invalid {name}: expected a whole number from 0 to 4294967295.")
+
+
+def test_the_depth_capture_refuses_two_different_numbers(run) -> None:
+    assert run("vision", '{"documentSerialNumber":7,"document_serial_number":8}').startswith("refused: Conflicting")
+
+
+@pytest.mark.parametrize("address, expected", [
+    ("", "{}"), ("documentSerialNumber=7", '{"documentSerialNumber":7}'),
+    ("documentSerialNumber=0", '{"documentSerialNumber":0}'),
+    ("documentSerialNumber=4294967295", '{"documentSerialNumber":4294967295}'),
+    # Only the serial number is a number for the companion.
+    ("limit=0", '{"limit":"0"}'),
+])
+def test_the_companion_gets_the_number_in_the_address_as_a_number(run, address, expected) -> None:
+    assert run("proxy", address) == expected
 
 
 def test_everything_reads_the_number_with_the_one_function() -> None:
@@ -520,6 +572,7 @@ def test_the_document_is_checked_before_the_change(source, function, check, chan
     (GUMBALL, "HandleGumballExtrude", "ResolveDoc(docSn)", "UndoScope"),
     (GUMBALL, "HandleGumballCut", "ResolveDoc(docSn)", "UndoScope"),
     (INTERACTIVE, "HandleCommandStart", "ResolveDoc(docSn)", "RunScript("),
+    (COMMAND, "HandleExecute", "ResolveActiveDoc(docSn", "RunScript("),
     (SCENE, "HandleSceneGraphOverlay", "ResolveActiveDoc(docSn", "GetOrCreateConduit("),
 ])
 def test_nothing_can_close_the_document_between_the_check_and_the_work(source, function, check, change) -> None:
@@ -534,6 +587,18 @@ def test_the_gumball_says_why_it_was_not_activated() -> None:
     assert 'ResolveActiveDoc(docSn, "The gumball was not activated");' in body
     assert ('catch (const StrictDocError& ex) { CRookServer::SendErrorData(res, { {"errorCode", ex.code}, '
             '{"errorMessage", ex.what()} }); } catch (const std::exception& ex)') in body
+
+
+def test_a_script_for_a_document_that_is_not_active_is_refused_before_anything_is_made() -> None:
+    """Rhino gives a Python script the active document, whatever document it was started for."""
+    body = _squeezed(_function(COMMAND, "void HandleExecute"))
+    visit = body.split("Dispatch(", 1)[1]
+    assert 'CRhinoDoc* pDoc = ResolveActiveDoc(docSn, "The script was not run");' in visit
+    assert body.count("Dispatch(") == 1 and "ResolveDoc(" not in body
+    for change in ("ScriptUndoRecord undo", "create_directories(", "WriteUtf8File("):
+        assert visit.index("ResolveActiveDoc(") < visit.index(change), change
+    assert ('catch (const StrictDocError& ex) { CRookServer::SendErrorData(res, { {"errorCode", ex.code}, '
+            '{"error", ex.what()} }); } catch (const std::exception& ex)') in body
 
 
 def test_the_scene_graph_checks_in_the_visit_that_reads_the_document() -> None:

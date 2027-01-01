@@ -842,7 +842,9 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, code]() -> ExecuteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        // Rhino gives a Python script the active document as scriptcontext.doc
+        // and RhinoDoc.ActiveDoc, whatever document RunScript was called for.
+        CRhinoDoc* pDoc = ResolveActiveDoc(docSn, "The script was not run");
         ScriptUndoRecord undo(*pDoc, L"Execute Script");
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
 
@@ -977,6 +979,12 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendErrorData(res, result.data.empty() ? nlohmann::json(result.error) : result.data);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code}, {"error", ex.what()}
+        });
     }
     catch (const std::exception& ex)
     {

@@ -42,14 +42,17 @@ inline std::string ClosedDocumentFact(
                 : std::string("No document is active."));
 }
 
-// RookChat comes first: its conversations are locked to their document, so a
-// call with another number is refused there.
+// Comes before any other next step: a RookChat conversation is locked to its
+// document, so a call with another number is refused there.
+inline constexpr const char* kReopenRookChat =
+    "In a RookChat conversation, ask the user to reopen the conversation with the + button "
+    "in that document's Rook panel. Otherwise ";
+
 inline std::string ClosedDocumentNextStep(const std::optional<ActiveDocument>& active)
 {
     if (!active)
         return "Ask the user to open one.";
-    return "In a RookChat conversation, ask the user to reopen the conversation with the + button "
-        "in that document's Rook panel. Otherwise read that document with rhino_document first, "
+    return std::string(kReopenRookChat) + "read that document with rhino_document first, "
         "then repeat the call with documentSerialNumber " + std::to_string(active->serialNumber) + ".";
 }
 
@@ -72,6 +75,7 @@ inline void ReportClosedDocument(
     data["activeDocument"] = nullptr;
 
     std::string now = "No document is active now.";
+    std::string next = ClosedDocumentNextStep(active);
     if (active)
     {
         data["activeDocument"] = {
@@ -80,11 +84,12 @@ inline void ReportClosedDocument(
             {"path", active->path},
         };
         now = "The active document is now " + DescribeActiveDocument(*active) + ".";
+        next = std::string(kReopenRookChat) + "read the active document with rhino_document or rhino_objects.";
     }
     data["documentNote"] =
         "The document this ran in was closed. " + now +
         " Its objects could not be compared with those of the closed document, so no object "
-        "counts or IDs are given. Read the active document with rhino_document or rhino_objects.";
+        "counts or IDs are given. " + next;
 }
 
 } // namespace Handlers
