@@ -34,6 +34,7 @@ from rook.agent.chat.acp_conversation import (
     CreateConversationRequest,
     DirectAcpProcessFactory,
     PromptInput,
+    ReopenConversationRequest,
 )
 from rook.agent.chat.acp_presentation import PresentationCache, ProjectedEvent
 from rook.agent.chat.acp_storage import AssociationStore, RookBinding, SessionRecoveryRequired
@@ -382,6 +383,15 @@ def _binding(profile: str = "full", route_pid: int | None = None) -> RookBinding
         host_generation_id=str(uuid.uuid4()),
         rhino_document_serial=1,
         route_process_id=route_pid or os.getpid(),
+    )
+
+
+def _reopen(binding: RookBinding) -> ReopenConversationRequest:
+    return ReopenConversationRequest(
+        host_generation_id=binding.host_generation_id,
+        rhino_document_serial=binding.rhino_document_serial,
+        route_process_id=binding.route_process_id,
+        saved_document_directory=None,
     )
 
 
@@ -1210,13 +1220,14 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
             rhino_pid=os.getpid(),
             service_instance_id="m4-resume-1",
         )
-        view = await mgr_1.create(CreateConversationRequest(_binding(), None, None, None))
+        binding = _binding()
+        view = await mgr_1.create(CreateConversationRequest(binding, None, None, None))
         res1, _ = await _run_turn_with_timeout(mgr_1, view.conversation_id, "Remember M4_RESUME_TOKEN_991")
         assert res1.outcome == "settled"
         close_res = await mgr_1.close(view.conversation_id)
         assert close_res.outcome == "clean"
 
-        reopened = await mgr_1.reopen(view.conversation_id)
+        reopened = await mgr_1.reopen(view.conversation_id, _reopen(binding))
         assert reopened.conversation_id == view.conversation_id
         res2, sink2 = await _run_turn_with_timeout(mgr_1, view.conversation_id, "TURN2_CHECK")
         assert res2.outcome == "settled"
@@ -1267,11 +1278,11 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
             service_instance_id="m4-resume-2",
         )
         with pytest.raises(SessionRecoveryRequired):
-            await mgr_2.reopen(view.conversation_id)
+            await mgr_2.reopen(view.conversation_id, _reopen(binding))
         assert wait_process_pid_gone(killed_daemon_pid, 0.1, killed_start_id) == "gone"
         expected_claim.unlink()
 
-        reopened_after_crash = await mgr_2.reopen(view.conversation_id)
+        reopened_after_crash = await mgr_2.reopen(view.conversation_id, _reopen(binding))
         assert reopened_after_crash.conversation_id == view.conversation_id
         res3, sink3 = await _run_turn_with_timeout(mgr_2, view.conversation_id, "TURN3_AFTER_CRASH")
         assert res3.outcome == "settled"
@@ -1442,7 +1453,7 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
                 rhino_pid=os.getpid(),
                 service_instance_id="m4-v2-restored",
             )
-            reopened_v2 = await mgr_3.reopen(view.conversation_id)
+            reopened_v2 = await mgr_3.reopen(view.conversation_id, _reopen(binding))
             assert reopened_v2.conversation_id == view.conversation_id
             res4, sink4 = await _run_turn_with_timeout(mgr_3, view.conversation_id, "TURN4_AFTER_ROLLBACK")
             assert res4.outcome == "settled"

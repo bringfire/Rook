@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -359,3 +360,76 @@ def test_provisional_reservation_refuses_owned_path_collisions(
             requested_model=None,
             requested_reasoning=None,
         )
+
+
+@pytest.fixture
+def published(paths: AcpDataPaths, binding: RookBinding, tmp_path: Path):
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    store = AssociationStore(paths)
+    provisional = store.reserve_provisional(
+        binding=binding,
+        runtime_id="prime-runtime-1",
+        working_directory=cwd,
+        requested_model="anthropic/claude-x",
+        requested_reasoning="high",
+    )
+    return store.publish(provisional, PrimeSessionHeader(3, "durable-prime-id", str(cwd)))
+
+
+def test_replace_binding_changes_only_the_binding(paths: AcpDataPaths, published, binding: RookBinding) -> None:
+    store = AssociationStore(paths)
+    new = replace(binding, rhino_document_serial=18, route_process_id=77)
+
+    returned = store.replace_binding(published, new)
+
+    assert returned == replace(published, binding=new)
+    assert store.get(published.conversation_id) == returned
+    assert [path.name for path in paths.conversations_root.iterdir()] == [f"{published.conversation_id}.json"]
+
+
+def test_replace_binding_refuses_a_record_that_changed(paths: AcpDataPaths, published, binding: RookBinding) -> None:
+    store = AssociationStore(paths)
+    current = store.replace_binding(published, replace(binding, rhino_document_serial=18))
+
+    with pytest.raises(SessionUnavailable):
+        store.replace_binding(published, replace(binding, rhino_document_serial=19))
+
+    assert store.get(published.conversation_id) == current
+
+
+def test_failed_replace_binding_keeps_the_record_and_leaves_no_temporary_file(
+    paths: AcpDataPaths,
+    published,
+    binding: RookBinding,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = AssociationStore(paths)
+    record = paths.conversation_path(published.conversation_id)
+    before = record.read_bytes()
+    attempts = []
+
+    def denied(source, destination):
+        source = Path(source)
+        attempts.append((source.parent, Path(destination)))
+        assert source.name.startswith(f".{record.name}.") and source.name.endswith(".tmp")
+        assert json.loads(source.read_bytes())["binding"]["rhino_document_serial"] == 18
+        raise PermissionError("injected")
+
+    monkeypatch.setattr(acp_storage.os, "replace", denied)
+    with pytest.raises(PermissionError):
+        store.replace_binding(published, replace(binding, rhino_document_serial=18))
+
+    assert attempts == [(paths.conversations_root, record)]
+    assert record.read_bytes() == before
+    assert list(paths.conversations_root.iterdir()) == [record]
+
+
+def test_notice_marker_is_beside_the_record_and_is_not_listed(paths: AcpDataPaths, published) -> None:
+    marker = paths.notice_path(published.conversation_id)
+    assert marker == paths.conversations_root / f"{published.conversation_id}.notice"
+    marker.touch()
+
+    assert AssociationStore(paths).list() == (published,)
+    with pytest.raises(ValueError):
+        paths.notice_path("../escape")

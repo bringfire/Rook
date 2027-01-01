@@ -27,6 +27,7 @@ from rook.agent.chat.acp_conversation import (
     ImageUnsupported,
     PromptInput,
     PromptResult,
+    ReopenConversationRequest,
     TargetUnavailable,
 )
 from rook.agent.chat.acp_images import ImageAdmissionError
@@ -34,6 +35,7 @@ from rook.agent.chat.acp_presentation import PresentationCache, ProjectedEvent, 
 from rook.agent.chat.acp_process import AcpCapabilityError
 from rook.agent.chat.acp_storage import (
     AssociationAlreadyExists,
+    DocumentChangeNotSaved,
     InitializationFailed,
     PublicationAlreadyExists,
     PublicationUnsupported,
@@ -106,7 +108,8 @@ class FakeManager:
     def __init__(self, root: Path) -> None:
         self.store = _Store(root)
         self.created: CreateConversationRequest | None = None
-        self.reopened: list[str] = []
+        self.reopened: list[tuple[str, ReopenConversationRequest]] = []
+        self.document_changed = False
         self.prompted: list[tuple[str, PromptInput]] = []
         self.cancelled: list[tuple[str, str]] = []
         self.closed: list[str] = []
@@ -119,10 +122,10 @@ class FakeManager:
         self.created = request
         return ConversationView(VALID_CONVERSATION_ID, False, True)
 
-    async def reopen(self, conversation_id: str) -> ConversationView:
+    async def reopen(self, conversation_id: str, request: ReopenConversationRequest) -> ConversationView:
         self._raise("reopen")
-        self.reopened.append(conversation_id)
-        return ConversationView(conversation_id, True, False)
+        self.reopened.append((conversation_id, request))
+        return ConversationView(conversation_id, True, False, document_changed=self.document_changed)
 
     async def start_prompt(self, conversation_id: str, prompt: PromptInput, sink):
         self._raise("prompt")
@@ -179,6 +182,16 @@ def _create_body(**overrides):
         "savedDocumentDirectory": None,
         "model": "anthropic/claude",
         "reasoning": "high",
+    }
+    body.update(overrides)
+    return body
+
+
+def _reopen_body(**overrides):
+    body = {
+        "hostGenerationId": VALID_HOST_GENERATION_ID,
+        "documentSerialNumber": 42,
+        "routeProcessId": 2468,
     }
     body.update(overrides)
     return body
@@ -315,12 +328,13 @@ async def test_list_reopen_history_cancel_close_and_delete_project_manager_outco
         assert listing["conversations"][0]["requestedInitialModel"] == "anthropic/claude"
 
         reopened = await _json(
-            await client.post(f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen", json={})
+            await client.post(f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen", json=_reopen_body())
         )
         assert reopened == {
             "conversationId": VALID_CONVERSATION_ID,
             "durable": True,
             "targetAvailable": False,
+            "documentChanged": False,
         }
 
         history = await _json(
@@ -344,7 +358,9 @@ async def test_list_reopen_history_cancel_close_and_delete_project_manager_outco
         )
         assert deleted == {"associationRemoved": True, "artifactsRemoved": True}
 
-    assert manager.reopened == [VALID_CONVERSATION_ID]
+    assert manager.reopened == [
+        (VALID_CONVERSATION_ID, ReopenConversationRequest(VALID_HOST_GENERATION_ID, 42, 2468, None))
+    ]
     assert manager.cancelled == [(VALID_CONVERSATION_ID, "http_cancel")]
     assert manager.closed == [VALID_CONVERSATION_ID]
     assert manager.deleted == [VALID_CONVERSATION_ID]
@@ -554,11 +570,84 @@ async def test_path_identity_is_the_only_conversation_identity(tmp_path: Path):
         assert (await _json(invalid))["error"]["code"] == "invalid_conversation_id"
         extra = await client.post(
             f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen",
-            json={"conversationId": VALID_CONVERSATION_ID},
+            json=_reopen_body(conversationId=VALID_CONVERSATION_ID),
         )
         assert extra.status == 400
         assert (await _json(extra))["error"]["code"] == "invalid_request"
     assert manager.reopened == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [True, False])
+async def test_reopen_maps_the_requested_document_and_reports_a_change(tmp_path: Path, changed: bool):
+    manager = FakeManager(tmp_path)
+    manager.document_changed = changed
+    async with _client(manager) as client:
+        response = await client.post(
+            f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen",
+            json=_reopen_body(savedDocumentDirectory="C:/models"),
+        )
+        payload = await _json(response)
+    assert response.status == 200
+    assert payload == {
+        "conversationId": VALID_CONVERSATION_ID,
+        "durable": True,
+        "targetAvailable": False,
+        "documentChanged": changed,
+    }
+    assert manager.reopened == [
+        (
+            VALID_CONVERSATION_ID,
+            ReopenConversationRequest(
+                host_generation_id=VALID_HOST_GENERATION_ID,
+                rhino_document_serial=42,
+                route_process_id=2468,
+                saved_document_directory="C:/models",
+            ),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({}, "invalid_request"),
+        *(
+            ({key: value for key, value in _reopen_body().items() if key != missing}, "invalid_request")
+            for missing in _reopen_body()
+        ),
+        (_reopen_body(conversationId=VALID_CONVERSATION_ID), "invalid_request"),
+        (_reopen_body(model="anthropic/claude"), "invalid_request"),
+        (_reopen_body(profile="full"), "invalid_request"),
+        (_reopen_body(documentSerialNumber=0), "invalid_document_serial"),
+        (_reopen_body(documentSerialNumber="7"), "invalid_document_serial"),
+        (_reopen_body(documentSerialNumber=True), "invalid_document_serial"),
+        (_reopen_body(hostGenerationId="not-a-uuid"), "invalid_host_generation_id"),
+        (_reopen_body(hostGenerationId=7), "invalid_host_generation_id"),
+        (_reopen_body(routeProcessId=0), "invalid_route_process_id"),
+        (_reopen_body(savedDocumentDirectory=7), "invalid_saved_document_directory"),
+    ],
+)
+async def test_reopen_rejects_invalid_closed_fields(tmp_path: Path, body: dict[str, object], code: str):
+    manager = FakeManager(tmp_path)
+    async with _client(manager) as client:
+        response = await client.post(f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen", json=body)
+        assert response.status == 400
+        assert (await _json(response))["error"]["code"] == code
+    assert manager.reopened == []
+
+
+@pytest.mark.asyncio
+async def test_prompt_reports_a_document_change_that_could_not_be_saved(tmp_path: Path):
+    manager = FakeManager(tmp_path)
+    manager.raise_from["prompt"] = DocumentChangeNotSaved()
+    async with _client(manager) as client:
+        response = await client.post(
+            f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/prompt", json=_prompt_body()
+        )
+        assert response.status == 409
+        assert (await _json(response))["error"]["code"] == "document_change_not_saved"
 
 
 @pytest.mark.asyncio
@@ -654,6 +743,7 @@ async def test_encoded_body_limit_refuses_before_json_dispatch(
         (PublicationUnsupported(), "publication_unsupported", 409),
         (PublicationAlreadyExists(), "publication_already_exists", 409),
         (AssociationAlreadyExists(), "association_already_exists", 409),
+        (DocumentChangeNotSaved(), "document_change_not_saved", 409),
         (RuntimeUnavailable("missing"), "runtime_unavailable", 503),
         (PrimeLaunchError("invalid_model"), "invalid_model", 400),
         (AcpCapabilityError("session_close_required"), "session_close_required", 502),
@@ -666,7 +756,7 @@ async def test_closed_manager_and_acp_errors_use_stable_envelopes(
     manager.raise_from["reopen"] = error
     async with _client(manager) as client:
         response = await client.post(
-            f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen", json={}
+            f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/reopen", json=_reopen_body()
         )
         payload = await _json(response)
     assert response.status == status

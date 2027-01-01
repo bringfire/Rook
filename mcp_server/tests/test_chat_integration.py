@@ -24,7 +24,7 @@ from rook.agent.chat.prime_runtime import RuntimeUnavailable
 from rook.runtime_paths import RuntimePaths
 
 from .test_chat_server import FakeManager, VALID_CONVERSATION_ID, _prompt_body
-from .test_chat_acp_conversation import FakeProcessFactory, _binding, _manager
+from .test_chat_acp_conversation import FakeProcessFactory, _binding, _manager, _reopen
 
 
 @pytest.mark.asyncio
@@ -149,7 +149,7 @@ async def test_production_manager_reopen_checks_original_target(tmp_path, monkey
                 (discovery / "instance-second-native.json").write_text(json.dumps(changed), encoding="utf-8")
                 changed = original
             record.write_text(json.dumps(changed), encoding="utf-8")
-        reopened = await asyncio.wait_for(manager.reopen(view.conversation_id), 5)
+        reopened = await asyncio.wait_for(manager.reopen(view.conversation_id, _reopen(binding)), 5)
         assert reopened.conversation_id == view.conversation_id
         assert reopened.durable
         assert reopened.target_available is (replacement in {"same", "document_inactive"})
@@ -186,7 +186,7 @@ async def test_cancelled_availability_probe_launches_no_child_and_releases_claim
         return True
 
     manager._target_available = held_probe
-    operation = asyncio.create_task(manager.reopen(view.conversation_id) if reopen else
+    operation = asyncio.create_task(manager.reopen(view.conversation_id, _reopen()) if reopen else
         manager.create(CreateConversationRequest(_binding(), None, None, None)))
     try:
         await asyncio.wait_for(entered.wait(), 1)

@@ -7,7 +7,8 @@ import json
 import os
 import stat
 import uuid
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -59,6 +60,10 @@ class PublicationAlreadyExists(AcpStorageError):
 
 class AssociationAlreadyExists(AcpStorageError):
     code = "association_already_exists"
+
+
+class DocumentChangeNotSaved(AcpStorageError):
+    code = "document_change_not_saved"
 
 
 @dataclass(frozen=True)
@@ -204,6 +209,17 @@ def validate_prime_session_header(
 
 
 def atomic_publish_noreplace(final_path: Path, payload: bytes) -> None:
+    _atomic_write(final_path, payload, _rename_noreplace)
+
+
+def _rename_noreplace(source: Path, final_path: Path) -> None:
+    try:
+        os.rename(source, final_path)
+    except FileExistsError as exc:
+        raise PublicationAlreadyExists(str(final_path)) from exc
+
+
+def _atomic_write(final_path: Path, payload: bytes, move: Callable[[Path, Path], None]) -> None:
     if not _WINDOWS_ATOMIC_PUBLISH:
         raise PublicationUnsupported("Windows no-replacement publication is required")
     final_path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,10 +234,7 @@ def atomic_publish_noreplace(final_path: Path, payload: bytes) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        try:
-            os.rename(temporary, final_path)
-        except FileExistsError as exc:
-            raise PublicationAlreadyExists(str(final_path)) from exc
+        move(temporary, final_path)
     finally:
         if descriptor is not None:
             os.close(descriptor)
@@ -319,11 +332,10 @@ class AssociationStore:
             requested_initial_reasoning=provisional.requested_initial_reasoning,
             created_at_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         )
-        payload = json.dumps(asdict(association), sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
-            "utf-8"
-        ) + b"\n"
         try:
-            atomic_publish_noreplace(self.paths.conversation_path(association.conversation_id), payload)
+            atomic_publish_noreplace(
+                self.paths.conversation_path(association.conversation_id), _association_bytes(association)
+            )
         except PublicationAlreadyExists as exc:
             raise AssociationAlreadyExists(association.conversation_id) from exc
         return association
@@ -349,6 +361,19 @@ class AssociationStore:
             raise SessionUnavailable("association session path mismatch")
         return association
 
+    def replace_binding(
+        self,
+        association: ConversationAssociation,
+        binding: RookBinding,
+    ) -> ConversationAssociation:
+        if self.get(association.conversation_id) != association:
+            raise SessionUnavailable("association changed before its binding was replaced")
+        rebound = replace(association, binding=binding)
+        _atomic_write(
+            self.paths.conversation_path(association.conversation_id), _association_bytes(rebound), os.replace
+        )
+        return rebound
+
     def list(self) -> tuple[ConversationAssociation, ...]:
         records = [self.get(path.stem) for path in sorted(self.paths.conversations_root.glob("*.json"))]
         return tuple(records)
@@ -364,6 +389,12 @@ class AssociationStore:
         if not path.is_file() or _is_symlink_or_reparse(path):
             raise SessionUnavailable("association is unavailable")
         return str(self.paths.session_path(conversation_id).resolve(strict=False))
+
+
+def _association_bytes(association: ConversationAssociation) -> bytes:
+    return json.dumps(asdict(association), sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
+        "utf-8"
+    ) + b"\n"
 
 
 def _association_from_payload(payload: Any) -> ConversationAssociation:

@@ -61,6 +61,9 @@ class AcpDataPaths:
     def conversation_path(self, conversation_id: str) -> Path:
         return self.conversations_root / f"{_validated_conversation_id(conversation_id)}.json"
 
+    def notice_path(self, conversation_id: str) -> Path:
+        return self.conversations_root / f"{_validated_conversation_id(conversation_id)}.notice"
+
     def session_path(self, conversation_id: str) -> Path:
         return self.sessions_root / f"{_validated_conversation_id(conversation_id)}.jsonl"
 
