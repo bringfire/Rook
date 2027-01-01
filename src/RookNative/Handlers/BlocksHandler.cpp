@@ -43,6 +43,13 @@ static int FindDefByName(CRhinoDoc* pDoc, const std::string& name)
     return pDoc->m_instance_definition_table.FindInstanceDefinition(wName);
 }
 
+// True when no instance in the document shows the block, neither on its own nor
+// inside another block. GetReferences() and InUse(0) only see the former.
+static bool IsUnused(const CRhinoInstanceDefinition* def)
+{
+    return !def->InUse(1);
+}
+
 static int FindMaterialIndex(CRhinoDoc* pDoc, const std::string& name)
 {
     ON_wString wName = Utf8ToWide(name);
@@ -4565,26 +4572,42 @@ void HandleBlockPurge(const httplib::Request& req, httplib::Response& res)
 
         if (purgeUnused)
         {
-            std::vector<int> toPurge;
+            std::vector<std::pair<int, std::string>> unused;
             for (int i = 0; i < table.InstanceDefinitionCount(); ++i)
             {
                 const CRhinoInstanceDefinition* pIdef = table[i];
-                if (!pIdef || pIdef->IsDeleted()) continue;
+                if (pIdef && !pIdef->IsDeleted() && IsUnused(pIdef))
+                    unused.emplace_back(i, WideToUtf8(pIdef->Name()));
+            }
 
-                ON_SimpleArray<const CRhinoInstanceObject*> refs;
-                pIdef->GetReferences(refs);
+            const auto isGone = [&table](int index)
+            {
+                const CRhinoInstanceDefinition* pIdef = table[index];
+                return !pIdef || pIdef->IsDeleted();
+            };
 
-                if (refs.Count() == 0)
+            // Rhino deletes a block even when another one contains it. So a block
+            // goes only after every block that contains it is gone.
+            for (bool progress = true; progress;)
+            {
+                progress = false;
+                for (const auto& entry : unused)
                 {
-                    toPurge.push_back(i);
-                    purgedNames.push_back(WideToUtf8(pIdef->Name()));
+                    if (isGone(entry.first)) continue;
+                    ON_SimpleArray<const CRhinoInstanceDefinition*> containers;
+                    if (table[entry.first]->GetContainers(containers) > 0) continue;
+                    pDoc->m_instance_definition_table.DeleteInstanceDefinition(entry.first, false, true);
+                    if (isGone(entry.first)) progress = true;
                 }
             }
 
-            for (int j = static_cast<int>(toPurge.size()) - 1; j >= 0; --j)
+            // Rhino refuses to delete the blocks of a worksession file. Those of a
+            // linked file go together with the linked block, in Rhino 8 only the
+            // first level of them. So ask the table what is gone.
+            for (const auto& entry : unused)
             {
-                pDoc->m_instance_definition_table.DeleteInstanceDefinition(
-                    toPurge[j], false, true);
+                if (!isGone(entry.first)) continue;
+                purgedNames.push_back(entry.second);
                 ++purgedCount;
             }
         }
@@ -5365,16 +5388,35 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
         if (dryRun)
         {
             for (const auto& src : validSources)
+                totalInstancesAffected += src.instanceCount;
+
+            // The blocks that are placed in the document once the instances of all
+            // sources show the target.
+            const auto isPlacedAfterMerge = [&](const CRhinoInstanceDefinition* def)
             {
+                if (def->Index() == targetIdx) return def->InUse(0) || totalInstancesAffected > 0;
+                for (const auto& src : validSources)
+                    if (def->Index() == src.defIndex) return false;
+                return def->InUse(0);
+            };
+
+            for (const auto& src : validSources)
+            {
+                const CRhinoInstanceDefinition* pSrcDef = pDoc->m_instance_definition_table[src.defIndex];
+                ON_SimpleArray<const CRhinoInstanceDefinition*> containers;
+                pSrcDef->GetContainers(containers);
+                bool purgeable = !pSrcDef->IsInWorksessionReferenceModel();
+                for (int i = 0; purgeable && i < containers.Count(); ++i)
+                    if (containers[i] && isPlacedAfterMerge(containers[i])) purgeable = false;
+
                 nlohmann::json sj;
                 sj["name"] = src.name;
                 sj["id"] = src.id;
                 sj["instanceCount"] = src.instanceCount;
-                sj["purgeable"] = true;  // would be purgeable after merge
+                sj["purgeable"] = purgeable;
                 if (verbose)
                     sj["instanceIds"] = src.instanceIds;
                 sourcesResult.push_back(sj);
-                totalInstancesAffected += src.instanceCount;
             }
 
             WriteResult wr;
@@ -5474,14 +5516,12 @@ void HandleBlockMerge(const httplib::Request& req, httplib::Response& res)
         for (const auto& src : validSources)
         {
             const CRhinoInstanceDefinition* pSrcDef = pDoc->m_instance_definition_table[src.defIndex];
-            ON_SimpleArray<const CRhinoInstanceObject*> remainingRefs;
-            if (pSrcDef) pSrcDef->GetReferences(remainingRefs);
 
             nlohmann::json sj;
             sj["name"] = src.name;
             sj["id"] = src.id;
             sj["instanceCount"] = src.instanceCount;
-            sj["purgeable"] = (remainingRefs.Count() == 0);
+            sj["purgeable"] = pSrcDef && IsUnused(pSrcDef) && !pSrcDef->IsInWorksessionReferenceModel();
             if (verbose)
                 sj["instanceIds"] = src.instanceIds;
             sourcesResult.push_back(sj);

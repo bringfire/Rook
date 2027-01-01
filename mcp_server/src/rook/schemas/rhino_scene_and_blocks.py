@@ -836,12 +836,15 @@ Examples:
     ),
     Tool(
         name="rhino_block_purge",
-        description="Purge unused and/or deleted block definitions from the document.",
+        description="""Delete every block definition that no instance in the document shows, neither on its own nor inside another block.
+
+Hidden, locked and layout instances count as use. A block that is only used inside unused blocks goes together with them. Rhino refuses to delete blocks of an attached worksession file, and in Rhino 8 some blocks nested in a linked file; those stay.
+purgedNames and purgedCount list what Rhino deleted; remainingCount is what is left. One undo brings all of them back.""",
         inputSchema={
             "type": "object",
             "properties": {
-                "unused": {"type": "boolean", "description": "Purge blocks with no instances (default true)"},
-                "deleted": {"type": "boolean", "description": "Purge deleted blocks (default true)"}
+                "unused": {"type": "boolean", "description": "Purge unused blocks (default true). With false nothing is purged"},
+                "deleted": {"type": "boolean", "description": "Accepted, but has no effect"}
             },
             "required": []
         }
@@ -906,6 +909,7 @@ to a single target definition. Supports dry-run mode for review before mutation.
 
 The model looks identical after merge — same geometry in same positions, fewer definitions.
 Does NOT purge source definitions — call rhino_block_purge separately.
+purgeable says for each source whether that purge would then delete it. It is false for a source still used inside a placed block: merge only repoints instances placed in the document, not those inside other blocks.
 Execute mode is single-undo recoverable, not transactional.
 
 Example dry run: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryRun": true}
