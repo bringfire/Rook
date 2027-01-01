@@ -273,7 +273,7 @@ inline StrictDocRequest ParseStrictDocRequest(
         char* endPtr = nullptr;
         unsigned long long val = std::strtoull(raw.c_str(), &endPtr, 10);
         if (errno != 0 || endPtr != raw.c_str() + raw.size() ||
-            val == 0 || val > (std::numeric_limits<unsigned int>::max)())
+            val > (std::numeric_limits<unsigned int>::max)())
         {
             return false;
         }
@@ -281,15 +281,12 @@ inline StrictDocRequest ParseStrictDocRequest(
         return true;
     };
 
-    bool hasQuerySn = false;
-    unsigned int querySn = 0;
-    if (req.has_param("documentSerialNumber"))
+    // 0 means none, in the query as in the body, so it contradicts no number.
+    if (req.has_param("documentSerialNumber") &&
+        !parseStrictUintString(req.get_param_value("documentSerialNumber"), spec.docSn))
     {
-        hasQuerySn = true;
-        if (!parseStrictUintString(req.get_param_value("documentSerialNumber"), querySn))
-            setParseErr("invalid_input", "Query 'documentSerialNumber' must be a valid positive integer");
-        else
-            spec.docSn = querySn;
+        setParseErr("invalid_input",
+            "Query 'documentSerialNumber' must be a whole number from 0 to 4294967295");
     }
 
     bool hasQueryStrict = false;
@@ -355,7 +352,7 @@ inline StrictDocRequest ParseStrictDocRequest(
                 else
                 {
                     const unsigned int bodySn = static_cast<unsigned int>(rawVal);
-                    if (hasQuerySn && bodySn != querySn)
+                    if (spec.docSn > 0 && bodySn > 0 && bodySn != spec.docSn)
                         setParseErr("custody_conflict", "Conflicting 'documentSerialNumber' between query and body");
                     else if (spec.docSn == 0)
                         spec.docSn = bodySn;

@@ -602,6 +602,10 @@ void HandleLinear(const httplib::Request& req, httplib::Response& res)
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("operation_failed", ex.what()));
@@ -686,6 +690,10 @@ void HandleRectangular(const httplib::Request& req, httplib::Response& res)
     catch (const std::invalid_argument& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
     }
     catch (const std::exception& ex)
     {
@@ -804,6 +812,10 @@ void HandlePolar(const httplib::Request& req, httplib::Response& res)
     catch (const std::invalid_argument& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
     }
     catch (const std::exception& ex)
     {

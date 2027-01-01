@@ -1285,6 +1285,23 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
     const std::string importId = UuidToString(importUuid);
     body["import_id"] = importId;
 
+    // Before the first file is touched. The import itself resolves the document again.
+    try
+    {
+        RequireNamedDocument(docSn);
+    }
+    catch (const StrictDocError& ex)
+    {
+        SendReconstructionImportFailure(
+            res, 400, ex.code, ex.what(), false, "documentSerialNumber");
+        return;
+    }
+    catch (const std::exception& ex)
+    {
+        SendReconstructionImportFailure(res, 500, "import_failed", ex.what(), true);
+        return;
+    }
+
     // Idempotent post-import repair path: when a previous call returned retryable: false on
     // association_failed or import_history_failed, repair UserText + record_import using the
     // surviving imported_ids and original import_id without re-running _-Import.

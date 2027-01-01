@@ -289,11 +289,11 @@ ReconcileData CSceneGraph::CaptureReconcileData(CRhinoDoc& doc)
 
 // ─── Blocking reconcile (HTTP / manual path) ─────────────────
 
-int CSceneGraph::Reconcile()
+int CSceneGraph::Reconcile(unsigned int docSn)
 {
     // Step 1: Capture all objects on main thread via Dispatch
-    auto future = CMainThreadDispatcher::Instance().Dispatch([this]() -> ReconcileData {
-        CRhinoDoc* pDoc = GetDocument();
+    auto future = CMainThreadDispatcher::Instance().Dispatch([this, docSn]() -> ReconcileData {
+        CRhinoDoc* pDoc = docSn > 0 ? ResolveActiveDoc(docSn, kSceneGraphNotUsed) : GetDocument();
         if (!pDoc) return {};
         if (m_watcher && RhinoApp().InCommand(false) == 0)
             m_watcher->ClearStaleOpenDepth(pDoc->RuntimeSerialNumber());

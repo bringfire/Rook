@@ -1843,6 +1843,10 @@ void HandleDirectorObjectStates(const httplib::Request& req, httplib::Response& 
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("director_read_failed", ex.what()));
@@ -1923,6 +1927,10 @@ void HandleDirectorViewState(const httplib::Request& req, httplib::Response& res
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("director_read_failed", ex.what()));
@@ -1956,6 +1964,10 @@ void HandleDirectorCurveSamples(const httplib::Request& req, httplib::Response& 
     catch (const std::invalid_argument& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
     }
     catch (const std::exception& ex)
     {
@@ -2057,6 +2069,10 @@ void HandleDirectorFrameCapture(const httplib::Request& req, httplib::Response& 
     {
         CRookServer::SendErrorData(res, MakeFrameErrorData(body, "invalid_input", ex.what()));
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeFrameErrorData(body, ex.code, ex.what()));
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendErrorData(res, MakeFrameErrorData(body, "native_frame_failed", ex.what()));
@@ -2092,6 +2108,10 @@ void HandleDirectorCaptureDepthPass(const httplib::Request& req, httplib::Respon
     catch (const std::invalid_argument& ex)
     {
         CRookServer::SendErrorData(res, MakeErrorData("invalid_input", ex.what()));
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, MakeErrorData(ex.code, ex.what()));
     }
     catch (const std::exception& ex)
     {

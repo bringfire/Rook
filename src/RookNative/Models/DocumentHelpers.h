@@ -179,12 +179,12 @@ struct StrictDocRequest
 
 // Resolve CRhinoDoc* enforcing Speckle-scoped strict custody when requested.
 // Callers omitting strictDocumentSerial and expectedHostGenerationId get what
-// ResolveDoc() gives, and so does requireExistingPositiveSerial: ResolveDoc()
-// itself refuses a named document that is not open.
+// ResolveDoc() gives. requireExistingPositiveSerial no longer makes a difference:
+// ResolveDoc() itself refuses a named document that is not open.
 inline CRhinoDoc* ResolveDocStrict(
     const StrictDocRequest& spec,
     const std::string& liveHostGenerationId,
-    bool requireExistingPositiveSerial = false,
+    bool /*requireExistingPositiveSerial*/ = false,
     bool allowActiveDiscoveryWithoutSerial = false)
 {
     if (!spec.parseErrorCode.empty())
@@ -212,9 +212,6 @@ inline CRhinoDoc* ResolveDocStrict(
         }
         return ResolveDoc(spec.docSn);
     }
-
-    if (requireExistingPositiveSerial && spec.docSn > 0)
-        return ResolveDoc(spec.docSn);
 
     return ResolveDoc(spec.docSn);
 }

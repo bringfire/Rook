@@ -3873,6 +3873,10 @@ static bool TryRoadCreatorRealizationForActiveDoc(unsigned int docSn, std::strin
         error = "RoadCreator bridge currently realizes only into Rhino's active document.";
         return false;
     }
+    catch (const StrictDocError&)
+    {
+        throw;
+    }
     catch (const std::exception& ex)
     {
         error = ex.what();
@@ -3894,12 +3898,23 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
 {
     try
     {
-        if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))
-            return false;
-
         int port = 0;
         std::string host = "127.0.0.1";
         if (!TryEnsureRoadCreatorPortForCurrentProcess(port, host, error))
+            return false;
+
+        const nlohmann::json request = BuildRoadCreatorIntersectionRealizationRequest(
+            analysisToken,
+            targetLayerRoot,
+            namePrefix,
+            writeApproachEdges,
+            writeApproachPatches,
+            writeDebugDots,
+            analysis);
+
+        // Last, because finding the port can take long and RoadCreator writes into
+        // whatever document is active then.
+        if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))
             return false;
 
         int statusCode = 0;
@@ -3908,14 +3923,7 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
                 port,
                 host,
                 "/rc/intersection/realize",
-                BuildRoadCreatorIntersectionRealizationRequest(
-                    analysisToken,
-                    targetLayerRoot,
-                    namePrefix,
-                    writeApproachEdges,
-                    writeApproachPatches,
-                    writeDebugDots,
-                    analysis),
+                request,
                 statusCode,
                 envelope,
                 error))
@@ -3973,6 +3981,10 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
         if (!resultOut.contains("unresolvedConditions"))
             resultOut["unresolvedConditions"] = analysis.value("unresolvedConditions", nlohmann::json::array());
         return true;
+    }
+    catch (const StrictDocError&)
+    {
+        throw;
     }
     catch (const std::exception& ex)
     {
@@ -4273,7 +4285,7 @@ void HandleRoadIntersectionCommit(const httplib::Request& req, httplib::Response
         }
 
         analysisBody = cachedRequest.body;
-        analysisDocSn = cachedRequest.docSn;
+        analysisDocSn = CommitDocSn(docSn, cachedRequest.docSn);
     }
 
     ON_UUID centerlineA;
@@ -4709,6 +4721,10 @@ void HandleRoadIntersectionResolve(const httplib::Request& req, httplib::Respons
                     entry["error"] = commitResult.error;
                     ++failedCandidateCount;
                 }
+            }
+            catch (const StrictDocError&)
+            {
+                throw;
             }
             catch (const std::exception& ex)
             {

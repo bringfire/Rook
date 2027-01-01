@@ -30,6 +30,9 @@ namespace Rook {
 
 class CSceneGraphConduit;  // Forward — defined in SceneGraphConduit.h
 
+// For ResolveActiveDoc: the graph holds only the active document.
+inline constexpr const char* kSceneGraphNotUsed = "The scene graph was not used";
+
 class CSceneGraph
 {
 public:
@@ -63,7 +66,9 @@ public:
     CSceneGraphConduit* GetOrCreateConduit();
 
     // ─── Mutation API (blocks until background thread processes) ────
-    int Reconcile();                // Full scene reconciliation via main-thread Dispatch
+    // Full scene reconciliation via main-thread Dispatch. Throws what ResolveActiveDoc
+    // throws for docSn, the document that the request names (0 for none).
+    int Reconcile(unsigned int docSn);
     void SetProfile(DomainProfile profile);
     int Reclassify(const std::vector<std::string>* objectIds = nullptr);
     void Clear();

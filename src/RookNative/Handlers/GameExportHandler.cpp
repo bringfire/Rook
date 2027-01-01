@@ -609,6 +609,8 @@ void HandleGameExportExport(const httplib::Request& req, httplib::Response& res)
         filePath.substr(filePath.size() - 4) != ".3dm")
         filePath += ".3dm";
 
+    RequireNamedDocument(docSn);
+
     // Ensure directory exists
     auto dir = fs::path(filePath).parent_path();
     if (!dir.empty())
@@ -659,6 +661,8 @@ void HandleGameExportPrepare(const httplib::Request& req, httplib::Response& res
     if (filePath.size() < 4 ||
         filePath.substr(filePath.size() - 4) != ".3dm")
         filePath += ".3dm";
+
+    RequireNamedDocument(docSn);
 
     auto dir = fs::path(filePath).parent_path();
     if (!dir.empty())

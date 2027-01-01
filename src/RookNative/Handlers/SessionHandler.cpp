@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "Handlers/SessionHandler.h"
+#include "Infrastructure/RequestDocument.h"
 #include "Interactive/SessionRecorder.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
@@ -285,10 +286,8 @@ std::string LineageSourceToString(CommandSource src)
 void HandleSessionLineage(const httplib::Request& req, httplib::Response& res)
 {
     unsigned int requestedDocSn = 0;
-    bool hasDocSnParam = false;
     if (req.has_param("docSn"))
     {
-        hasDocSnParam = true;
         const std::string raw = req.get_param_value("docSn");
         try
         {
@@ -307,6 +306,19 @@ void HandleSessionLineage(const httplib::Request& req, httplib::Response& res)
             return;
         }
     }
+
+    // All other routes call it documentSerialNumber.
+    const unsigned int namedDocSn = RequestDocSn(req, nlohmann::json::object());
+    if (requestedDocSn > 0 && namedDocSn > 0 && requestedDocSn != namedDocSn)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", "invalid_input"},
+            {"errorMessage", "docSn is " + std::to_string(requestedDocSn) +
+                " and documentSerialNumber is " + std::to_string(namedDocSn) + ". Send one of them."}
+        });
+        return;
+    }
+    const unsigned int docSn = requestedDocSn > 0 ? requestedDocSn : namedDocSn;
 
     uint64_t sinceSeq = 0;
     if (req.has_param("sinceSeq"))
@@ -350,19 +362,10 @@ void HandleSessionLineage(const httplib::Request& req, httplib::Response& res)
     try
     {
         auto future = CMainThreadDispatcher::Instance().Dispatch(
-            [hasDocSnParam, requestedDocSn]() -> unsigned int
+            [docSn]() -> unsigned int
         {
-            if (hasDocSnParam)
-            {
-                CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(requestedDocSn);
-                if (!pDoc)
-                {
-                    throw StrictDocError(
-                        "stale_document_serial",
-                        "Requested docSn is not open: " + std::to_string(requestedDocSn));
-                }
-                return pDoc->RuntimeSerialNumber();
-            }
+            if (docSn > 0)
+                return ResolveDoc(docSn)->RuntimeSerialNumber();
             CRhinoDoc* pDoc = GetDocument();
             if (!pDoc)
                 throw StrictDocError("no_active_document", "No active Rhino document");

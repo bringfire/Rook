@@ -89,9 +89,10 @@ inline unsigned int CommitDocSn(unsigned int requested, unsigned int remembered)
     if (requested > 0 && remembered > 0 && requested != remembered)
     {
         throw std::invalid_argument(
-            "This call names documentSerialNumber " + std::to_string(requested) +
-            ", but its analysis was made in documentSerialNumber " + std::to_string(remembered) +
-            ". Nothing was done. Repeat the analysis in the document to change, then commit that one.");
+            "This analysisToken belongs to another document (documentSerialNumber " +
+            std::to_string(remembered) + ") than the one this call names (documentSerialNumber " +
+            std::to_string(requested) + "). Nothing was written. "
+            "Run /road/intersection/analyze again in that document.");
     }
     return requested > 0 ? requested : remembered;
 }

@@ -39,12 +39,16 @@ class ExactAdjacencyService {
 public:
     static ExactAdjacencyService& Instance();
 
-    // Worker-thread entry point. Orchestrates: candidate query (processor thread)
-    // -> cache lookup -> main-thread ON_Brep extraction -> pure OCCT engine -> cache store.
+    // Worker-thread entry point. Orchestrates: document check (main thread)
+    // -> candidate query (processor thread) -> cache lookup
+    // -> main-thread ON_Brep extraction -> pure OCCT engine -> cache store.
     // Returns the exact CORE only (no coarse decoration — that is the handler's job).
     // `fuzzMm` is the OCCT coincidence fuzzy in MILLIMETERS (converted to model units per
     // call). It is DISTINCT from opts.tolerance (broad-phase, model units) — see plan issue-5.
-    occt::ExactAdjacencyCore Compute(const std::string& objectId,
+    // docSn is the document that the request names, 0 for none. Throws StrictDocError if it
+    // is not open or not active; every other failure goes into the diagnostics.
+    occt::ExactAdjacencyCore Compute(unsigned int docSn,
+                                     const std::string& objectId,
                                      const CandidateQueryOptions& opts,
                                      double fuzzMm = occt::kDefaultFuzzMm,
                                      int budgetMs = occt::kDefaultBudgetMs);
@@ -56,7 +60,7 @@ private:
     std::unordered_map<std::string, occt::ExactAdjacencyCore> m_cache;  // key = CacheKey()
     int m_lastSeenSequence = -1;
 
-    static std::string CacheKey(const std::string& objectId, int graphSequence,
+    static std::string CacheKey(unsigned int docSn, const std::string& objectId, int graphSequence,
                                 double tolerance, double fuzzMm, int maxCandidates,
                                 int engineVersion, int budgetMs);
 };

@@ -12,6 +12,7 @@
 #include "SceneGraph/ExactAdjacencyService.h"
 #include "SceneGraph/SceneGraph.h"
 #include "SceneGraph/OcctAdjacencyEngine.h"   // Rook::occt::OcctAdjacencyEngine (OCCT-header-free pimpl)
+#include "Models/DocumentHelpers.h"           // ResolveActiveDoc, StrictDocError
 #include "Threading/MainThreadDispatcher.h"
 
 #include <cstdio>
@@ -133,28 +134,57 @@ ExactAdjacencyService& ExactAdjacencyService::Instance() {
     return inst;
 }
 
-std::string ExactAdjacencyService::CacheKey(const std::string& objectId, int graphSequence,
+std::string ExactAdjacencyService::CacheKey(unsigned int docSn,
+                                            const std::string& objectId, int graphSequence,
                                             double tolerance, double fuzzMm,
                                             int maxCandidates, int engineVersion,
                                             int budgetMs) {
     char buf[128];
-    std::snprintf(buf, sizeof(buf), "|%d|%.9g|%.9g|%d|%d|%d",
-                  graphSequence, tolerance, fuzzMm, maxCandidates, engineVersion, budgetMs);
+    std::snprintf(buf, sizeof(buf), "|%u|%d|%.9g|%.9g|%d|%d|%d",
+                  docSn, graphSequence, tolerance, fuzzMm, maxCandidates, engineVersion, budgetMs);
     return objectId + buf;
 }
 
-occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objectId,
+// The main thread did not do what it was asked. Distinguish the transient "Rhino
+// mid-command / modal loop" case (the dispatcher cancels Normal-policy tasks while a
+// command is active) from a real failure, so the agent/Python layer RETRIES instead of
+// treating geometry as unsupported.
+static void AddDispatchFailure(ro::ExactAdjacencyCore& core, const std::exception& e) {
+    core.sourceCapability = ro::Capability::FailedWithDiagnostics;
+    const std::string what = e.what();
+    const bool transient = (what.find("busy") != std::string::npos) ||
+                           (what.find("not running") != std::string::npos);
+    core.diagnostics.push_back(
+        std::string(transient ? "dispatcher_busy_retry:" : "extraction_dispatch_failed:") + what);
+}
+
+occt::ExactAdjacencyCore ExactAdjacencyService::Compute(unsigned int docSn,
+                                                        const std::string& objectId,
                                                         const CandidateQueryOptions& opts,
                                                         double fuzzMm,
                                                         int budgetMs) {
     const int effBudgetMs = (std::max)(10, (std::min)(budgetMs, ro::kMaxBudgetMs));
+    occt::ExactAdjacencyCore core;
+    core.objectId = objectId;
+    core.candidateLimit = opts.maxCandidates;
+
+    // 0) the document, before the cache can answer for another one.
+    unsigned int activeDocSn = 0;
+    try {
+        activeDocSn = CMainThreadDispatcher::Instance().Dispatch([docSn]() -> unsigned int {
+            return ResolveActiveDoc(docSn, kSceneGraphNotUsed)->RuntimeSerialNumber();
+        }).get();
+    } catch (const StrictDocError&) {
+        throw;
+    } catch (const std::exception& e) {
+        AddDispatchFailure(core, e);
+        return core;
+    }
+
     // 1) candidate query (runs on processor thread; we block here on the worker).
     CandidateQueryResult q = CSceneGraph::Instance().QueryCandidatesAsync(objectId, opts).get();
 
-    occt::ExactAdjacencyCore core;
-    core.objectId = objectId;
     core.graphSequence = q.graphSequence;
-    core.candidateLimit = opts.maxCandidates;
     core.capped = q.capped;
     core.totalCandidateCount = q.totalCandidateCount;
 
@@ -166,8 +196,9 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objec
 
     // 2) cache: drop ALL entries when graphSequence advances, then look up.
     //    Key includes fuzzMm (a different fuzzy => different edges) AND the broad-phase
-    //    tolerance (opts.tolerance), both distinct knobs.
-    const std::string key = CacheKey(objectId, q.graphSequence, opts.tolerance, fuzzMm,
+    //    tolerance (opts.tolerance), both distinct knobs. It includes the document because
+    //    the graph counts from zero again after a close, and a copy has the same object IDs.
+    const std::string key = CacheKey(activeDocSn, objectId, q.graphSequence, opts.tolerance, fuzzMm,
                                      opts.maxCandidates, ro::kEngineVersion, effBudgetMs);
     {
         std::lock_guard<std::mutex> lk(m_cacheMutex);
@@ -188,42 +219,29 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objec
         ro::ObjectBrepPayload source;
         std::vector<ro::ObjectBrepPayload> candidates;
         std::string lengthUnit;
-        bool ok = false;
+        unsigned int docSn = 0;
     };
     auto fut = CMainThreadDispatcher::Instance().Dispatch(
-        [objectId, candidateIds]() -> Extracted {
+        [docSn, objectId, candidateIds]() -> Extracted {
             Extracted ex;
-            unsigned int sn = CRhinoDoc::TargetDocSerialNumber();
-            CRhinoDoc* doc = CRhinoDoc::FromRuntimeSerialNumber(sn);
-            if (!doc) return ex;   // ok stays false
+            CRhinoDoc* doc = ResolveActiveDoc(docSn, kSceneGraphNotUsed);
+            ex.docSn = doc->RuntimeSerialNumber();
             ex.lengthUnit = LengthUnitName(
                 doc->Properties().ModelUnitsAndTolerances().m_unit_system.UnitSystem());
             ex.source = ExtractObjectBrepPayload(*doc, objectId);
             ex.candidates.reserve(candidateIds.size());
             for (const std::string& id : candidateIds)
                 ex.candidates.push_back(ExtractObjectBrepPayload(*doc, id));
-            ex.ok = true;
             return ex;
         });
 
     Extracted ex;
     try {
         ex = fut.get();   // worker thread blocks (safe — not the main thread); move out.
+    } catch (const StrictDocError&) {
+        throw;
     } catch (const std::exception& e) {
-        core.sourceCapability = ro::Capability::FailedWithDiagnostics;
-        // Distinguish the transient "Rhino mid-command / modal loop" case (the dispatcher
-        // cancels Normal-policy tasks while a command is active) from a real failure, so
-        // the agent/Python layer RETRIES instead of treating geometry as unsupported.
-        const std::string what = e.what();
-        const bool transient = (what.find("busy") != std::string::npos) ||
-                               (what.find("not running") != std::string::npos);
-        core.diagnostics.push_back(
-            std::string(transient ? "dispatcher_busy_retry:" : "extraction_dispatch_failed:") + what);
-        return core;
-    }
-    if (!ex.ok) {
-        core.sourceCapability = ro::Capability::FailedWithDiagnostics;
-        core.diagnostics.push_back("no_active_doc");
+        AddDispatchFailure(core, e);
         return core;
     }
 
@@ -261,8 +279,9 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(const std::string& objec
 
     if (!hitBudgetTimeout) {
         std::lock_guard<std::mutex> lk(m_cacheMutex);
-        // re-check sequence (could have advanced while extracting); only cache if current.
-        if (q.graphSequence == m_lastSeenSequence) {
+        // re-check sequence (could have advanced while extracting) and document (another one
+        // could have become active); only cache if current.
+        if (ex.docSn == activeDocSn && q.graphSequence == m_lastSeenSequence) {
             m_cache[key] = evaluated;
         }
     }
