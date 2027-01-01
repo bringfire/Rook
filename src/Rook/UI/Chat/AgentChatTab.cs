@@ -190,6 +190,9 @@ namespace Rook.UI.Chat
         private static readonly Color PrimeAccent = Color.FromArgb(0x25, 0x63, 0xeb);
         internal static readonly TimeSpan InvalidStreamCancelDeadline = TimeSpan.FromSeconds(1);
 
+        /// <summary>Prompts wait for the history, which the service reads from a local file.</summary>
+        internal TimeSpan HistoryDeadline { get; set; } = TimeSpan.FromSeconds(30);
+
         private readonly AgentChatClient _client;
         private readonly ConversationCloseCoordinator _closeCoordinator;
         private readonly CreateConversationRequest? _createRequest;
@@ -208,6 +211,7 @@ namespace Rook.UI.Chat
         // Reopening only: true until the result of it was shown, and what shows that result once it is known.
         private volatile bool _opening;
         private Action? _showOpeningResult;
+        private int? _openingResultGeneration; // the display generation it was queued for
         private PromptState? _activePrompt;
         private StringBuilder? _assistantBuffer;
 
@@ -324,18 +328,21 @@ namespace Rook.UI.Chat
                     if (!published) return;
 
                     string? historyError = null;
+                    using var historyLimit = new CancellationTokenSource(HistoryDeadline);
                     try
                     {
                         var history = await _client.GetHistoryAsync(
                             view.BaseUri ?? throw new InvalidOperationException("Prime conversation URI is unavailable."),
                             view.ConversationId,
-                            CancellationToken.None);
+                            historyLimit.Token);
                         if (!_initializationCustody.IsAttached) return;
                         RenderPresentationHistory(history);
                     }
                     catch (Exception ex)
                     {
-                        historyError = ex.Message;
+                        historyError = historyLimit.IsCancellationRequested
+                            ? "The chat service did not answer in time."
+                            : ex.Message;
                     }
                     if (!_initializationCustody.IsAttached) return;
                     ShowOpeningResult(() =>
@@ -384,8 +391,8 @@ namespace Rook.UI.Chat
                 : "Conversation reopened.";
 
         /// <summary>
-        /// Queue the result of reopening and, behind it, the end of the block on prompts. Kept until
-        /// it was applied, because Clear drops queued content.
+        /// Show the result of reopening and, behind it, end the block on prompts. Kept until it was
+        /// applied, because it waits for the page, and because Clear drops queued content.
         /// </summary>
         private void ShowOpeningResult(Action addMessages, Action setStatus)
         {
@@ -401,8 +408,17 @@ namespace Rook.UI.Chat
                     setStatus();
                 });
             };
+            QueueOpeningResult();
+        }
+
+        private void QueueOpeningResult()
+        {
+            if (_showOpeningResult == null || !CanShowContent || _openingResultGeneration == DisplayGeneration) return;
+            _openingResultGeneration = DisplayGeneration;
             _showOpeningResult();
         }
+
+        protected override void OnPageReady() => QueueOpeningResult();
 
         private bool HandOffInitializedIdentity(ConversationView view)
         {
@@ -688,7 +704,7 @@ namespace Rook.UI.Chat
         {
             // Clear affects the disposable panel projection only. Prime retains
             // the authoritative conversation and presentation cache on disk.
-            _showOpeningResult?.Invoke();
+            QueueOpeningResult();
         }
 
         public override void OnTabClosed()

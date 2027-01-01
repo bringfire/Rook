@@ -941,6 +941,147 @@ namespace Rook.Tests.UI.Chat
             });
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void A_page_that_is_still_loading_keeps_the_block_and_the_message(bool clearWhileLoading)
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", History(turns: 1));
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                h.Submit(native: true);
+                Assert.DoesNotContain("prompt 1", http.Entries);
+                if (clearWhileLoading)
+                {
+                    ClickClear(h);
+                    h.Pump();
+                    Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                }
+                Assert.Empty(h.Scripts);
+
+                LoadPage(h);
+                Assert.Equal("The conversation is still opening.", h.StatusText);
+                h.Pump();
+
+                var message = AddMessage("system", AgentChatTab.ReopenedMessage(true, "part.3dm"));
+                var before = h.Scripts.IndexOf(clearWhileLoading ? "window.chatAPI.clearMessages()" : AddMessage("user", "question 1"));
+                var shown = h.Scripts.IndexOf(message);
+                var enabled = h.Scripts.IndexOf("window.chatAPI.setComposerEnabled(true, true)");
+                Assert.True(before >= 0 && shown > before && enabled > shown, $"before {before}, message {shown}, composer {enabled}");
+                Assert.Single(h.Scripts, message);
+                Assert.Equal(!clearWhileLoading, h.Scripts.Contains(AddMessage("user", "question 1")));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation connected", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_reopen_that_fails_while_the_page_loads_shows_its_error_on_the_page()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", Error("session_recovery_required", "service says no"), HttpStatusCode.Conflict);
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                ClickClear(h);
+                h.Pump();
+                LoadPage(h);
+                h.Pump();
+
+                Assert.Single(h.Scripts, AddMessage("error", "service says no"));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation unavailable", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_page_that_is_ready_before_the_result_shows_the_message_once_even_if_it_loads_again()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                var history = http.Hold("history");
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+
+                var initialize = h.Tab.InitializeAsync();
+                Wait(http.Seen("history 1"));
+                LoadPage(h);
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                Assert.Equal("The conversation is still opening.", h.StatusText);
+
+                history.SetResult(RecordingHandler.Response(History()));
+                Wait(initialize);
+                LoadPage(h); // while the message is still queued
+                h.Pump();
+                Assert.Single(h.Scripts, AddMessage("system", "Conversation reopened."));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation connected", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void Without_a_page_the_plain_text_chat_shows_the_message_and_the_tab_takes_prompts()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+                var chat = new Eto.Forms.TextArea();
+                typeof(ChatTab).GetField("_fallbackChat", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(h.Tab, chat);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                Assert.Contains("Conversation reopened.", chat.Text);
+                Assert.Null(BlockReason(h.Tab));
+            });
+        }
+
+        [Fact]
+        public void History_that_does_not_answer_in_time_is_reported_and_the_tab_takes_prompts()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Hold("history");
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Assert.Equal(TimeSpan.FromSeconds(30), h.Tab.HistoryDeadline);
+                h.Tab.HistoryDeadline = TimeSpan.FromMilliseconds(50);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                var message = h.Scripts.IndexOf(AddMessage("system", "Conversation reopened."));
+                var reason = h.Scripts.IndexOf(AddMessage(
+                    "system", "Earlier messages could not be loaded: The chat service did not answer in time."));
+                Assert.True(message >= 0 && reason > message, $"message {message}, reason {reason}");
+                h.Submit();
+                Assert.Contains("prompt 1 done", http.Entries);
+            });
+        }
+
         private const string SettledTerminal =
             "{\"type\":\"terminal\",\"outcome\":\"settled\",\"stopReason\":\"end_turn\",\"presentationOutcome\":\"delivered\",\"cachePublished\":true}\n";
 
@@ -990,14 +1131,25 @@ namespace Rook.Tests.UI.Chat
             reservation.GetAwaiter().GetResult().Dispose();
         }
 
-        /// <summary>A tab that is about to reopen c1, with the recording script executor and a ready page.</summary>
-        private static AgentChatProgressTests.Harness ReopeningTab(RoutedHandler http, ConversationCloseCoordinator coordinator)
+        /// <summary>The page reports that it was loaded. The layout is not built offline, so the row that gets visible is set here.</summary>
+        private static void LoadPage(AgentChatProgressTests.Harness h)
+        {
+            typeof(ChatTab).GetField("_actionButtonLayout", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(h.Tab, new Eto.Forms.TableLayout());
+            typeof(RookWebSurface).GetMethod("OnDocumentLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(h.Surface, new object?[] { null, new Eto.Forms.WebViewLoadedEventArgs(new Uri("https://app.rook.invalid/chat.html")) });
+        }
+
+        /// <summary>A tab that is about to reopen c1, with the recording script executor.</summary>
+        private static AgentChatProgressTests.Harness ReopeningTab(
+            RoutedHandler http, ConversationCloseCoordinator coordinator, bool pageReady = true)
         {
             EnsureEtoApplication();
             var client = AgentChatClient.ForTests(http, BaseUri, HealthyService());
             var tab = new AgentChatTab(
                 new ConversationSummary { ConversationId = "c1" }, PanelDocumentFixture(), client, coordinator, initializePresentation: false);
             var harness = AgentChatProgressTests.Harness.Create(client, new List<string>(), tab);
+            typeof(RookWebSurface).GetField("_webViewReady", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(harness.Surface, pageReady);
             typeof(ChatTab).GetMethod("EnableWebComposer", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, null);
             return harness;
         }
@@ -1061,9 +1213,9 @@ namespace Rook.Tests.UI.Chat
             }
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-                => RunAsync(request.RequestUri!.Segments.Last());
+                => RunAsync(request.RequestUri!.Segments.Last(), ct);
 
-            private async Task<HttpResponseMessage> RunAsync(string route)
+            private async Task<HttpResponseMessage> RunAsync(string route, CancellationToken ct = default)
             {
                 string entry;
                 Task<HttpResponseMessage> answer;
@@ -1077,6 +1229,9 @@ namespace Rook.Tests.UI.Chat
                     else if (route == "close") answer = Task.FromResult(RecordingHandler.Response("{}"));
                     else throw new InvalidOperationException("No answer for " + entry);
                 }
+                // Like the real handler, a request ends when it is cancelled.
+                if (await Task.WhenAny(answer, Task.Delay(Timeout.Infinite, ct)).ConfigureAwait(false) != answer)
+                    throw new TaskCanceledException();
                 var response = await answer.ConfigureAwait(false);
                 lock (_gate) Record(entry + " done");
                 return response;
