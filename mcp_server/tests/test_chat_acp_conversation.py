@@ -2055,7 +2055,20 @@ async def test_nothing_is_sent_when_the_marker_cannot_be_written(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["/goal resume", "/compact"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/goal resume",
+        "/compact",
+        "/goal",
+        "/goal Build a tower",
+        "/goal clear now",
+        "/goal CLEAR",
+        "/goal  clear",
+        "/goal clear\n",  # ordinary text for Prime 0.8.1
+        "/goal clear\x1f",  # a new goal for Prime 0.10.8, although str.rstrip() would remove it
+    ],
+)
 async def test_a_command_is_refused_until_the_model_was_told(tmp_path: Path, command: str):
     """With the notice in front Prime would take it as ordinary text; without it, '/goal resume' would start work."""
     used = await _used_in_a(tmp_path)
@@ -2066,7 +2079,8 @@ async def test_a_command_is_refused_until_the_model_was_told(tmp_path: Path, com
         await used.manager.start_prompt(used.cid, PromptInput(command, ()), NullSink())
     assert str(refused.value) == (
         "This conversation now works in another document. Send a normal message first, "
-        "so that Prime is told; then repeat the command."
+        "so that Prime is told; then repeat the command. To drop an unfinished goal, send /goal clear now: "
+        "a normal message would continue it."
     )
     assert process.prompts == [] and not used.notice.exists()
     assert used.manager._resident[used.cid].active_prompt is None
@@ -2074,6 +2088,53 @@ async def test_a_command_is_refused_until_the_model_was_told(tmp_path: Path, com
 
     assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
     assert await _sent_texts(used.manager, used.cid, command) == [command]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/goal clear", "/goal stop", "/goal pause", "/goal clear \t"])
+async def test_an_old_goal_can_be_stopped_before_the_model_is_told(tmp_path: Path, command: str):
+    """The first ordinary message would continue it."""
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+
+    assert await _sent_texts(used.manager, used.cid, command) == [command]
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert not used.notice.exists()
+    assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_binding", [_binding(), BINDING_B])
+async def test_the_notice_stays_due_when_only_a_goal_was_dropped(tmp_path: Path, next_binding: RookBinding):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    await _prompt(used.manager, used.cid, "/goal clear")
+    await used.manager.close(used.cid)
+
+    assert (await used.manager.reopen(used.cid, _reopen(next_binding))).document_changed is True
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+
+
+@pytest.mark.asyncio
+async def test_a_goal_command_with_an_image_is_refused_until_the_model_was_told(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    used.factory.image_supported = True
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    image = ValidatedImage(
+        file_name="one.png",
+        mime_type="image/png",
+        binary_bytes=8,
+        width=1,
+        height=1,
+        sha256="A" * 64,
+        acp_block=ImageContentBlock(type="image", data="iVBORw0KGgo=", mime_type="image/png"),
+    )
+    with pytest.raises(InvalidPrompt):
+        await _prompt(used.manager, used.cid, "/goal clear", (image,))
+    assert _open_process(used.manager, used.cid).prompts == []
 
 
 @pytest.mark.asyncio

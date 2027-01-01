@@ -1600,3 +1600,76 @@ async def test_closed_document_conversation_moves_to_another_document(
     prime_runtime.load_and_verify_runtime(
         installed_prime_copy, artifact.read_current_runtime_id(installed_prime_copy)
     )
+
+
+@pytest.mark.asyncio
+async def test_an_old_goal_can_be_stopped_before_the_first_message_in_another_document(
+    installed_prime_copy: Path,
+    tmp_path: Path,
+) -> None:
+    """Without the command, the first ordinary message makes Prime continue the goal in the new document."""
+    data_dir = tmp_path / "data"
+    base_env = _isolated_base_env(tmp_path / "isolated", installed_prime_copy.parent, data_dir)
+    goal_asked = asyncio.Event()
+    release = asyncio.Event()
+
+    def responder(_index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        if "OLD_GOAL_52" in _messages_text(body["messages"][-1:]):
+            return {"type": "hold", "started": goal_asked, "release": release}
+        return {"type": "text", "content": "TURN_DONE"}
+
+    provider = MockOpenAiProvider(responder)
+    await provider.start()
+    manager = None
+    try:
+        _write_local_gw_config(data_dir, provider)
+        _, manager, _ = _build_stack(
+            installed_prime_copy,
+            data_dir,
+            base_env,
+            rhino_pid=os.getpid(),
+            service_instance_id="old-goal",
+        )
+        for command in ("/goal clear", "/goal stop", "/goal pause", None):
+            goal_asked.clear()
+            first = _binding()
+            conversation_id = (await manager.create(CreateConversationRequest(first, None, None, None))).conversation_id
+            result, _ = await _run_turn_with_timeout(manager, conversation_id, "hello")
+            assert result.outcome == "settled"
+            goal = await manager.start_prompt(
+                conversation_id, PromptInput("/goal OLD_GOAL_52", ()), CollectingPresentationSink()
+            )
+            await asyncio.wait_for(goal_asked.wait(), timeout=20.0)
+            await manager.request_cancel(conversation_id, "panel_stop")
+            await asyncio.wait_for(goal.result_task, timeout=20.0)
+            assert (await manager.close(conversation_id)).outcome == "clean"
+
+            goal_asked.clear()
+            reopened = await manager.reopen(conversation_id, _reopen(replace(first, rhino_document_serial=2)))
+            assert reopened.document_changed is True
+            sent_before = len(provider.requests)
+            if command is not None:
+                result, _ = await _run_turn_with_timeout(manager, conversation_id, command)
+                assert result.outcome == "settled", command
+                assert len(provider.requests) == sent_before, command
+
+            message = await manager.start_prompt(
+                conversation_id, PromptInput("WHERE_ARE_WE_NOW", ()), CollectingPresentationSink()
+            )
+            if command is None:
+                await asyncio.wait_for(goal_asked.wait(), timeout=20.0)
+                await manager.request_cancel(conversation_id, "panel_stop")
+            else:
+                assert (await asyncio.wait_for(message.result_task, timeout=20.0)).outcome == "settled", command
+                with pytest.raises(asyncio.TimeoutError):  # the goal would ask at once
+                    await asyncio.wait_for(goal_asked.wait(), timeout=5.0)
+                assert len(provider.requests) == sent_before + 1, command
+            told = _messages_text(provider.requests[sent_before]["body"]["messages"][-1:])
+            assert told.split("\n") == [REBOUND_DOCUMENT_NOTICE, "WHERE_ARE_WE_NOW"], command
+    finally:
+        release.set()
+        try:
+            if manager is not None:
+                await manager.shutdown()
+        finally:
+            await provider.stop()

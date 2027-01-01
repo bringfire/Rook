@@ -63,6 +63,13 @@ REBOUND_DOCUMENT_NOTICE = (
     "anything, read the current document with rhino_document and rhino_objects, and the Grasshopper canvas with "
     "gh_snapshot if you worked on one."
 )
+# Measured with Prime 0.10.8 and 0.8.1: they stop or drop a goal without asking the model.
+GOAL_STOPPING_COMMANDS = frozenset({"/goal clear", "/goal stop", "/goal pause"})
+
+
+def _only_stops_a_goal(prompt: "PromptInput") -> bool:
+    # Only spaces and tabs may follow: with a line break Prime 0.8.1 takes the command as ordinary text.
+    return not prompt.images and prompt.text.rstrip(" \t") in GOAL_STOPPING_COMMANDS
 
 
 class ConversationError(RuntimeError):
@@ -607,10 +614,11 @@ class AcpConversationManager:
                 raise ImageUnsupported()
             if resident.notice_due:
                 # Prime takes a command only at the very start of a prompt, so not behind the notice.
-                if prompt.text.startswith("/"):
+                if prompt.text.startswith("/") and not _only_stops_a_goal(prompt):
                     raise InvalidPrompt(
                         "This conversation now works in another document. Send a normal message first, "
-                        "so that Prime is told; then repeat the command."
+                        "so that Prime is told; then repeat the command. To drop an unfinished goal, "
+                        "send /goal clear now: a normal message would continue it."
                     )
                 try:
                     self.store.paths.notice_path(conversation_id).touch()
@@ -657,7 +665,8 @@ class AcpConversationManager:
         await queue.admit(ProjectedEvent(-1, "session_status", None, None, None,
                                         dict(resident.process.client.effective_settings)))
         blocks: list[TextContentBlock | ImageContentBlock] = [TextContentBlock(type="text", text=prompt.text)]
-        if resident.notice_due:
+        tells_the_model = resident.notice_due and not _only_stops_a_goal(prompt)
+        if tells_the_model:
             blocks.insert(0, TextContentBlock(type="text", text=REBOUND_DOCUMENT_NOTICE))
         blocks.extend(image.acp_block for image in prompt.images)
         prompt_task = asyncio.create_task(
@@ -756,7 +765,7 @@ class AcpConversationManager:
                 except Exception:
                     pass
 
-        if outcome == "settled" and resident.notice_due:
+        if outcome == "settled" and tells_the_model:
             await self._settle_document_change(resident)
 
         try:
