@@ -1096,12 +1096,20 @@ namespace Rook.Tests.InternalBridge
             Assert.Null(InvokeParse("{}"));
             Assert.Null(InvokeParse("{\"documentSerialNumber\": null}"));
 
+            // 0 means none, in either spelling, so it does not contradict a number.
+            Assert.Null(InvokeParse("{\"documentSerialNumber\": 0}"));
+            Assert.Null(InvokeParse("{\"document_serial_number\": 0}"));
+            Assert.Null(InvokeParse("{\"documentSerialNumber\": 0, \"document_serial_number\": 0}"));
+            Assert.Equal(7u, InvokeParse("{\"documentSerialNumber\": 0, \"document_serial_number\": 7}"));
+            Assert.Equal(7u, InvokeParse("{\"documentSerialNumber\": 7, \"document_serial_number\": 0}"));
+
             Assert.Equal(42u, InvokeParse("{\"documentSerialNumber\": 42}"));
             Assert.Equal(7u, InvokeParse("{\"document_serial_number\": 7}"));
             Assert.Equal(7u, InvokeParse("{\"documentSerialNumber\": 7, \"document_serial_number\": 7}"));
 
             Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": -1}"));
-            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": 0}"));
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": 1.5}"));
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": 4294967296}"));
             Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"document_serial_number\": \"42\"}"));
             Assert.Throws<System.ArgumentException>(() =>
                 InvokeParse("{\"documentSerialNumber\": 1, \"document_serial_number\": 2}"));

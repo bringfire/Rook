@@ -1174,13 +1174,60 @@ namespace Rook.Tests.Handlers
         }
 
         [Theory]
+        [InlineData("{\"rhino_document_serial\":12}")]
+        [InlineData("{\"rhino_units\":\"Millimeters\"}")]
+        [InlineData(AllRequirements)]
+        public void ApplyEdit_RequireRhino_ForAClosedDocument_IsRefusedWithItsText(string require)
+        {
+            // The active document is as 'require' asks, but the request names another one, which is closed.
+            var document = new FakeDocument();
+            var handler = CreateHandler(
+                document,
+                activeRhinoDocument: () => (12u, "Millimeters"),
+                namedRhinoDocument: () => DocumentContext.ResolveDocument<object>(
+                    DocumentContext.TargetDocumentSerialNumber,
+                    _ => null,
+                    () => new object(),
+                    serial => new ClosedDocumentException("closed " + serial)));
+            var body = EditBody(0, require).Replace("{\"epoch\"", "{\"documentSerialNumber\":7,\"epoch\"");
+
+            var (json, status) = NativeGhBridgeRegistrar.RunOnUiThread(
+                body, handler.ApplyEdit, TimeSpan.FromSeconds(10), null, null, work => work());
+
+            Assert.Equal(400, status);
+            Assert.Equal("closed 7", JsonDocument.Parse(json).RootElement.GetProperty("data").GetString());
+            Assert.Empty(document.ObjectsWithoutObservation);
+            Assert.Equal(0, document.ScheduleCount);
+        }
+
+        [Fact]
+        public void ApplyEdit_RequireRhino_LooksTheNamedDocumentUpInDocumentContext()
+        {
+            // No Rhino here, so the lookup itself fails; where it fails shows that it is the real one.
+            var document = new FakeDocument();
+            var handler = new GrasshopperHandler(
+                bridgeCore: new ReadyCore(),
+                runningAsRhinoInside: () => false,
+                activeRhinoDocument: () => (12u, "Millimeters"));
+            CreateHandler(document); // sets the canvas
+
+            var failure = Assert.ThrowsAny<Exception>(() => DocumentContext.WithDocument(7u, () => handler.ApplyEdit(EditBody(0, AllRequirements))));
+
+            Assert.Contains("Rook.DocumentContext.GetDocument(", failure.ToString());
+            Assert.Empty(document.ObjectsWithoutObservation);
+        }
+
+        [Theory]
         [InlineData("{\"epoch\":0,\"create\":[{\"temp_id\":\"T1\",\"type\":\"slider\"}]}")]
         [InlineData("{\"epoch\":0,\"require\":{\"empty_document\":true},\"create\":[{\"temp_id\":\"T1\",\"type\":\"slider\"}]}")]
         public void ApplyEdit_WithoutRhinoRequirement_NeverReadsRhino(string body)
         {
             var reads = 0;
             var document = new FakeDocument();
-            var handler = CreateHandler(document, activeRhinoDocument: () => { reads++; return (12u, "Millimeters"); });
+            var handler = CreateHandler(
+                document,
+                activeRhinoDocument: () => { reads++; return (12u, "Millimeters"); },
+                namedRhinoDocument: () => { reads++; return null; });
 
             var response = handler.ApplyEdit(body);
 
@@ -1442,6 +1489,7 @@ namespace Rook.Tests.Handlers
             bool throwOnRefresh = false,
             ReadyCore? bridgeCore = null,
             Func<(uint Serial, string Units)?>? activeRhinoDocument = null,
+            Func<object?>? namedRhinoDocument = null,
             Func<GrasshopperHandler.EditObjectKind, Assembly, object?>? editObjectFactory = null)
         {
             FakeDocument.EnableSolutions = globalSolutionsEnabled;
@@ -1453,6 +1501,7 @@ namespace Rook.Tests.Handlers
                 solutionLifecycleAdapter: new GhSolutionLifecycleAdapter(),
                 canvasDocumentLifecycleAdapter: new GhCanvasDocumentLifecycleAdapter(),
                 activeRhinoDocument: activeRhinoDocument,
+                namedRhinoDocument: namedRhinoDocument ?? (() => null),
                 editObjectFactory: editObjectFactory);
         }
 
