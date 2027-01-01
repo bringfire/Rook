@@ -1492,13 +1492,15 @@ def installed_prime_copy(tmp_path_factory: pytest.TempPathFactory):
     if env_root := os.environ.get("ROOK_ACCEPTANCE_PRIME_ROOT"):
         source = Path(env_root)
     else:
-        source = Path(os.environ["LOCALAPPDATA"]) / "Rook/app/prime"
-    runtime_id = kernel_env = None
+        source = Path(os.environ.get("LOCALAPPDATA", "")) / "Rook/app/prime"
+    kernel_folder = None
     if (source / "current.json").is_file():
         runtime_id = artifact.read_current_runtime_id(source)
-        manifest = json.loads((source / "runtimes" / runtime_id / "runtime-manifest.json").read_text(encoding="utf-8"))
-        kernel_env = manifest.get("kernelEnv")
-    if kernel_env is None:
+        manifest_path = source / "runtimes" / runtime_id / "runtime-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+        if kernel_env := manifest.get("kernelEnv"):
+            kernel_folder = Path("kernel-venvs") / kernel_env["kernelEnvId"]
+    if kernel_folder is None or not (source / kernel_folder).is_dir():
         message = f"No Prime runtime with its own kernel environment in {source}"
         if os.environ.get("ROOK_ACCEPTANCE_REQUIRE_LIVE") == "1":
             pytest.fail(message)
@@ -1506,17 +1508,18 @@ def installed_prime_copy(tmp_path_factory: pytest.TempPathFactory):
 
     # Short names: the kernel environment has deep paths.
     prime_root = tmp_path_factory.mktemp("rook") / "app/prime"
-    shutil.copytree(
-        source / "runtimes" / runtime_id,
-        prime_root / "runtimes" / runtime_id,
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    kernel_folder = Path("kernel-venvs") / kernel_env["kernelEnvId"]
-    shutil.copytree(source / kernel_folder, prime_root / kernel_folder)
-    shutil.copy2(source / "current.json", prime_root / "current.json")
-    prime_runtime.load_and_verify_runtime(prime_root, runtime_id)
-    yield prime_root
-    shutil.rmtree(prime_root, ignore_errors=True)  # about 450 MB
+    try:
+        shutil.copytree(
+            source / "runtimes" / runtime_id,
+            prime_root / "runtimes" / runtime_id,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        shutil.copytree(source / kernel_folder, prime_root / kernel_folder)
+        shutil.copy2(source / "current.json", prime_root / "current.json")
+        prime_runtime.load_and_verify_runtime(prime_root, runtime_id)
+        yield prime_root
+    finally:
+        shutil.rmtree(prime_root, ignore_errors=True)  # about 450 MB
 
 
 @pytest.mark.asyncio
@@ -1588,9 +1591,11 @@ async def test_closed_document_conversation_moves_to_another_document(
         again = await manager.reopen(conversation_id, request)
         assert again.document_changed is False
     finally:
-        if manager is not None:
-            await manager.shutdown()
-        await provider.stop()
+        try:
+            if manager is not None:
+                await manager.shutdown()
+        finally:
+            await provider.stop()
     # Running it must not have changed the sealed package.
     prime_runtime.load_and_verify_runtime(
         installed_prime_copy, artifact.read_current_runtime_id(installed_prime_copy)
