@@ -911,11 +911,11 @@ Example: {"names": ["RAILING WEST", "RAILING WEST 2", "RAILING EAST"]}""",
             description="""Merge block definitions by repointing all instances of source definitions
 to a single target definition. Supports dry-run mode for review before mutation.
 
-The model looks identical after merge — same geometry in same positions, fewer definitions.
+The model looks identical after merge only if source and target have the same geometry and base point: each instance keeps its transform and shows the target.
 Does NOT purge source definitions — call rhino_block_purge separately.
 Execute mode is single-undo recoverable, not transactional.
 Locked and hidden instances are replaced too; they keep their layer and stay locked or hidden.
-A source with instances in a reference file is not merged: errors gets reference_instances.
+A source with instances in a reference file is not merged: errors gets reference_instances, or the call fails and says so when no other source is left.
 
 Example dry run: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryRun": true}
 Example execute: {"target": "RAILING WEST", "sources": ["RAILING WEST 2"], "dryRun": false}""",
