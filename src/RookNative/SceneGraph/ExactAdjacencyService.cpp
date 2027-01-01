@@ -158,6 +158,23 @@ static void AddDispatchFailure(ro::ExactAdjacencyCore& core, const std::exceptio
         std::string(transient ? "dispatcher_busy_retry:" : "extraction_dispatch_failed:") + what);
 }
 
+// Visits the main thread for the serial number of the active document. Throws
+// StrictDocError if docSn names another one or a closed one; false, with the reason
+// in the diagnostics, if the visit failed.
+static bool CheckActiveDoc(unsigned int docSn, ro::ExactAdjacencyCore& core, unsigned int& activeDocSn) {
+    try {
+        activeDocSn = CMainThreadDispatcher::Instance().Dispatch([docSn]() -> unsigned int {
+            return ResolveActiveDoc(docSn, kSceneGraphNotUsed)->RuntimeSerialNumber();
+        }).get();
+        return true;
+    } catch (const StrictDocError&) {
+        throw;
+    } catch (const std::exception& e) {
+        AddDispatchFailure(core, e);
+        return false;
+    }
+}
+
 occt::ExactAdjacencyCore ExactAdjacencyService::Compute(unsigned int docSn,
                                                         const std::string& objectId,
                                                         const CandidateQueryOptions& opts,
@@ -170,16 +187,7 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(unsigned int docSn,
 
     // 0) the document, before the cache can answer for another one.
     unsigned int activeDocSn = 0;
-    try {
-        activeDocSn = CMainThreadDispatcher::Instance().Dispatch([docSn]() -> unsigned int {
-            return ResolveActiveDoc(docSn, kSceneGraphNotUsed)->RuntimeSerialNumber();
-        }).get();
-    } catch (const StrictDocError&) {
-        throw;
-    } catch (const std::exception& e) {
-        AddDispatchFailure(core, e);
-        return core;
-    }
+    if (!CheckActiveDoc(docSn, core, activeDocSn)) return core;
 
     // 1) candidate query (runs on processor thread; we block here on the worker).
     CandidateQueryResult q = CSceneGraph::Instance().QueryCandidatesAsync(objectId, opts).get();
@@ -189,6 +197,8 @@ occt::ExactAdjacencyCore ExactAdjacencyService::Compute(unsigned int docSn,
     core.totalCandidateCount = q.totalCandidateCount;
 
     if (!q.sourceFound) {
+        // Not missing, if it went with a document that closed since the first check.
+        if (docSn > 0 && !CheckActiveDoc(docSn, core, activeDocSn)) return core;
         core.sourceCapability = ro::Capability::FailedWithDiagnostics;
         core.diagnostics.push_back("source_not_found:" + objectId);
         return core;

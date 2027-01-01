@@ -1535,6 +1535,15 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         {
             repairResult = repairFuture.get();
         }
+        catch (const StrictDocError& ex)
+        {
+            SendReconstructionImportFailure(
+                res, 400, ex.code,
+                std::string("No imported object was repaired and no import history was recorded. ") + ex.what(),
+                false, "documentSerialNumber",
+                {{"package_id", packageId}, {"import_id", importId}, {"associated", false}});
+            return;
+        }
         catch (const std::exception& ex)
         {
             SendReconstructionImportFailure(res, 500, "association_failed", ex.what(), false);
@@ -2114,6 +2123,15 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
     try
     {
         importResult = future.get();
+    }
+    catch (const StrictDocError& ex)
+    {
+        // The document is looked up before Rhino reads the prepared files.
+        CleanupPreparedReconstructionImport(plan);
+        SendReconstructionImportFailure(
+            res, 400, ex.code, ex.what(), false, "documentSerialNumber",
+            {{"package_id", packageId}, {"import_id", importId}});
+        return;
     }
     catch (const std::exception& ex)
     {

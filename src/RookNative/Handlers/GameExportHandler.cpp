@@ -609,7 +609,19 @@ void HandleGameExportExport(const httplib::Request& req, httplib::Response& res)
         filePath.substr(filePath.size() - 4) != ".3dm")
         filePath += ".3dm";
 
-    RequireNamedDocument(docSn);
+    try
+    {
+        RequireNamedDocument(docSn);
+    }
+    catch (const StrictDocError&)
+    {
+        throw;  // The server answers it with its code.
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendError(res, ex.what());
+        return;
+    }
 
     // Ensure directory exists
     auto dir = fs::path(filePath).parent_path();
@@ -662,7 +674,19 @@ void HandleGameExportPrepare(const httplib::Request& req, httplib::Response& res
         filePath.substr(filePath.size() - 4) != ".3dm")
         filePath += ".3dm";
 
-    RequireNamedDocument(docSn);
+    try
+    {
+        RequireNamedDocument(docSn);
+    }
+    catch (const StrictDocError&)
+    {
+        throw;  // The server answers it with its code.
+    }
+    catch (const std::exception& ex)
+    {
+        CRookServer::SendError(res, ex.what());
+        return;
+    }
 
     auto dir = fs::path(filePath).parent_path();
     if (!dir.empty())

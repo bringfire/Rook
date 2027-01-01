@@ -3898,6 +3898,11 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
 {
     try
     {
+        // Checked twice. Here, because finding the port can load RoadCreator and wait
+        // for it, which is for nothing if it cannot be used.
+        if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))
+            return false;
+
         int port = 0;
         std::string host = "127.0.0.1";
         if (!TryEnsureRoadCreatorPortForCurrentProcess(port, host, error))
@@ -3912,8 +3917,8 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
             writeDebugDots,
             analysis);
 
-        // Last, because finding the port can take long and RoadCreator writes into
-        // whatever document is active then.
+        // And here, because that can take long and RoadCreator writes into whatever
+        // document is active by now.
         if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))
             return false;
 

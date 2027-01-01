@@ -147,13 +147,17 @@ inline CRhinoDoc* ResolveDoc(unsigned int docSn)
 inline CRhinoDoc* ResolveActiveDoc(unsigned int docSn, const std::string& nothingDone)
 {
     CRhinoDoc* pDoc = ResolveDoc(docSn);
-    if (pDoc != GetDocument())
+    CRhinoDoc* pActive = GetDocument();
+    if (pDoc != pActive)
     {
+        const auto active = DescribeDocument(pActive);
         throw StrictDocError(
             "document_not_active",
             nothingDone + ": it works only in the active document, and this call names another "
                 "one (documentSerialNumber " + std::to_string(docSn) + "). Ask the user to make "
-                "that document active, then repeat the call.");
+                "that document active, then repeat the call. " +
+                (active ? "The active document is " + Handlers::DescribeActiveDocument(*active) + "."
+                        : std::string("No document is active.")));
     }
     return pDoc;
 }

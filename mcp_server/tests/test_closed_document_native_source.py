@@ -58,6 +58,13 @@ _PROGRAM = r"""
 namespace Rook {
 struct CRhinoDoc { unsigned int serialNumber; };
 static CRhinoDoc* ResolveDoc(unsigned int docSn) { static CRhinoDoc doc; doc.serialNumber = docSn; return &doc; }
+static CRhinoDoc* g_active = nullptr;
+static CRhinoDoc* GetDocument() { return g_active; }
+inline std::optional<Handlers::ActiveDocument> DescribeDocument(const CRhinoDoc* pDoc)
+{
+    if (!pDoc) return std::nullopt;
+    return Handlers::ActiveDocument{pDoc->serialNumber, "part.3dm", "C:\\work\\part.3dm"};
+}
 //STRICT//
 }
 using namespace Rook;
@@ -98,10 +105,18 @@ int main(int, char** argv)
             req.body = argv[3];
             std::cout << ResolveDocStrict(ParseStrictDocRequest(req), "host")->serialNumber;
         }
+        else if (what == "active")
+        {
+            static CRhinoDoc active{static_cast<unsigned int>(std::stoul(argv[2]))};
+            g_active = active.serialNumber > 0 ? &active : nullptr;
+            ResolveActiveDoc(7, "Nothing was drawn");
+        }
     }
     catch (const StrictDocError& ex)
     {
         std::cout << ex.code;
+        if (what == "active")
+            std::cout << "\n" << ex.what();
     }
     catch (const std::invalid_argument& ex)
     {
@@ -115,6 +130,7 @@ def _program() -> str:
     """The cases, with the strict lookup copied in: its headers need Rhino."""
     strict = [
         _extract_function(_read(HELPERS), "struct StrictDocError ") + ";",
+        _extract_function(_read(HELPERS), "inline CRhinoDoc* ResolveActiveDoc("),
         _extract_function(_read(HELPERS), "struct StrictDocRequest") + ";",
         _extract_function(_read(HELPERS), "inline CRhinoDoc* ResolveDocStrict("),
         _extract_function(_read(JSON_HELPERS), "inline bool IEquals("),
@@ -285,13 +301,13 @@ def test_a_named_document_is_never_replaced_by_the_active_one() -> None:
     assert "FromRuntimeSerialNumber(" not in _function(HELPERS, "inline CRhinoDoc* ResolveDocStrict(")
 
 
-def test_work_for_the_active_document_only_is_refused_in_another() -> None:
-    body = _squeezed(_function(HELPERS, "inline CRhinoDoc* ResolveActiveDoc("))
-    assert body.index("ResolveDoc(docSn)") < body.index('if (pDoc != GetDocument()) { throw StrictDocError( "document_not_active"')
-    text = re.sub(r'" "', "", body)
-    assert ('nothingDone + ": it works only in the active document, and this call names another one '
-            '(documentSerialNumber " + std::to_string(docSn) + "). Ask the user to make that document '
-            'active, then repeat the call."') in text
+@pytest.mark.parametrize("active, now", [
+    (9, "The active document is 'part.3dm' (documentSerialNumber 9)."), (0, "No document is active."),
+])
+def test_work_for_the_active_document_only_is_refused_in_another(run, active, now) -> None:
+    assert run("active", active).splitlines() == ["document_not_active", (
+        "Nothing was drawn: it works only in the active document, and this call names another one "
+        "(documentSerialNumber 7). Ask the user to make that document active, then repeat the call. " + now)]
 
 
 def test_a_worker_can_check_the_document_before_it_touches_files() -> None:
@@ -525,13 +541,20 @@ def test_the_scene_graph_checks_in_the_visit_that_reads_the_document() -> None:
     assert reconcile.index("Dispatch(") < reconcile.index("ResolveActiveDoc(docSn") < reconcile.index("CaptureReconcileData(")
     assert reconcile.count("Dispatch(") == 1
     compute = _squeezed(_function(EXACT, "ExactAdjacencyService::Compute("))
-    first, extraction = compute.split("Dispatch(")[1:]
-    assert "ResolveActiveDoc(docSn" in first
+    first, extraction = compute.split("Dispatch(")
+    assert "if (!CheckActiveDoc(docSn, core, activeDocSn)) return core;" in first
+    assert "ResolveActiveDoc(docSn" in _function(EXACT, "static bool CheckActiveDoc(")
     assert extraction.index("ResolveActiveDoc(docSn") < extraction.index("ExtractObjectBrepPayload(")
     assert "TargetDocSerialNumber" not in compute
     handlers = _squeezed(_code(_read(SCENE)))
     assert ".Reconcile(docSn)" in handlers and ".Compute(docSn, objectId" in handlers
     assert 'kSceneGraphNotUsed = "The scene graph was not used";' in _read(NATIVE / "SceneGraph" / "SceneGraph.h")
+
+
+def test_an_object_that_went_with_its_document_is_not_just_missing() -> None:
+    compute = _squeezed(_function(EXACT, "ExactAdjacencyService::Compute("))
+    missing = compute.split("if (!q.sourceFound) {", 1)[1].split("source_not_found:", 1)[0]
+    assert "if (docSn > 0 && !CheckActiveDoc(docSn, core, activeDocSn)) return core;" in missing
 
 
 def test_the_exact_cache_keeps_documents_apart() -> None:
@@ -540,7 +563,7 @@ def test_the_exact_cache_keeps_documents_apart() -> None:
     compute = _squeezed(_function(EXACT, "ExactAdjacencyService::Compute("))
     # The document that was there, so that a call without a number is kept apart too.
     assert "= CacheKey(activeDocSn, objectId" in compute
-    assert compute.index("ResolveActiveDoc(docSn") < compute.index("m_cache.find(key)")
+    assert compute.index("CheckActiveDoc(docSn") < compute.index("m_cache.find(key)")
     # An answer taken from a document that became active since is not stored under the first one.
     assert re.search(r"ex\.docSn == activeDocSn[^;]*\) \{ m_cache\[key\] = evaluated;", compute)
 
@@ -551,10 +574,38 @@ def test_files_are_checked_first_and_the_document_again_at_the_work(name) -> Non
     assert body.index("RequireNamedDocument(docSn)") < body.rindex("ResolveDoc(docSn)")
 
 
+@pytest.mark.parametrize("name", ["HandleGameExportExport", "HandleGameExportPrepare"])
+def test_a_busy_rhino_gets_one_answer_from_the_game_export(name) -> None:
+    """The first visit answers like the later one. A closed document goes on to the server, which sends its code."""
+    body = _squeezed(_function(GAME, f"void {name}"))
+    general = "catch (const std::exception& ex) { CRookServer::SendError(res, ex.what());"
+    assert ("try { RequireNamedDocument(docSn); } catch (const StrictDocError&) { throw; } " + general + " return; }") in body
+    assert body.count(general) == 2
+
+
 def test_the_reconstruction_import_refuses_in_its_own_shape() -> None:
     body = _squeezed(_function(IMPORT, "void HandleReconstructionImport"))
     assert ("RequireNamedDocument(docSn); } catch (const StrictDocError& ex) { SendReconstructionImportFailure( "
             'res, 400, ex.code, ex.what(), false, "documentSerialNumber"); return; }') in body
+
+
+def test_a_reconstruction_import_says_so_when_the_document_closes_meanwhile() -> None:
+    body = _squeezed(_function(IMPORT, "void HandleReconstructionImport"))
+    repair = body.split("repairResult = repairFuture.get(); }", 1)[1]
+    assert re.match(
+        r' catch \(const StrictDocError& ex\) \{ SendReconstructionImportFailure\( res, 400, ex\.code, '
+        r'std::string\("No imported object was repaired and no import history was recorded\. "\) \+ ex\.what\(\), '
+        r'false, "documentSerialNumber", \{\{"package_id", packageId\}, \{"import_id", importId\}, '
+        r'\{"associated", false\}\}\); return; \} catch \(const std::exception& ex\)', repair)
+    visit, later = body.split("importResult = future.get(); }", 1)
+    assert re.match(
+        r' catch \(const StrictDocError& ex\) \{ CleanupPreparedReconstructionImport\(plan\); '
+        r'SendReconstructionImportFailure\( res, 400, ex\.code, ex\.what\(\), false, "documentSerialNumber", '
+        r'\{\{"package_id", packageId\}, \{"import_id", importId\}\}\); return; \} catch \(const std::exception& ex\)', later)
+    # The files can go: the document is looked up only once there, before Rhino reads them.
+    visit = visit[visit.rindex("CMainThreadDispatcher::Instance().Dispatch("):]
+    assert visit.count("ResolveDoc(") == 1
+    assert visit.index("ResolveDoc(docSn)") < visit.index("importScriptStarted->store(true)")
 
 
 def test_the_lineage_takes_either_name_for_the_number() -> None:
@@ -570,36 +621,83 @@ def test_a_road_commit_uses_the_common_rule() -> None:
     assert "analysisDocSn = CommitDocSn(docSn, cachedRequest.docSn);" in body
 
 
-def test_roadcreator_is_asked_right_after_the_document_was_checked() -> None:
+def test_roadcreator_is_neither_loaded_nor_asked_for_a_document_that_is_not_active() -> None:
+    """Finding the port can load a plug-in, write to the registry and wait."""
     body = _function(INTERSECTION, "static bool TryCommitRoadIntersectionViaRoadCreator(")
-    steps = [body.index(step) for step in (
-        "TryEnsureRoadCreatorPortForCurrentProcess(", "BuildRoadCreatorIntersectionRealizationRequest(",
-        "TryRoadCreatorRealizationForActiveDoc(", "TryPostRoadCreatorJson(")]
-    assert steps == sorted(steps)
+    steps = re.findall(
+        r"\b(TryRoadCreatorRealizationForActiveDoc|TryEnsureRoadCreatorPortForCurrentProcess"
+        r"|BuildRoadCreatorIntersectionRealizationRequest|TryPostRoadCreatorJson)\(", body)
+    assert steps == ["TryRoadCreatorRealizationForActiveDoc", "TryEnsureRoadCreatorPortForCurrentProcess",
+                     "BuildRoadCreatorIntersectionRealizationRequest", "TryRoadCreatorRealizationForActiveDoc",
+                     "TryPostRoadCreatorJson"]
+    assert body.count("if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))") == 2
 
 
 def test_a_closed_document_is_not_taken_for_something_else() -> None:
     for source, function in [(INTERSECTION, "void HandleRoadIntersectionResolve"),
                              (INTERSECTION, "static bool TryRoadCreatorRealizationForActiveDoc"),
                              (INTERSECTION, "static bool TryCommitRoadIntersectionViaRoadCreator"),
-                             (EXACT, "ExactAdjacencyService::Compute(")]:
+                             (EXACT, "static bool CheckActiveDoc("), (EXACT, "ExactAdjacencyService::Compute(")]:
         body = _squeezed(_function(source, function))
         assert re.search(r"catch \(const (Rook::)?StrictDocError&\) \{ throw; \} catch", body), function
-    # Both visits of the exact adjacency.
-    assert body.count("catch (const StrictDocError&) { throw; }") == body.count("catch (const std::exception&") == 2
+        if source == EXACT:    # each has one visit
+            assert body.count("StrictDocError&) { throw; }") == body.count("catch (const std::exception&") == 1, function
 
 
-@pytest.mark.parametrize("source, handlers", [(DIRECTOR, 5), (ARRAY, 3)])
-def test_a_closed_document_keeps_its_code(source, handlers) -> None:
+# Functions whose general error code may still hide the closed document.
+HIDES_THE_CODE = {"HandleBlockDistributeAlongCurve": "BlocksHandler.cpp is being changed in another branch"}
+
+
+def _block(source: str, start: int) -> tuple[str, int]:
+    """The block whose brace is the next one after start, and where it ends."""
+    block = _extract_function(source[start:], source[start])
+    return block, start + len(block)
+
+
+def _general_codes() -> dict[str, list[tuple[str, str]]]:
+    """Every function that looks a named document up and has a general catch with an error code of its own.
+
+    With each such catch comes the one for StrictDocError before it, or "".
+    """
+    found: dict[str, list[tuple[str, str]]] = {}
+    for path in [*(NATIVE / "Handlers").glob("*.cpp"), *(NATIVE / "SceneGraph").glob("*.cpp")]:
+        for part in _code(_read(path)).split("\n}"):    # one function each: only its end is not indented
+            names = re.findall(r"^\w[^\n;{}=]*?\b(\w+)\(", part, re.M)
+            if not names or not CHECKS.search(part):
+                continue
+            for match in re.finditer(r"\btry\b", part):
+                tried, end = _block(part, match.start())
+                if ".get()" not in tried and not CHECKS.search(tried):
+                    continue
+                strict = ""
+                while clause := re.match(r"\s*(catch \(([^)]*)\))", part[end:]):
+                    handled, end = _block(part, end + clause.start(1))
+                    if "StrictDocError" in clause[2]:
+                        strict = _squeezed(handled)
+                    elif re.search(r"std::exception|std::runtime_error|^\.\.\.$", clause[2]):
+                        if re.search(r'"[a-z]+(?:_[a-z]+)+"|"(?:errorCode|code)"', handled):
+                            found.setdefault(names[-1], []).append((_squeezed(handled), strict))
+    return found
+
+
+def test_a_closed_document_keeps_its_code() -> None:
     """A general error code would hide which error it was."""
-    found = [body for name, body in _handler_bodies().items()
-             if f"void {name}(" in _read(source) and "ResolveDoc(docSn)" in body]
-    assert len(found) == handlers
-    for body in found:
-        assert re.search(
-            r"catch \(const StrictDocError& ex\) \{ CRookServer::SendErrorData\(res, "
-            r"(MakeErrorData\(|MakeFrameErrorData\(body, )ex\.code, ex\.what\(\)\)\); \} "
-            r"catch \(const std::exception& ex\)", _squeezed(body)), body[:80]
+    found = _general_codes()
+    # The search finds them: these have such a catch.
+    for name in ("DispatchRadialDim", "HandleText", "HandleTextDot", "HandleLeader", "HandleDimAngle", "HandleDimAligned",
+                 "HandleDimLinear", "HandleLinear", "HandleDirectorFrameCapture", "HandleUserTextDocumentGet",
+                 "HandleReconstructionImport"):
+        assert name in found, name
+    hidden = {name for name, catches in found.items()
+              if not all("ex.code" in strict and "ex.what()" in strict for _, strict in catches)}
+    assert hidden <= HIDES_THE_CODE.keys()
+
+
+def test_an_annotation_answers_a_closed_document_like_its_other_errors() -> None:
+    source = _squeezed(_code(_read(ANNOTATION)))
+    answer = ('catch (const StrictDocError& ex) { nlohmann::json err = { {"errorCode", ex.code}, '
+              '{"errorMessage", ex.what()}, }; CRookServer::SendErrorData(res, err); } catch (const std::exception& ex)')
+    assert source.count(answer) == source.count("catch (const std::exception& ex)") == 7
 
 
 def test_replacing_routes_tell_closed_from_not_active() -> None:
