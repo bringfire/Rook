@@ -393,6 +393,7 @@ class AcpConversationManager:
         self._inflight_retirements: set[asyncio.Task[Any]] = set()
         self._exited_daemon_generations: set[int] = set()
         self._shutting_down = False
+        self._shutdown_started = asyncio.Event()
         self._launch_generation = itertools.count(1)
         self._admission_lock = asyncio.Lock()
         if self._daemon_manager is not None:
@@ -409,6 +410,19 @@ class AcpConversationManager:
         self._inflight_launches.discard(token)
         if not token.done():
             token.set_result(None)
+
+    async def _check_in_thread(self, check: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """A share that is gone answers only after many seconds: nothing else waits for it, nor does the shutdown."""
+        checking = asyncio.create_task(asyncio.to_thread(check, *args, **kwargs))
+        stopping = asyncio.create_task(self._shutdown_started.wait())
+        try:
+            await asyncio.wait({checking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if not checking.done():
+                raise _ManagerShuttingDown("chat service is shutting down")
+            return checking.result()
+        finally:
+            checking.cancel()
+            stopping.cancel()
 
     async def create(self, request: CreateConversationRequest) -> ConversationView:
         available = await self._binding_available(request.binding)
@@ -455,42 +469,45 @@ class AcpConversationManager:
 
     async def reopen(self, conversation_id: str, request: ReopenConversationRequest) -> ConversationView:
         session_path = self.store.locate_session(conversation_id)
-        claim = OpenClaim.acquire(self.store.paths.claims_root, session_path)
+        # From the claim on, so that a shutdown waits until it is free again.
+        launch_token = self._begin_launch()
         try:
-            association = self.store.get(conversation_id)
-            contract = self._runtime_catalog.get(association.runtime_id)
-            validate_prime_session_header(
-                Path(association.session_path),
-                expected_id=association.prime_session_id,
-                expected_cwd=Path(association.working_directory),
-                sessions_root=self.store.paths.sessions_root,
-            )
-            binding = replace(
-                association.binding,
-                host_generation_id=request.host_generation_id,
-                rhino_document_serial=request.rhino_document_serial,
-                route_process_id=request.route_process_id,
-            )
-            document_changed = (
-                binding != association.binding or self.store.paths.notice_path(conversation_id).exists()
-            )
-            launch = replace(
-                association,
-                binding=binding,
-                # In a thread: a share that is gone answers only after many seconds.
-                working_directory=str(
-                    await asyncio.to_thread(
-                        self._reopen_working_directory, conversation_id, request.saved_document_directory
-                    )
-                ),
-            )
-            prepared = self._process_factory.prepare(contract, launch, True)
-            available = await self._binding_available(binding)
-            launch_token = self._begin_launch()
-        except BaseException:
-            claim.release_no_child_created()
-            raise
-        try:
+            claim = OpenClaim.acquire(self.store.paths.claims_root, session_path)
+            try:
+                association = self.store.get(conversation_id)
+                contract = self._runtime_catalog.get(association.runtime_id)
+                await self._check_in_thread(
+                    validate_prime_session_header,
+                    Path(association.session_path),
+                    expected_id=association.prime_session_id,
+                    expected_cwd=Path(association.working_directory),
+                    sessions_root=self.store.paths.sessions_root,
+                )
+                binding = replace(
+                    association.binding,
+                    host_generation_id=request.host_generation_id,
+                    rhino_document_serial=request.rhino_document_serial,
+                    route_process_id=request.route_process_id,
+                )
+                document_changed = (
+                    binding != association.binding or self.store.paths.notice_path(conversation_id).exists()
+                )
+                working_directory = await self._check_in_thread(
+                    self._reachable_directory, request.saved_document_directory
+                )
+                if working_directory is None:
+                    # Not in the thread: that can outlive this reopening and its claim.
+                    workspace = self.store.paths.workspace_path(conversation_id)
+                    workspace.mkdir(exist_ok=True)
+                    working_directory = workspace.resolve()
+                launch = replace(association, binding=binding, working_directory=str(working_directory))
+                prepared = self._process_factory.prepare(contract, launch, True)
+                available = await self._binding_available(binding)
+                if self._shutting_down:
+                    raise _ManagerShuttingDown("chat service is shutting down")
+            except BaseException:
+                claim.release_no_child_created()
+                raise
             generation = next(self._launch_generation)
             process = await self._launch_process(prepared, contract, launch, claim, generation)
             # The stored association stays: its folder is the one in Prime's session file.
@@ -1028,6 +1045,7 @@ class AcpConversationManager:
 
     async def shutdown(self) -> tuple[CloseResult, ...]:
         self._shutting_down = True
+        self._shutdown_started.set()
         tasks: list[asyncio.Task[CloseResult]] = []
         detached: tuple[ResidentConversation, ...]
         async with self._admission_lock:
@@ -1101,16 +1119,11 @@ class AcpConversationManager:
             raise WorkingDirectoryUnavailable()
         return resolved
 
-    def _reopen_working_directory(self, conversation_id: str, saved_document_directory: str | None) -> Path:
+    def _reachable_directory(self, value: str | None) -> Path | None:
         try:
-            saved = self._saved_working_directory(saved_document_directory)
+            return self._saved_working_directory(value)
         except (WorkingDirectoryUnavailable, ValueError):  # ValueError: a NUL in the path
-            saved = None
-        if saved is not None:
-            return saved
-        workspace = self.store.paths.workspace_path(conversation_id)
-        workspace.mkdir(exist_ok=True)
-        return workspace.resolve()
+            return None
 
     @staticmethod
     def _required_working_directory(value: str) -> Path:

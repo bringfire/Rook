@@ -16,6 +16,7 @@ import pytest
 from acp import PROTOCOL_VERSION
 from acp.schema import ImageContentBlock, PromptResponse, TextContentBlock
 
+from rook.agent.chat import acp_conversation
 from rook.agent.chat.acp_client import RookChatAcpClient
 from rook.agent.chat.acp_images import ValidatedImage
 from rook.agent.chat.acp_conversation import (
@@ -42,7 +43,7 @@ from rook.agent.chat.acp_storage import (
     SessionRecoveryRequired,
     SessionUnavailable,
 )
-from rook.agent.chat.prime_runtime import PrimeLaunchError, PrimeRuntimeContract
+from rook.agent.chat.prime_runtime import PrimeLaunchError, PrimeRuntimeContract, RuntimeUnavailable
 from rook.runtime_paths import AcpDataPaths, RuntimePaths
 
 
@@ -2145,54 +2146,142 @@ async def test_only_a_slash_at_the_very_start_makes_a_command(tmp_path: Path):
     assert await _sent_texts(used.manager, used.cid, " /goal resume") == [REBOUND_DOCUMENT_NOTICE, " /goal resume"]
 
 
-def _blocked_folder_check(monkeypatch) -> SimpleNamespace:
-    """The check of the saved folder waits, like one on a share that does not answer."""
-    check = AcpConversationManager._saved_working_directory
+def _blocked_check(monkeypatch, which: str) -> SimpleNamespace:
+    """One of the two folder checks of a reopening waits, like one on a share that does not answer."""
     state = SimpleNamespace(entered=threading.Event(), answer=threading.Event(), answered=[])
 
-    def blocked(value):
+    def wait() -> None:
         state.entered.set()
         state.answered.append(state.answer.wait(5))
-        return check(value)
 
-    monkeypatch.setattr(AcpConversationManager, "_saved_working_directory", staticmethod(blocked))
+    if which == "saved folder":
+        check = AcpConversationManager._saved_working_directory
+
+        def blocked(value):
+            wait()
+            return check(value)
+
+        monkeypatch.setattr(AcpConversationManager, "_saved_working_directory", staticmethod(blocked))
+    else:
+        validate = acp_conversation.validate_prime_session_header
+
+        def blocked_validate(path, *, expected_id, **kwargs):
+            if expected_id is not None:  # not for the first prompt of another conversation
+                wait()
+            return validate(path, expected_id=expected_id, **kwargs)
+
+        monkeypatch.setattr(acp_conversation, "validate_prime_session_header", blocked_validate)
     return state
 
 
+CHECKS = pytest.mark.parametrize("which", ["saved folder", "session header"])
+
+
 @pytest.mark.asyncio
-async def test_other_conversations_go_on_while_the_folder_of_a_reopened_one_is_checked(tmp_path: Path, monkeypatch):
+@CHECKS
+async def test_other_conversations_go_on_while_a_reopened_one_is_checked(tmp_path: Path, monkeypatch, which):
     used = await _used_in_a(tmp_path)
     other = (await used.manager.create(CreateConversationRequest(_binding(), None, None, None))).conversation_id
-    folder = _blocked_folder_check(monkeypatch)
+    check = _blocked_check(monkeypatch, which)
     reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
     try:
-        assert await asyncio.to_thread(folder.entered.wait, 5)
+        assert await asyncio.to_thread(check.entered.wait, 5)
         assert await _sent_texts(used.manager, other, "hi") == ["hi"]
-        assert folder.answered == [] and not reopening.done()
+        assert check.answered == [] and not reopening.done()
     finally:
-        folder.answer.set()
+        check.answer.set()
     assert (await reopening).document_changed is True
     assert Path(_open_process(used.manager, used.cid).mcp_cwd) == used.folder_b.resolve()
 
 
 @pytest.mark.asyncio
-async def test_a_reopening_cancelled_while_its_folder_is_checked_frees_the_conversation(tmp_path: Path, monkeypatch):
+@CHECKS
+async def test_a_reopening_cancelled_while_it_is_checked_frees_the_conversation(tmp_path: Path, monkeypatch, which):
     used = await _used_in_a(tmp_path)
     launches = used.factory.launch_count
-    folder = _blocked_folder_check(monkeypatch)
+    check = _blocked_check(monkeypatch, which)
     reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
     try:
-        assert await asyncio.to_thread(folder.entered.wait, 5)
+        assert await asyncio.to_thread(check.entered.wait, 5)
         assert list(used.paths.claims_root.iterdir()) != []
         reopening.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reopening
-        assert folder.answered == []  # still waiting
+        assert check.answered == []  # still waiting
         assert list(used.paths.claims_root.iterdir()) == []
     finally:
-        folder.answer.set()
+        check.answer.set()
     assert used.factory.launch_count == launches
     assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
+
+
+@pytest.mark.asyncio
+@CHECKS
+async def test_shutdown_does_not_wait_for_the_check_of_a_reopening(tmp_path: Path, monkeypatch, which):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    check = _blocked_check(monkeypatch, which)
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
+    try:
+        assert await asyncio.to_thread(check.entered.wait, 5)
+        assert list(used.paths.claims_root.iterdir()) != []
+        await asyncio.wait_for(used.manager.shutdown(), timeout=2)
+        assert check.answered == []  # still waiting
+        assert list(used.paths.claims_root.iterdir()) == []
+        with pytest.raises(RuntimeUnavailable, match="shutting down"):
+            await reopening
+    finally:
+        check.answer.set()
+    await asyncio.get_running_loop().shutdown_default_executor()  # the check has ended
+    assert used.factory.launch_count == launches
+    assert not used.paths.workspace_path(used.cid).exists()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_until_a_reopening_past_its_checks_has_freed_the_claim(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def available(_binding) -> bool:
+        asked.set()
+        await answer.wait()
+        return True
+
+    used.manager._target_available = available
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B)))
+    await asyncio.wait_for(asked.wait(), timeout=2)
+    shutdown = asyncio.create_task(used.manager.shutdown())
+    await asyncio.sleep(0.05)
+    assert not shutdown.done()
+    answer.set()
+    await asyncio.wait_for(shutdown, timeout=2)
+    assert list(used.paths.claims_root.iterdir()) == []
+    assert used.factory.launch_count == launches
+    with pytest.raises(RuntimeUnavailable, match="shutting down"):
+        await reopening
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_outlives_its_reopening_does_not_bring_a_deleted_folder_back(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    with monkeypatch.context() as patch:
+        check = _blocked_check(patch, "saved folder")
+        reopening = asyncio.create_task(
+            used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(tmp_path / "missing")))
+        )
+        assert await asyncio.to_thread(check.entered.wait, 5)
+    try:
+        reopening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reopening
+        assert (await used.manager.delete(used.cid)).artifacts_removed
+        assert check.answered == []  # still waiting
+    finally:
+        check.answer.set()
+    await asyncio.get_running_loop().shutdown_default_executor()  # the check has ended
+    assert check.answered == [True]
+    assert not used.paths.workspace_path(used.cid).exists()
 
 
 @pytest.mark.asyncio
