@@ -27,24 +27,33 @@ namespace Rook
         /// Gets the document to use for the current operation.
         /// Returns the pinned document if set, otherwise falls back to ActiveDoc.
         /// </summary>
+        /// <exception cref="ClosedDocumentException">The pinned document is not open.</exception>
         public static RhinoDoc? GetDocument()
         {
             var serial = _targetDocumentSerialNumber.Value;
             return ResolveDocument(
                 serial,
                 RhinoDoc.FromRuntimeSerialNumber,
-                () => RhinoDoc.ActiveDoc);
+                () => RhinoDoc.ActiveDoc,
+                requested =>
+                {
+                    var active = RhinoDoc.ActiveDoc;
+                    return new ClosedDocumentException(ClosedDocumentException.Describe(
+                        requested, active?.RuntimeSerialNumber, active?.Name, active?.Path));
+                });
         }
 
         internal static T? ResolveDocument<T>(
             uint? documentSerialNumber,
             Func<uint, T?> resolveBySerial,
-            Func<T?> resolveActive)
+            Func<T?> resolveActive,
+            Func<uint, Exception> closed)
             where T : class
         {
             if (documentSerialNumber.HasValue && documentSerialNumber.Value != 0)
             {
-                return resolveBySerial(documentSerialNumber.Value);
+                return resolveBySerial(documentSerialNumber.Value)
+                    ?? throw closed(documentSerialNumber.Value);
             }
 
             return resolveActive();
