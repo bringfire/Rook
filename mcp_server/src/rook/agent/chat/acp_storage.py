@@ -213,10 +213,12 @@ def validate_prime_session_header(
     stored_path = Path(stored_cwd)
     if not stored_path.is_absolute() or not _same_folder(stored_path, expected_cwd):
         raise SessionUnavailable("session working directory does not match the association")
-    try:
-        stored_path = _canonical_path(stored_path)
-    except OSError:  # unreachable, as in _same_folder
-        pass
+    # The expected folder is not resolved: on a share that is gone this takes many seconds.
+    if os.path.normcase(str(stored_path)) != os.path.normcase(str(expected_cwd)):
+        try:
+            stored_path = _canonical_path(stored_path)
+        except OSError:  # unreachable, as in _same_folder
+            pass
     return PrimeSessionHeader(
         version=version,
         session_id=session_id,

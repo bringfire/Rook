@@ -96,6 +96,10 @@ class TargetUnavailable(RuntimeError):
         super().__init__(self.code)
 
 
+class InvalidPrompt(RuntimeError):
+    code = "invalid_prompt"
+
+
 class ImageUnsupported(RuntimeError):
     code = "image_unsupported"
 
@@ -466,8 +470,11 @@ class AcpConversationManager:
             launch = replace(
                 association,
                 binding=binding,
+                # In a thread: a share that is gone answers only after many seconds.
                 working_directory=str(
-                    self._reopen_working_directory(conversation_id, request.saved_document_directory)
+                    await asyncio.to_thread(
+                        self._reopen_working_directory, conversation_id, request.saved_document_directory
+                    )
                 ),
             )
             prepared = self._process_factory.prepare(contract, launch, True)
@@ -599,6 +606,12 @@ class AcpConversationManager:
             if prompt.images and not resident.process.image_supported:
                 raise ImageUnsupported()
             if resident.notice_due:
+                # Prime takes a command only at the very start of a prompt, so not behind the notice.
+                if prompt.text.startswith("/"):
+                    raise InvalidPrompt(
+                        "This conversation now works in another document. Send a normal message first, "
+                        "so that Prime is told; then repeat the command."
+                    )
                 try:
                     self.store.paths.notice_path(conversation_id).touch()
                 except OSError as exc:

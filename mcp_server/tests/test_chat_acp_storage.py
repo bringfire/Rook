@@ -465,6 +465,39 @@ def test_header_check_with_unreachable_folders(
             check()
 
 
+def test_header_check_does_not_touch_the_expected_folder(
+    paths: AcpDataPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A share that is gone answers only after many seconds."""
+    session = paths.sessions_root / "one.jsonl"
+    expected = tmp_path / "Project"
+    stored = str(expected).upper().replace("\\", "/")
+    _write_header(session, cwd=stored)
+    resolved = []
+    canonical = acp_storage._canonical_path
+    monkeypatch.setattr(acp_storage, "_canonical_path", lambda path: resolved.append(path) or canonical(path))
+
+    header = validate_prime_session_header(
+        session, expected_id=None, expected_cwd=expected, sessions_root=paths.sessions_root
+    )
+
+    assert header.working_directory == str(Path(stored))
+    assert [path for path in resolved if "PROJECT" in str(path).upper()] == []
+
+
+def test_header_check_returns_the_real_folder_for_another_spelling(paths: AcpDataPaths, tmp_path: Path) -> None:
+    session = paths.sessions_root / "one.jsonl"
+    expected = tmp_path / "Project"
+    expected.mkdir()
+    _write_header(session, cwd=expected / ".." / "Project")
+
+    header = validate_prime_session_header(
+        session, expected_id=None, expected_cwd=expected, sessions_root=paths.sessions_root
+    )
+
+    assert header.working_directory == str(expected.resolve())
+
+
 @pytest.mark.parametrize("recovers", [True, False])
 def test_get_retries_a_record_that_is_being_replaced(
     paths: AcpDataPaths, published, monkeypatch: pytest.MonkeyPatch, recovers: bool

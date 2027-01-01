@@ -23,6 +23,7 @@ from .acp_conversation import (
     ConversationView,
     CreateConversationRequest,
     ImageUnsupported,
+    InvalidPrompt,
     PromptInput,
     ReopenConversationRequest,
     TargetUnavailable,
@@ -136,7 +137,7 @@ def _classified_error(exc: Exception) -> tuple[str, int]:
     if isinstance(exc, AcpStorageError):
         status = 502 if exc.code == "initialization_failed" else 409
         return exc.code, status
-    if isinstance(exc, ImageAdmissionError):
+    if isinstance(exc, (ImageAdmissionError, InvalidPrompt)):
         return exc.code, 400
     return "internal_error", 500
 

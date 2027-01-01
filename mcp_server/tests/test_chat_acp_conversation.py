@@ -7,6 +7,7 @@ import os
 import platform
 import sys
 import uuid
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from rook.agent.chat.acp_conversation import (
     ConversationNotOpen,
     CreateConversationRequest,
     DirectAcpProcessFactory,
+    InvalidPrompt,
     PromptInput,
     PromptResult,
     ReopenConversationRequest,
@@ -2050,6 +2052,86 @@ async def test_nothing_is_sent_when_the_marker_cannot_be_written(tmp_path: Path)
     used.store.paths = used.paths
     assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
     assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/goal resume", "/compact"])
+async def test_a_command_is_refused_until_the_model_was_told(tmp_path: Path, command: str):
+    """With the notice in front Prime would take it as ordinary text; without it, '/goal resume' would start work."""
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    process = _open_process(used.manager, used.cid)
+
+    with pytest.raises(InvalidPrompt) as refused:
+        await used.manager.start_prompt(used.cid, PromptInput(command, ()), NullSink())
+    assert str(refused.value) == (
+        "This conversation now works in another document. Send a normal message first, "
+        "so that Prime is told; then repeat the command."
+    )
+    assert process.prompts == [] and not used.notice.exists()
+    assert used.manager._resident[used.cid].active_prompt is None
+    assert used.store.get(used.cid).binding == _binding()
+
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert await _sent_texts(used.manager, used.cid, command) == [command]
+
+
+@pytest.mark.asyncio
+async def test_only_a_slash_at_the_very_start_makes_a_command(tmp_path: Path):
+    """Measured with Prime 0.10.8: after any leading white space the text goes to the model."""
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    assert await _sent_texts(used.manager, used.cid, " /goal resume") == [REBOUND_DOCUMENT_NOTICE, " /goal resume"]
+
+
+def _blocked_folder_check(monkeypatch) -> SimpleNamespace:
+    """The check of the saved folder waits, like one on a share that does not answer."""
+    check = AcpConversationManager._saved_working_directory
+    state = SimpleNamespace(entered=threading.Event(), answer=threading.Event(), answered=[])
+
+    def blocked(value):
+        state.entered.set()
+        state.answered.append(state.answer.wait(5))
+        return check(value)
+
+    monkeypatch.setattr(AcpConversationManager, "_saved_working_directory", staticmethod(blocked))
+    return state
+
+
+@pytest.mark.asyncio
+async def test_other_conversations_go_on_while_the_folder_of_a_reopened_one_is_checked(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    other = (await used.manager.create(CreateConversationRequest(_binding(), None, None, None))).conversation_id
+    folder = _blocked_folder_check(monkeypatch)
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
+    try:
+        assert await asyncio.to_thread(folder.entered.wait, 5)
+        assert await _sent_texts(used.manager, other, "hi") == ["hi"]
+        assert folder.answered == [] and not reopening.done()
+    finally:
+        folder.answer.set()
+    assert (await reopening).document_changed is True
+    assert Path(_open_process(used.manager, used.cid).mcp_cwd) == used.folder_b.resolve()
+
+
+@pytest.mark.asyncio
+async def test_a_reopening_cancelled_while_its_folder_is_checked_frees_the_conversation(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    folder = _blocked_folder_check(monkeypatch)
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
+    try:
+        assert await asyncio.to_thread(folder.entered.wait, 5)
+        assert list(used.paths.claims_root.iterdir()) != []
+        reopening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reopening
+        assert folder.answered == []  # still waiting
+        assert list(used.paths.claims_root.iterdir()) == []
+    finally:
+        folder.answer.set()
+    assert used.factory.launch_count == launches
+    assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
 
 
 @pytest.mark.asyncio

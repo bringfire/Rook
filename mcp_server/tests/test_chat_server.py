@@ -25,6 +25,7 @@ from rook.agent.chat.acp_conversation import (
     CreateConversationRequest,
     DeleteResult,
     ImageUnsupported,
+    InvalidPrompt,
     PromptInput,
     PromptResult,
     ReopenConversationRequest,
@@ -651,6 +652,18 @@ async def test_prompt_reports_a_document_change_that_could_not_be_saved(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_prompt_reports_why_a_command_was_refused(tmp_path: Path):
+    manager = FakeManager(tmp_path)
+    manager.raise_from["prompt"] = InvalidPrompt("send a message first")
+    async with _client(manager) as client:
+        response = await client.post(
+            f"/agent/chat/conversations/{VALID_CONVERSATION_ID}/prompt", json=_prompt_body()
+        )
+        assert response.status == 400
+        assert (await _json(response))["error"] == {"code": "invalid_prompt", "message": "send a message first"}
+
+
+@pytest.mark.asyncio
 async def test_prompt_admits_strict_camel_case_images_and_never_echoes_bytes(tmp_path: Path):
     manager = FakeManager(tmp_path)
     async with _client(manager) as client:
@@ -735,6 +748,7 @@ async def test_encoded_body_limit_refuses_before_json_dispatch(
         (ConversationBusy(VALID_CONVERSATION_ID), "conversation_busy", 409),
         (TargetUnavailable(), "target_unavailable", 409),
         (ImageUnsupported(), "image_unsupported", 409),
+        (InvalidPrompt("send a message first"), "invalid_prompt", 400),
         (SessionUnavailable(), "session_unavailable", 409),
         (StoredRuntimeUnavailable(), "runtime_unavailable", 503),
         (WorkingDirectoryUnavailable(), "working_directory_unavailable", 409),
