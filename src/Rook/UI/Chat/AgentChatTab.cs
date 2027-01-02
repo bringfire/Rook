@@ -387,7 +387,8 @@ namespace Rook.UI.Chat
 
         internal static string ReopenedMessage(bool documentChanged, string displayName)
             => documentChanged
-                ? $"This conversation was last used in another document, or before this one was closed and reopened. It now works on '{displayName}'."
+                ? $"This conversation was last used in another document, or before this one was closed and reopened. It now works on '{displayName}'. " +
+                  "If it has an unfinished goal, your next message continues that goal here. To drop the goal, send /goal clear first."
                 : "Conversation reopened.";
 
         /// <summary>

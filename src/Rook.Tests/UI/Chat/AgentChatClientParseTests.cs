@@ -63,7 +63,8 @@ namespace Rook.Tests.UI.Chat
         {
             Assert.Equal("Conversation reopened.", AgentChatTab.ReopenedMessage(false, "part.3dm"));
             Assert.Equal(
-                "This conversation was last used in another document, or before this one was closed and reopened. It now works on 'part.3dm'.",
+                "This conversation was last used in another document, or before this one was closed and reopened. It now works on 'part.3dm'. " +
+                "If it has an unfinished goal, your next message continues that goal here. To drop the goal, send /goal clear first.",
                 AgentChatTab.ReopenedMessage(true, "part.3dm"));
         }
 
