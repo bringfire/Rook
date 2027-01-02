@@ -117,11 +117,20 @@ static bool IsNotActive(unsigned int docSn, const CRhinoDoc* pActive, const std:
     const unsigned int activeSn = pActive ? pActive->RuntimeSerialNumber() : 0;
     if (docSn == 0 || docSn == activeSn)
         return false;
-    failure = OpFailure("document_not_active",
-        nothingDone + ": it would replace the active document, but this call belongs to another one "
-            "(documentSerialNumber " + std::to_string(docSn) + "), which is not active or no longer open.",
-        "If the user wants to replace the document that is active now, start a new conversation in it "
-        "or send its documentSerialNumber.");
+    if (!CRhinoDoc::FromRuntimeSerialNumber(docSn))
+    {
+        const auto active = DescribeDocument(pActive);
+        failure = OpFailure("stale_document_serial",
+            nothingDone + ". " + ClosedDocumentFact(docSn, active), ClosedDocumentNextStep(active));
+    }
+    else
+    {
+        failure = OpFailure("document_not_active",
+            nothingDone + ": it would replace the active document, but this call belongs to another one "
+                "(documentSerialNumber " + std::to_string(docSn) + "), which is not active.",
+            "If the user wants to replace the document that is active now, reopen this conversation "
+            "with the + button in its Rook panel, or send its documentSerialNumber.");
+    }
     failure.data["documentSerialNumber"] = docSn;
     failure.data["activeDocumentSerialNumber"] = activeSn;
     return true;
@@ -699,10 +708,10 @@ void HandleDocumentNew(const httplib::Request& req, httplib::Response& res)
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, templateName]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(0);
         WriteResult failure;
-        if (IsNotActive(docSn, pDoc, "No new document was created", failure))
+        if (IsNotActive(docSn, RhinoApp().ActiveDoc(), "No new document was created", failure))
             return failure;
+        CRhinoDoc* pDoc = ResolveDoc(0);
 
         // With unsaved changes the scripted command asks "Save changes?", gets no
         // answer and cancels. Do not answer it here: either answer decides about

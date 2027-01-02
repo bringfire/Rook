@@ -3196,13 +3196,12 @@ namespace Rook.InternalBridge
             }
 
             if (element.ValueKind == JsonValueKind.Number
-                && element.TryGetUInt32(out var serial)
-                && serial > 0)
+                && element.TryGetUInt32(out var serial))
             {
-                return serial;
+                return serial > 0 ? serial : null; // 0 means none
             }
 
-            throw new ArgumentException($"Invalid {key}: expected a positive 32-bit unsigned integer.");
+            throw new ArgumentException($"Invalid {key}: expected a whole number from 0 to 4294967295.");
         }
 
         private static Dictionary<string, JsonElement>? ParseRequestArgs(string? requestJson)

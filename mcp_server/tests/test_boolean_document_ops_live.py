@@ -636,9 +636,12 @@ async def test_leave_to_discard_holds_for_the_named_document_only(fresh_document
     await reset_document()  # release the file
 
 
-@pytest.mark.parametrize("meant", ["closed", "open but not active"])
+@pytest.mark.parametrize("meant, code", [
+    ("closed", "stale_document_serial"),
+    ("open but not active", "document_not_active"),
+])
 @pytest.mark.parametrize("action", ["new", "open"])
-async def test_replacing_a_document_that_is_not_active_is_refused(fresh_document, tmp_path, action, meant):
+async def test_replacing_a_document_that_is_not_active_is_refused(fresh_document, tmp_path, action, meant, code):
     """A chat keeps the serial number of its own document. The user may be in another one by now."""
     from rook.bridge import call_rhino
 
@@ -663,7 +666,7 @@ async def test_replacing_a_document_that_is_not_active_is_refused(fresh_document
         refused = await call_rhino(
             f"/document/{action}", "POST", {**request, "documentSerialNumber": serial}, port=port
         )
-        _failure(refused, "document_not_active")
+        _failure(refused, code)
         assert await _document() == before
     finally:
         if meant == "open but not active":

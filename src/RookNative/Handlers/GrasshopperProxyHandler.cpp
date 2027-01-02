@@ -324,7 +324,7 @@ std::string BuildRequestJson(const httplib::Request& req)
                 char* endPtr = nullptr;
                 unsigned long long val = std::strtoull(param.second.c_str(), &endPtr, 10);
                 if (errno == 0 && endPtr == param.second.c_str() + param.second.size() &&
-                    val > 0 && val <= (std::numeric_limits<unsigned int>::max)())
+                    val <= (std::numeric_limits<unsigned int>::max)())
                 {
                     body[param.first] = static_cast<unsigned int>(val);
                     continue;

@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from .test_command_cancel_native_source import _VS, _function, _squeezed
-from .test_layer_object_tools_native_source import NATIVE
+from .test_layer_object_tools_native_source import NATIVE, _read
 
 COMMAND = NATIVE / "Handlers" / "CommandHandler.cpp"
 
@@ -80,6 +80,17 @@ def test_the_answer_names_the_active_document(answers) -> None:
     assert "now a new, unsaved one (documentSerialNumber 9)." in unsaved["documentNote"]
     assert none["activeDocument"] is None
     assert "No document is active now." in none["documentNote"]
+
+
+def test_the_answer_says_what_to_do_next(answers) -> None:
+    """A RookChat conversation stays locked to the closed document: reading the active one is refused there."""
+    start = "so no object counts or IDs are given. "
+    replaced, unsaved, none = (answer["documentNote"].split(start, 1)[1] for answer in answers)
+    assert replaced == unsaved == (
+        "In a RookChat conversation, ask the user to reopen the conversation with the + button in that document's "
+        "Rook panel. Otherwise read the active document with rhino_document or rhino_objects.")
+    assert none == "Ask the user to open one."
+    assert _read(NATIVE / "Handlers" / "ScriptDocument.h").count("In a RookChat conversation") == 1
 
 
 def test_the_answer_leaves_counts_out_and_says_so(answers) -> None:

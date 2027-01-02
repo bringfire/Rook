@@ -193,7 +193,7 @@ retained as a backend or fallback. The C# panel owns UI attachment and projects 
 Python service's bounded NDJSON stream. The Python service owns the durable
 conversation association, directly owned Prime process and ACP connection, prompt
 correlation, cancellation request, bounded presentation cache, runtime identity,
-and immutable Rook/Rhino binding. Prime owns reasoning, its authoritative
+and the Rook/Rhino binding. Prime owns reasoning, its authoritative
 transcript, goals, compaction, model context, and semantic completion.
 
 Each conversation uses one exact, manifest-verified Prime runtime. New
@@ -205,7 +205,15 @@ builds a new Grasshopper definition from a short text program), and excludes amb
 credentials. RookChat neither reads nor forwards Rook's legacy `.env` credentials;
 users authenticate by opening Prime interactively and running `/login` there.
 
-The conversation's Rook host-generation ID and Rhino document serial are immutable.
+The conversation's Rook host-generation ID and Rhino document serial are fixed while
+the conversation is open. Reopening it sets them to the document of the panel it is
+reopened in. A call that names a closed Rhino document is refused and changes no open
+document. The refusal explains itself in text; only some routes send a code with it.
+Some routes do not check the document: those that ask the user to pick something, or
+read, answer or cancel Rhino's current prompt, gumball state and settings, reads of the
+cached scene graph, director replay, and calls that use no Rhino document.
+`test_closed_document_native_source.py` lists the native ones with the reason for each.
+
 Grasshopper document identity is dynamic: document-scoped observations return a
 canonical `ghDocumentId`, mutations require it as `expectedGhDocumentId`, and
 explicit open/new transitions return the resulting active ID. This is optimistic

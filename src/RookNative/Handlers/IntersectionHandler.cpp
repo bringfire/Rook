@@ -3873,6 +3873,10 @@ static bool TryRoadCreatorRealizationForActiveDoc(unsigned int docSn, std::strin
         error = "RoadCreator bridge currently realizes only into Rhino's active document.";
         return false;
     }
+    catch (const StrictDocError&)
+    {
+        throw;
+    }
     catch (const std::exception& ex)
     {
         error = ex.what();
@@ -3894,6 +3898,8 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
 {
     try
     {
+        // Checked twice. Here, because finding the port can load RoadCreator and wait
+        // for it, which is for nothing if it cannot be used.
         if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))
             return false;
 
@@ -3902,20 +3908,27 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
         if (!TryEnsureRoadCreatorPortForCurrentProcess(port, host, error))
             return false;
 
+        const nlohmann::json request = BuildRoadCreatorIntersectionRealizationRequest(
+            analysisToken,
+            targetLayerRoot,
+            namePrefix,
+            writeApproachEdges,
+            writeApproachPatches,
+            writeDebugDots,
+            analysis);
+
+        // And here, because that can take long and RoadCreator writes into whatever
+        // document is active by now.
+        if (!TryRoadCreatorRealizationForActiveDoc(analysisDocSn, error))
+            return false;
+
         int statusCode = 0;
         nlohmann::json envelope;
         if (!TryPostRoadCreatorJson(
                 port,
                 host,
                 "/rc/intersection/realize",
-                BuildRoadCreatorIntersectionRealizationRequest(
-                    analysisToken,
-                    targetLayerRoot,
-                    namePrefix,
-                    writeApproachEdges,
-                    writeApproachPatches,
-                    writeDebugDots,
-                    analysis),
+                request,
                 statusCode,
                 envelope,
                 error))
@@ -3973,6 +3986,10 @@ static bool TryCommitRoadIntersectionViaRoadCreator(
         if (!resultOut.contains("unresolvedConditions"))
             resultOut["unresolvedConditions"] = analysis.value("unresolvedConditions", nlohmann::json::array());
         return true;
+    }
+    catch (const StrictDocError&)
+    {
+        throw;
     }
     catch (const std::exception& ex)
     {
@@ -4273,7 +4290,7 @@ void HandleRoadIntersectionCommit(const httplib::Request& req, httplib::Response
         }
 
         analysisBody = cachedRequest.body;
-        analysisDocSn = cachedRequest.docSn;
+        analysisDocSn = CommitDocSn(docSn, cachedRequest.docSn);
     }
 
     ON_UUID centerlineA;
@@ -4709,6 +4726,10 @@ void HandleRoadIntersectionResolve(const httplib::Request& req, httplib::Respons
                     entry["error"] = commitResult.error;
                     ++failedCandidateCount;
                 }
+            }
+            catch (const StrictDocError&)
+            {
+                throw;
             }
             catch (const std::exception& ex)
             {

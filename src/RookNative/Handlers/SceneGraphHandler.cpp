@@ -2,8 +2,8 @@
 //
 // HTTP endpoints for the scene graph spatial intelligence system.
 // Most handlers are lock-free readers — they grab the immutable snapshot
-// and serialize to JSON. Only reconcile (main-thread dispatch) and
-// overlay (conduit toggle) need thread marshalling.
+// and serialize to JSON. Only reconcile (main-thread dispatch), overlay
+// (conduit toggle) and the check of a named document need thread marshalling.
 
 #include "stdafx.h"
 #include "Handlers/SceneGraphHandler.h"
@@ -571,9 +571,10 @@ void HandleSceneGraphDiff(const httplib::Request& req, httplib::Response& res)
 // POST /scene/graph/reconcile — Force full-scene reconciliation
 // ================================================================
 
-void HandleSceneGraphReconcile(const httplib::Request& /*req*/, httplib::Response& res)
+void HandleSceneGraphReconcile(const httplib::Request& req, httplib::Response& res)
 {
-    int changes = CSceneGraph::Instance().Reconcile();
+    const unsigned int docSn = ParseBodyAndDocSn(req).first;
+    int changes = CSceneGraph::Instance().Reconcile(docSn);
 
     auto snapshot = CSceneGraph::Instance().ReadSnapshot();
     int nodeCount = snapshot ? static_cast<int>(snapshot->nodes.size()) : 0;
@@ -594,19 +595,23 @@ void HandleSceneGraphReconcile(const httplib::Request& /*req*/, httplib::Respons
 
 void HandleSceneGraphClassify(const httplib::Request& req, httplib::Response& res)
 {
+    auto [docSn, body] = ParseBodyAndDocSn(req);
+
     std::vector<std::string> objectIds;
     std::string profileName;
+    if (body.contains("object_ids") && body["object_ids"].is_array())
+        for (const auto& v : body["object_ids"])
+            if (v.is_string()) objectIds.push_back(v.get<std::string>());
+    if (body.contains("profile") && body["profile"].is_string())
+        profileName = body["profile"].get<std::string>();
 
-    if (!req.body.empty())
+    // The work below never goes to the main thread, so without a named document
+    // it stays possible while a command runs.
+    if (docSn > 0)
     {
-        try {
-            auto body = json::parse(req.body);
-            if (body.contains("object_ids") && body["object_ids"].is_array())
-                for (const auto& v : body["object_ids"])
-                    if (v.is_string()) objectIds.push_back(v.get<std::string>());
-            if (body.contains("profile") && body["profile"].is_string())
-                profileName = body["profile"].get<std::string>();
-        } catch (...) {}
+        CMainThreadDispatcher::Instance().Dispatch([docSn]() {
+            ResolveActiveDoc(docSn, kSceneGraphNotUsed);
+        }).get();
     }
 
     // Switch profile if requested
@@ -655,26 +660,21 @@ void HandleSceneGraphOverlay(const httplib::Request& req, httplib::Response& res
     bool hasShowEdges = false;
     bool showEdges = false;
 
-    if (!req.body.empty())
+    auto [docSn, body] = ParseBodyAndDocSn(req);
+    if (body.contains("enabled") && body["enabled"].is_boolean())
     {
-        try {
-            auto body = json::parse(req.body);
-            if (body.contains("enabled") && body["enabled"].is_boolean())
-            {
-                hasEnabled = true;
-                enabled = body["enabled"].get<bool>();
-            }
-            if (body.contains("show_labels") && body["show_labels"].is_boolean())
-            {
-                hasShowLabels = true;
-                showLabels = body["show_labels"].get<bool>();
-            }
-            if (body.contains("show_edges") && body["show_edges"].is_boolean())
-            {
-                hasShowEdges = true;
-                showEdges = body["show_edges"].get<bool>();
-            }
-        } catch (...) {}
+        hasEnabled = true;
+        enabled = body["enabled"].get<bool>();
+    }
+    if (body.contains("show_labels") && body["show_labels"].is_boolean())
+    {
+        hasShowLabels = true;
+        showLabels = body["show_labels"].get<bool>();
+    }
+    if (body.contains("show_edges") && body["show_edges"].is_boolean())
+    {
+        hasShowEdges = true;
+        showEdges = body["show_edges"].get<bool>();
     }
 
     // Conduit operations must happen on the main thread
@@ -687,8 +687,11 @@ void HandleSceneGraphOverlay(const httplib::Request& req, httplib::Response& res
     };
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [=]() -> OverlayResult
+        [docSn, hasEnabled, enabled, hasShowLabels, showLabels, hasShowEdges, showEdges]() -> OverlayResult
         {
+            if (docSn > 0)
+                ResolveActiveDoc(docSn, kSceneGraphNotUsed);
+
             // Conduit owned by CSceneGraph — created on demand, torn down in Stop()
             auto* conduit = Rook::CSceneGraph::Instance().GetOrCreateConduit();
 
@@ -742,13 +745,13 @@ void HandleSceneGraphOverlay(const httplib::Request& req, httplib::Response& res
 void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Response& res)
 {
     // 1) Parse body.
+    auto [docSn, body] = ParseBodyAndDocSn(req);
     std::string objectId;
     CandidateQueryOptions opts;          // defaults: maxCandidates=64, tolerance=1e-3 (broad-phase)
     double fuzzMm = ro::kDefaultFuzzMm;  // OCCT coincidence fuzzy (mm); DISTINCT from opts.tolerance
     int budgetMs = ro::kDefaultBudgetMs; // wall-clock budget per probe (ms)
     bool includeCoarse = false;
     try {
-        auto body = json::parse(req.body);
         if (!body.contains("objectId") || !body["objectId"].is_string())
         {
             CRookServer::SendError(res, "Missing 'objectId' (string)");
@@ -779,7 +782,7 @@ void HandleSceneGraphExactAdjacency(const httplib::Request& req, httplib::Respon
     }
 
     // 2) Compute exact CORE (worker thread; safe to block).
-    ro::ExactAdjacencyCore core = ExactAdjacencyService::Instance().Compute(objectId, opts, fuzzMm, budgetMs);
+    ro::ExactAdjacencyCore core = ExactAdjacencyService::Instance().Compute(docSn, objectId, opts, fuzzMm, budgetMs);
 
     // 3) Optional coarse decoration — AFTER compute, from the LIVE snapshot,
     //    NEVER cached. Look up the existing bbox relationship between objectId

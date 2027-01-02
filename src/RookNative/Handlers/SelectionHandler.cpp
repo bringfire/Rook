@@ -135,18 +135,7 @@ static bool WildcardMatch(const wchar_t* pattern, const wchar_t* str)
 
 void HandleGetSelection(const httplib::Request& req, httplib::Response& res)
 {
-    unsigned int docSn = 0;
-    if (req.has_param("documentSerialNumber"))
-    {
-        try { docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
-        catch (...) {}
-    }
-    if (docSn == 0 && !req.body.empty())
-    {
-        auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (!body.is_discarded() && body.contains("documentSerialNumber"))
-            docSn = body.value("documentSerialNumber", 0u);
-    }
+    const unsigned int docSn = ParseBodyAndDocSn(req).first;
 
     // Capture selected objects on main thread
     auto future = CMainThreadDispatcher::Instance().Dispatch(

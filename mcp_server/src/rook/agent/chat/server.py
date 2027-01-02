@@ -23,7 +23,9 @@ from .acp_conversation import (
     ConversationView,
     CreateConversationRequest,
     ImageUnsupported,
+    InvalidPrompt,
     PromptInput,
+    ReopenConversationRequest,
     TargetUnavailable,
 )
 from .acp_images import (
@@ -135,7 +137,7 @@ def _classified_error(exc: Exception) -> tuple[str, int]:
     if isinstance(exc, AcpStorageError):
         status = 502 if exc.code == "initialization_failed" else 409
         return exc.code, status
-    if isinstance(exc, ImageAdmissionError):
+    if isinstance(exc, (ImageAdmissionError, InvalidPrompt)):
         return exc.code, 400
     return "internal_error", 500
 
@@ -263,10 +265,7 @@ def _association_payload(association) -> dict[str, object]:
     }
 
 
-def _parse_create(body: dict[str, Any]) -> CreateConversationRequest:
-    profile = body["profile"]
-    if type(profile) is not str or profile not in {"readonly", "full"}:
-        raise _HttpContractError("invalid_profile", "Capability profile is invalid")
+def _parse_reopen(body: dict[str, Any]) -> ReopenConversationRequest:
     host_generation = body["hostGenerationId"]
     if type(host_generation) is not str:
         raise _HttpContractError("invalid_host_generation_id", "Host generation ID is invalid")
@@ -277,7 +276,7 @@ def _parse_create(body: dict[str, Any]) -> CreateConversationRequest:
     if type(route_process_id) is not int or route_process_id <= 0:
         raise _HttpContractError("invalid_route_process_id", "Route process ID must be positive")
     try:
-        binding = RookBinding(profile, host_generation, document_serial, route_process_id)
+        host_generation = str(uuid.UUID(host_generation))
     except ValueError as exc:
         raise _HttpContractError("invalid_host_generation_id", "Host generation ID is invalid") from exc
 
@@ -289,6 +288,17 @@ def _parse_create(body: dict[str, Any]) -> CreateConversationRequest:
             label="Saved document directory",
             max_bytes=MAX_SAVED_DOCUMENT_DIRECTORY_UTF8_BYTES,
         )
+    return ReopenConversationRequest(host_generation, document_serial, route_process_id, saved_directory)
+
+
+def _parse_create(body: dict[str, Any]) -> CreateConversationRequest:
+    profile = body["profile"]
+    if type(profile) is not str or profile not in {"readonly", "full"}:
+        raise _HttpContractError("invalid_profile", "Capability profile is invalid")
+    document = _parse_reopen(body)
+    binding = RookBinding(
+        profile, document.host_generation_id, document.rhino_document_serial, document.route_process_id
+    )
     model = body.get("model")
     if model is not None:
         model = _validate_utf8_scalar(
@@ -302,7 +312,7 @@ def _parse_create(body: dict[str, Any]) -> CreateConversationRequest:
     reasoning = body.get("reasoning")
     if reasoning is not None and (type(reasoning) is not str or reasoning not in SUPPORTED_REASONING):
         raise _HttpContractError("invalid_reasoning", "Reasoning level is invalid")
-    return CreateConversationRequest(binding, saved_directory, model, reasoning)
+    return CreateConversationRequest(binding, document.saved_document_directory, model, reasoning)
 
 
 def _parse_prompt(body: dict[str, Any], encoded_size: int) -> PromptInput:
@@ -452,10 +462,12 @@ async def handle_create(request: web.Request) -> web.Response:
 async def handle_reopen(request: web.Request) -> web.Response:
     try:
         conversation_id = _conversation_id(request)
-        await _read_json_object(request, required=frozenset(), allowed=frozenset())
-        return web.json_response(
-            _view_payload(await request.app[_ACP_MANAGER_KEY].reopen(conversation_id))
+        required = frozenset({"hostGenerationId", "documentSerialNumber", "routeProcessId"})
+        body = await _read_json_object(
+            request, required=required, allowed=required | {"savedDocumentDirectory"}
         )
+        view = await request.app[_ACP_MANAGER_KEY].reopen(conversation_id, _parse_reopen(body))
+        return web.json_response({**_view_payload(view), "documentChanged": view.document_changed})
     except Exception as exc:
         return _exception_response(exc)
 

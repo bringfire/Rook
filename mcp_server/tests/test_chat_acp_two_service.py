@@ -17,6 +17,7 @@ from .test_chat_acp_conversation import (
     _binding,
     _contract,
     _paths,
+    _reopen,
 )
 from rook.agent.chat.acp_conversation import AcpConversationManager
 
@@ -59,9 +60,9 @@ async def test_two_services_contend_before_second_prime_launch(tmp_path: Path):
         PresentationCache(paths.presentation_root),
     )
 
-    await first.reopen(view.conversation_id)
+    await first.reopen(view.conversation_id, _reopen())
     with pytest.raises(SessionRecoveryRequired):
-        await second.reopen(view.conversation_id)
+        await second.reopen(view.conversation_id, _reopen())
     assert first_factory.launch_count == 1
     assert second_factory.launch_count == 0
     await first.close(view.conversation_id)
@@ -86,6 +87,6 @@ async def test_crash_left_claim_refuses_reopen_and_delete_without_pid_lookup(tmp
     )
 
     with pytest.raises(SessionRecoveryRequired):
-        await replacement.reopen(view.conversation_id)
+        await replacement.reopen(view.conversation_id, _reopen())
     with pytest.raises(SessionRecoveryRequired):
         await replacement.delete(view.conversation_id)

@@ -190,10 +190,14 @@ namespace Rook.UI.Chat
         private static readonly Color PrimeAccent = Color.FromArgb(0x25, 0x63, 0xeb);
         internal static readonly TimeSpan InvalidStreamCancelDeadline = TimeSpan.FromSeconds(1);
 
+        /// <summary>Prompts wait for the history, which the service reads from a local file.</summary>
+        internal TimeSpan HistoryDeadline { get; set; } = TimeSpan.FromSeconds(30);
+
         private readonly AgentChatClient _client;
         private readonly ConversationCloseCoordinator _closeCoordinator;
         private readonly CreateConversationRequest? _createRequest;
         private readonly ConversationSummary? _reopenAssociation;
+        private readonly PanelDocument? _reopenDocument;
         private readonly SemaphoreSlim _initializeGate = new(1, 1);
         private readonly InitializationRequestCustody _initializationCustody = new();
         private readonly object _promptGate = new();
@@ -204,6 +208,10 @@ namespace Rook.UI.Chat
         private volatile bool _uiAttached = true;
         private bool _deleted;
         private bool _promptOutcomeUnconfirmed;
+        // Reopening only: true until the result of it was shown, and what shows that result, kept until a prompt is submitted.
+        private volatile bool _opening;
+        private Action? _showOpeningResult;
+        private int? _openingResultGeneration; // the display generation it was queued for
         private PromptState? _activePrompt;
         private StringBuilder? _assistantBuffer;
 
@@ -254,20 +262,24 @@ namespace Rook.UI.Chat
 
         public AgentChatTab(
             ConversationSummary association,
+            PanelDocument document,
             AgentChatClient? client = null,
             ConversationCloseCoordinator? closeCoordinator = null)
-            : this(association, client, closeCoordinator, initializePresentation: true)
+            : this(association, document, client, closeCoordinator, initializePresentation: true)
         {
         }
 
         internal AgentChatTab(
             ConversationSummary association,
+            PanelDocument document,
             AgentChatClient? client,
             ConversationCloseCoordinator? closeCoordinator,
             bool initializePresentation)
             : base("Prime", PrimeAccent, "agent-chat", initializePresentation)
         {
             _reopenAssociation = association ?? throw new ArgumentNullException(nameof(association));
+            _reopenDocument = document ?? throw new ArgumentNullException(nameof(document));
+            _opening = true;
             _client = client ?? new AgentChatClient();
             _closeCoordinator = closeCoordinator ?? ConversationCloseCoordinator.Instance;
             if (initializePresentation)
@@ -282,12 +294,13 @@ namespace Rook.UI.Chat
         protected override bool WaitForStopSettlement => true;
         protected override string? SubmissionBlockReason => _promptOutcomeUnconfirmed
             ? "Request outcome is unconfirmed. Another request is blocked because the previous one may still be running."
-            : null;
+            : _opening ? "The conversation is still opening." : null;
 
         public async Task InitializeAsync()
         {
             if (!_initializationCustody.TryBegin()) return;
             await _initializeGate.WaitAsync();
+            IDisposable? reservation = null;
             try
             {
                 var health = await _client.GetHealthAsync(startIfNeeded: true);
@@ -297,36 +310,68 @@ namespace Rook.UI.Chat
                     throw new InvalidOperationException("The installed Prime ACP runtime is unavailable.");
                 if (!_initializationCustody.IsAttached) return;
 
+                if (_reopenAssociation != null)
+                {
+                    // Another tab may still be opening or closing this conversation.
+                    reservation = await _closeCoordinator.ReserveAsync(_reopenAssociation.ConversationId);
+                    if (!_initializationCustody.IsAttached) return;
+                }
+
                 _client.SetSessionNonce(ChatServiceManager.Instance.SessionNonce);
                 ConversationView view;
                 if (_reopenAssociation != null)
                 {
-                    view = await _client.ReopenAsync(_reopenAssociation.ConversationId);
-                    if (!HandOffInitializedIdentity(view)) return;
-                    var history = await _client.GetHistoryAsync(
-                        view.BaseUri ?? throw new InvalidOperationException("Prime conversation URI is unavailable."),
-                        view.ConversationId,
-                        CancellationToken.None);
+                    view = await _client.ReopenAsync(_reopenAssociation.ConversationId, _reopenDocument!);
+                    var published = HandOffInitializedIdentity(view);
+                    // From here on the tab, or the close just queued, answers for the conversation.
+                    reservation!.Dispose();
+                    if (!published) return;
+
+                    string? historyError = null;
+                    using var historyLimit = new CancellationTokenSource(HistoryDeadline);
+                    try
+                    {
+                        var history = await _client.GetHistoryAsync(
+                            view.BaseUri ?? throw new InvalidOperationException("Prime conversation URI is unavailable."),
+                            view.ConversationId,
+                            historyLimit.Token);
+                        if (!_initializationCustody.IsAttached) return;
+                        RenderPresentationHistory(history);
+                    }
+                    catch (Exception ex)
+                    {
+                        historyError = historyLimit.IsCancellationRequested
+                            ? "The chat service did not answer in time."
+                            : ex.Message;
+                    }
                     if (!_initializationCustody.IsAttached) return;
-                    RenderPresentationHistory(history);
+                    ShowOpeningResult(() =>
+                    {
+                        AddMessageToChat("system", ReopenedMessage(view.DocumentChanged, _reopenDocument!.DisplayName));
+                        if (historyError != null)
+                            AddMessageToChat("system", "Earlier messages could not be loaded: " + historyError);
+                    }, () => ApplyConversationStatus(view));
                 }
                 else
                 {
                     view = await _client.CreateAsync(_createRequest!);
                     if (!HandOffInitializedIdentity(view)) return;
+                    if (!_initializationCustody.IsAttached) return;
+                    ApplyConversationStatus(view);
+                    AddMessageToChat("system", "Conversation connected. This conversation becomes durable after its first completed turn.");
                 }
-
-                if (!_initializationCustody.IsAttached) return;
-                ApplyConversationStatus(view);
-                AddMessageToChat("system", _reopenAssociation == null
-                    ? "Conversation connected. This conversation becomes durable after its first completed turn."
-                    : "Conversation reopened.");
             }
             catch (Exception ex)
             {
                 if (ex is ReopenIdentityMismatchException mismatch)
                     QueueClose(mismatch.BaseUri, mismatch.AuthoritativeConversationId);
-                if (_uiAttached)
+                if (_uiAttached && _reopenAssociation != null)
+                {
+                    ShowOpeningResult(
+                        () => AddMessageToChat("error", ex.Message),
+                        () => SetStatus("Conversation unavailable", Colors.Red));
+                }
+                else if (_uiAttached)
                 {
                     SetStatus("Conversation unavailable", Colors.Red);
                     AddMessageToChat("error", ex.Message);
@@ -335,9 +380,46 @@ namespace Rook.UI.Chat
             finally
             {
                 _initializeGate.Release();
+                reservation?.Dispose();
                 if (_initializationCustody.CompleteWithoutIdentity()) _client.Dispose();
             }
         }
+
+        internal static string ReopenedMessage(bool documentChanged, string displayName)
+            => documentChanged
+                ? $"This conversation was last used in another document, or before this one was closed and reopened. It now works on '{displayName}'. " +
+                  "If it has an unfinished goal, your next message continues that goal here. To drop the goal, send /goal clear first."
+                : "Conversation reopened.";
+
+        /// <summary>
+        /// Show the result of reopening and, behind it, end the block on prompts. Kept until the first
+        /// prompt is submitted: it waits for the page, and Clear drops what the page has not taken yet.
+        /// </summary>
+        private void ShowOpeningResult(Action addMessages, Action setStatus)
+        {
+            _showOpeningResult = () =>
+            {
+                addMessages();
+                EnqueueContent("opening:end", () =>
+                {
+                    if (!_opening) return; // shown again after a Clear
+                    _opening = false;
+                    SetProcessingUi(false);
+                    // Queued again, so that it lands behind a status that a Clear queued in the meantime.
+                    setStatus();
+                });
+            };
+            QueueOpeningResult();
+        }
+
+        private void QueueOpeningResult()
+        {
+            if (_showOpeningResult == null || !CanShowContent || _openingResultGeneration == DisplayGeneration) return;
+            _openingResultGeneration = DisplayGeneration;
+            _showOpeningResult();
+        }
+
+        protected override void OnPageReady() => QueueOpeningResult();
 
         private bool HandOffInitializedIdentity(ConversationView view)
         {
@@ -368,6 +450,7 @@ namespace Rook.UI.Chat
             GetConversation(out var baseUri, out var conversationId);
             if (baseUri == null || string.IsNullOrEmpty(conversationId))
                 throw new InvalidOperationException("Prime conversation is not open.");
+            _showOpeningResult = null; // from here on a Clear removes it like everything else
 
             // Request truth (Contract 1): reader-owned, synchronous, never queued, and
             // scoped to this request. Settlement of request N can re-enable the composer
@@ -623,6 +706,7 @@ namespace Rook.UI.Chat
         {
             // Clear affects the disposable panel projection only. Prime retains
             // the authoritative conversation and presentation cache on disk.
+            QueueOpeningResult();
         }
 
         public override void OnTabClosed()

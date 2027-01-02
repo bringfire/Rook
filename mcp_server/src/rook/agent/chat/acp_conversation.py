@@ -30,6 +30,7 @@ from .local_replay import ensure_local_replay, refuse_set_aside_settings
 from .acp_storage import (
     AssociationStore,
     ConversationAssociation,
+    DocumentChangeNotSaved,
     OpenClaim,
     ProvisionalAssociation,
     RookBinding,
@@ -55,6 +56,20 @@ from .prime_runtime import (
 PROMPT_SETTLEMENT_AFTER_CANCEL_SECONDS = 10.0
 PRESENTATION_DRAIN_SECONDS = 5.0
 _CONFIG_LOCKS = "rookchat/acp/v1/prime-auth-locks"
+REBOUND_DOCUMENT_NOTICE = (
+    "[Notice from Rook, not written by the user] This conversation is now connected to another Rhino document "
+    "than before, or to the same file after it was closed and opened again. Objects, layers, Grasshopper "
+    "components and undo steps from earlier in this conversation may not be in it. Before you answer or change "
+    "anything, read the current document with rhino_document and rhino_objects, and the Grasshopper canvas with "
+    "gh_snapshot if you worked on one."
+)
+# Measured with Prime 0.10.8 and 0.8.1: they stop or drop a goal without asking the model.
+GOAL_STOPPING_COMMANDS = frozenset({"/goal clear", "/goal stop", "/goal pause"})
+
+
+def _only_stops_a_goal(prompt: "PromptInput") -> bool:
+    # Only spaces and tabs may follow: with a line break Prime 0.8.1 takes the command as ordinary text.
+    return not prompt.images and prompt.text.rstrip(" \t") in GOAL_STOPPING_COMMANDS
 
 
 class ConversationError(RuntimeError):
@@ -88,6 +103,10 @@ class TargetUnavailable(RuntimeError):
         super().__init__(self.code)
 
 
+class InvalidPrompt(RuntimeError):
+    code = "invalid_prompt"
+
+
 class ImageUnsupported(RuntimeError):
     code = "image_unsupported"
 
@@ -118,11 +137,20 @@ class CreateConversationRequest:
 
 
 @dataclass(frozen=True)
+class ReopenConversationRequest:
+    host_generation_id: str
+    rhino_document_serial: int
+    route_process_id: int
+    saved_document_directory: str | None
+
+
+@dataclass(frozen=True)
 class ConversationView:
     conversation_id: str
     durable: bool
     target_available: bool
     effective_settings: dict[str, str | None] | None = None
+    document_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,6 +200,9 @@ class ResidentConversation:
     claim: OpenClaim
     process: OwnedAcpProcess
     launch_generation: int
+    # What the MCP server is locked to. The association holds the document of the last completed prompt.
+    binding: RookBinding
+    notice_due: bool = False
     active_prompt: ActivePromptSupervisor | None = None
     transport_watch: asyncio.Task[None] | None = field(default=None, repr=False)
     retirement_task: asyncio.Task[CloseResult] | None = field(default=None, repr=False)
@@ -269,6 +300,7 @@ class PreparedV2AcpLaunch:
                 None if self.reopen else self.association.requested_initial_model,
                 None if self.reopen else self.association.requested_initial_reasoning,
                 self.reopen,
+                working_directory=Path(self.association.working_directory),
                 daemon_socket=daemon_gen.daemon_socket,
             )
             environment = build_prime_v2_env(
@@ -326,6 +358,7 @@ class DirectAcpProcessFactory:
             None if reopen else association.requested_initial_model,
             None if reopen else association.requested_initial_reasoning,
             reopen,
+            working_directory=Path(association.working_directory),
         )
         # The service injects this canonical root; neither cwd nor session paths own configuration.
         environment = (build_configuration_env(self._base_environment, contract,
@@ -360,6 +393,7 @@ class AcpConversationManager:
         self._inflight_retirements: set[asyncio.Task[Any]] = set()
         self._exited_daemon_generations: set[int] = set()
         self._shutting_down = False
+        self._shutdown_started = asyncio.Event()
         self._launch_generation = itertools.count(1)
         self._admission_lock = asyncio.Lock()
         if self._daemon_manager is not None:
@@ -376,6 +410,19 @@ class AcpConversationManager:
         self._inflight_launches.discard(token)
         if not token.done():
             token.set_result(None)
+
+    async def _check_in_thread(self, check: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """A share that is gone answers only after many seconds: nothing else waits for it, nor does the shutdown."""
+        checking = asyncio.create_task(asyncio.to_thread(check, *args, **kwargs))
+        stopping = asyncio.create_task(self._shutdown_started.wait())
+        try:
+            await asyncio.wait({checking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if not checking.done():
+                raise _ManagerShuttingDown("chat service is shutting down")
+            return checking.result()
+        finally:
+            checking.cancel()
+            stopping.cancel()
 
     async def create(self, request: CreateConversationRequest) -> ConversationView:
         available = await self._binding_available(request.binding)
@@ -412,35 +459,61 @@ class AcpConversationManager:
         try:
             generation = next(self._launch_generation)
             process = await self._launch_process(prepared, contract, provisional, claim, generation)
-            resident = ResidentConversation(provisional, contract, claim, process, generation)
+            resident = ResidentConversation(
+                provisional, contract, claim, process, generation, provisional.binding
+            )
             await self._publish_resident(resident)
             return self._view(resident, available)
         finally:
             self._finish_launch(launch_token)
 
-    async def reopen(self, conversation_id: str) -> ConversationView:
+    async def reopen(self, conversation_id: str, request: ReopenConversationRequest) -> ConversationView:
         session_path = self.store.locate_session(conversation_id)
-        claim = OpenClaim.acquire(self.store.paths.claims_root, session_path)
+        # From the claim on, so that a shutdown waits until it is free again.
+        launch_token = self._begin_launch()
         try:
-            association = self.store.get(conversation_id)
-            working_directory = self._required_working_directory(association.working_directory)
-            contract = self._runtime_catalog.get(association.runtime_id)
-            validate_prime_session_header(
-                Path(association.session_path),
-                expected_id=association.prime_session_id,
-                expected_cwd=working_directory,
-                sessions_root=self.store.paths.sessions_root,
-            )
-            prepared = self._process_factory.prepare(contract, association, True)
-            available = await self._binding_available(association.binding)
-            launch_token = self._begin_launch()
-        except BaseException:
-            claim.release_no_child_created()
-            raise
-        try:
+            claim = OpenClaim.acquire(self.store.paths.claims_root, session_path)
+            try:
+                association = self.store.get(conversation_id)
+                contract = self._runtime_catalog.get(association.runtime_id)
+                await self._check_in_thread(
+                    validate_prime_session_header,
+                    Path(association.session_path),
+                    expected_id=association.prime_session_id,
+                    expected_cwd=Path(association.working_directory),
+                    sessions_root=self.store.paths.sessions_root,
+                )
+                binding = replace(
+                    association.binding,
+                    host_generation_id=request.host_generation_id,
+                    rhino_document_serial=request.rhino_document_serial,
+                    route_process_id=request.route_process_id,
+                )
+                document_changed = (
+                    binding != association.binding or self.store.paths.notice_path(conversation_id).exists()
+                )
+                working_directory = await self._check_in_thread(
+                    self._reachable_directory, request.saved_document_directory
+                )
+                if working_directory is None:
+                    # Not in the thread: that can outlive this reopening and its claim.
+                    workspace = self.store.paths.workspace_path(conversation_id)
+                    workspace.mkdir(exist_ok=True)
+                    working_directory = workspace.resolve()
+                launch = replace(association, binding=binding, working_directory=str(working_directory))
+                prepared = self._process_factory.prepare(contract, launch, True)
+                available = await self._binding_available(binding)
+                if self._shutting_down:
+                    raise _ManagerShuttingDown("chat service is shutting down")
+            except BaseException:
+                claim.release_no_child_created()
+                raise
             generation = next(self._launch_generation)
-            process = await self._launch_process(prepared, contract, association, claim, generation)
-            resident = ResidentConversation(association, contract, claim, process, generation)
+            process = await self._launch_process(prepared, contract, launch, claim, generation)
+            # The stored association stays: its folder is the one in Prime's session file.
+            resident = ResidentConversation(
+                association, contract, claim, process, generation, binding, notice_due=document_changed
+            )
             await self._publish_resident(resident)
             return self._view(resident, available)
         finally:
@@ -556,6 +629,20 @@ class AcpConversationManager:
                 raise ConversationBusy(conversation_id)
             if prompt.images and not resident.process.image_supported:
                 raise ImageUnsupported()
+            if resident.notice_due:
+                # Prime takes a command only at the very start of a prompt, so not behind the notice.
+                if prompt.text.startswith("/") and not _only_stops_a_goal(prompt):
+                    raise InvalidPrompt(
+                        "This conversation now works in another document. Send a normal message first, "
+                        "so that Prime is told; then repeat the command. To drop an unfinished goal, "
+                        "send /goal clear now: a normal message would continue it."
+                    )
+                try:
+                    self.store.paths.notice_path(conversation_id).touch()
+                except OSError as exc:
+                    raise DocumentChangeNotSaved(
+                        "the change of document could not be recorded, so the prompt was not sent; try again"
+                    ) from exc
             supervisor = ActivePromptSupervisor(generation=resident.next_prompt_generation())
             resident.active_prompt = supervisor
             supervisor.start(
@@ -595,6 +682,9 @@ class AcpConversationManager:
         await queue.admit(ProjectedEvent(-1, "session_status", None, None, None,
                                         dict(resident.process.client.effective_settings)))
         blocks: list[TextContentBlock | ImageContentBlock] = [TextContentBlock(type="text", text=prompt.text)]
+        tells_the_model = resident.notice_due and not _only_stops_a_goal(prompt)
+        if tells_the_model:
+            blocks.insert(0, TextContentBlock(type="text", text=REBOUND_DOCUMENT_NOTICE))
         blocks.extend(image.acp_block for image in prompt.images)
         prompt_task = asyncio.create_task(
             resident.process.prompt(blocks, generation=supervisor.generation, projection=projection)
@@ -692,6 +782,9 @@ class AcpConversationManager:
                 except Exception:
                     pass
 
+        if outcome == "settled" and tells_the_model:
+            await self._settle_document_change(resident)
+
         try:
             drained = await asyncio.wait_for(
                 sink.drain(PRESENTATION_DRAIN_SECONDS),
@@ -701,6 +794,19 @@ class AcpConversationManager:
             drained = False
         presentation_outcome = "delivered" if drained and not presentation_failed.is_set() else "stream_failed"
         return PromptResult(outcome, stop_reason, presentation_outcome, cache_published)
+
+    async def _settle_document_change(self, resident: ResidentConversation) -> None:
+        # Under the lock, so that no close, delete or reopening comes between the check and the writes.
+        async with self._admission_lock:
+            conversation_id = resident.association.conversation_id
+            if self._resident.get(conversation_id) is not resident:
+                return
+            # After a failure the marker and notice_due stay, and the next prompt carries the notice again.
+            with contextlib.suppress(Exception):
+                if resident.association.binding != resident.binding:
+                    resident.association = self.store.replace_binding(resident.association, resident.binding)
+                self.store.paths.notice_path(conversation_id).unlink(missing_ok=True)
+                resident.notice_due = False
 
     @staticmethod
     async def _consume_projection(
@@ -926,14 +1032,12 @@ class AcpConversationManager:
             if session.resolve(strict=False) != Path(association.session_path).resolve(strict=False):
                 return False
             session.unlink(missing_ok=True)
+            self.store.paths.notice_path(association.conversation_id).unlink(missing_ok=True)
             presentation = self.store.paths.presentation_path(association.conversation_id)
             if presentation.exists():
                 shutil.rmtree(presentation)
             workspace = self.store.paths.workspace_path(association.conversation_id)
-            owns_workspace = (
-                Path(association.working_directory).resolve(strict=False) == workspace.resolve(strict=False)
-            )
-            if owns_workspace and workspace.exists():
+            if workspace.exists():
                 shutil.rmtree(workspace)
             return True
         except OSError:
@@ -941,6 +1045,7 @@ class AcpConversationManager:
 
     async def shutdown(self) -> tuple[CloseResult, ...]:
         self._shutting_down = True
+        self._shutdown_started.set()
         tasks: list[asyncio.Task[CloseResult]] = []
         detached: tuple[ResidentConversation, ...]
         async with self._admission_lock:
@@ -989,6 +1094,7 @@ class AcpConversationManager:
             durable=resident.durable,
             target_available=target_available,
             effective_settings=dict(resident.process.client.effective_settings),
+            document_changed=resident.notice_due,
         )
 
     async def _binding_available(self, binding: RookBinding) -> bool:
@@ -1012,6 +1118,12 @@ class AcpConversationManager:
         if not resolved.is_dir():
             raise WorkingDirectoryUnavailable()
         return resolved
+
+    def _reachable_directory(self, value: str | None) -> Path | None:
+        try:
+            return self._saved_working_directory(value)
+        except (WorkingDirectoryUnavailable, ValueError):  # ValueError: a NUL in the path
+            return None
 
     @staticmethod
     def _required_working_directory(value: str) -> Path:

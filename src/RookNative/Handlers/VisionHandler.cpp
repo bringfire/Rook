@@ -964,9 +964,9 @@ bool ValidateAndCanonicalizeDocumentSerial(nlohmann::json& body, uint32_t& outDo
         if (v.is_number_unsigned())
         {
             const auto n = v.get<uint64_t>();
-            if (n > 0 && n <= UINT32_MAX)
+            if (n <= UINT32_MAX)
             {
-                hasVal = true;
+                hasVal = n > 0;    // 0 means none
                 parsedVal = static_cast<uint32_t>(n);
                 return true;
             }
@@ -974,15 +974,15 @@ bool ValidateAndCanonicalizeDocumentSerial(nlohmann::json& body, uint32_t& outDo
         else if (v.is_number_integer())
         {
             const auto n = v.get<int64_t>();
-            if (n > 0 && n <= static_cast<int64_t>(UINT32_MAX))
+            if (n >= 0 && n <= static_cast<int64_t>(UINT32_MAX))
             {
-                hasVal = true;
+                hasVal = n > 0;
                 parsedVal = static_cast<uint32_t>(n);
                 return true;
             }
         }
 
-        outError = std::string("Invalid ") + key + ": expected a positive 32-bit unsigned integer.";
+        outError = std::string("Invalid ") + key + ": expected a whole number from 0 to 4294967295.";
         return false;
     };
 
@@ -1077,11 +1077,7 @@ bool TryPopulateNativeZBufferDepth(
         auto future = CMainThreadDispatcher::Instance().Dispatch(
             [docSn, viewName, viewId, targetW, targetH, invert, hasCamera, cameraSpec]() -> nlohmann::json
         {
-            CRhinoDoc* pDoc = (docSn > 0)
-                ? CRhinoDoc::FromRuntimeSerialNumber(docSn)
-                : RhinoApp().ActiveDoc();
-            if (!pDoc)
-                return nlohmann::json{ { "__error", "No active Rhino document." } };
+            CRhinoDoc* pDoc = ResolveDoc(docSn);
 
             CRhinoViewport* pHostVp = nullptr;
             const CRhinoViewport* pSourceVp = nullptr;

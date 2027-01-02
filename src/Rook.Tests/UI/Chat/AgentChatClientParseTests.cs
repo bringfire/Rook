@@ -1,13 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Rook.UI.Chat;
+using Rook.UI.Web;
 using Xunit;
 
 namespace Rook.Tests.UI.Chat
@@ -17,19 +20,52 @@ namespace Rook.Tests.UI.Chat
     {
         private static readonly Uri BaseUri = new("http://127.0.0.1:8765");
 
-        [Fact]
-        public async Task Reopen_does_not_send_model_or_reasoning_overrides()
+        [Theory]
+        [InlineData("C:\\work")]
+        [InlineData(null)]
+        public async Task Reopen_sends_only_the_document_of_the_panel(string? savedDirectory)
         {
             var handler = RecordingHandler.Json("{\"conversationId\":\"c1\",\"durable\":true,\"targetAvailable\":true}");
             using var client = AgentChatClient.ForTests(handler, BaseUri);
 
-            await client.ReopenAsync("c1", CancellationToken.None);
+            await client.ReopenAsync("c1", PanelDocumentFixture(savedDirectory), CancellationToken.None);
 
             Assert.Equal(HttpMethod.Post, handler.LastMethod);
             Assert.Equal("/agent/chat/conversations/c1/reopen", handler.LastPath);
-            Assert.Equal("{}", handler.LastBody);
-            Assert.DoesNotContain("model", handler.LastBody!, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("reasoning", handler.LastBody!, StringComparison.OrdinalIgnoreCase);
+            using var payload = JsonDocument.Parse(handler.LastBody!);
+            var root = payload.RootElement;
+            Assert.Equal(4, CountProperties(root));
+            Assert.Equal("11111111-1111-1111-1111-111111111111", root.GetProperty("hostGenerationId").GetString());
+            Assert.Equal(41u, root.GetProperty("documentSerialNumber").GetUInt32());
+            Assert.Equal(123, root.GetProperty("routeProcessId").GetInt32());
+            Assert.Equal(savedDirectory, root.GetProperty("savedDocumentDirectory").GetString());
+            foreach (var key in new[] { "model", "reasoning", "profile" })
+                Assert.DoesNotContain(key, handler.LastBody!, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Theory]
+        [InlineData(",\"documentChanged\":true", true)]
+        [InlineData(",\"documentChanged\":false", false)]
+        [InlineData("", false)]
+        public async Task Reopen_reports_whether_the_document_changed(string field, bool expected)
+        {
+            var handler = RecordingHandler.Json(
+                "{\"conversationId\":\"c1\",\"durable\":true,\"targetAvailable\":true" + field + "}");
+            using var client = AgentChatClient.ForTests(handler, BaseUri);
+
+            var view = await client.ReopenAsync("c1", PanelDocumentFixture(), CancellationToken.None);
+
+            Assert.Equal(expected, view.DocumentChanged);
+        }
+
+        [Fact]
+        public void Reopened_message_names_the_document_only_when_it_changed()
+        {
+            Assert.Equal("Conversation reopened.", AgentChatTab.ReopenedMessage(false, "part.3dm"));
+            Assert.Equal(
+                "This conversation was last used in another document, or before this one was closed and reopened. It now works on 'part.3dm'. " +
+                "If it has an unfinished goal, your next message continues that goal here. To drop the goal, send /goal clear first.",
+                AgentChatTab.ReopenedMessage(true, "part.3dm"));
         }
 
         [Fact]
@@ -258,7 +294,7 @@ namespace Rook.Tests.UI.Chat
             using var client = AgentChatClient.ForTests(handler, BaseUri);
 
             var error = await Assert.ThrowsAsync<AgentChatHttpException>(
-                () => client.ReopenAsync("c1", CancellationToken.None));
+                () => client.ReopenAsync("c1", PanelDocumentFixture(), CancellationToken.None));
 
             Assert.Equal("target_unavailable", error.Code);
             Assert.True(Encoding.UTF8.GetByteCount(error.Message) <= AgentChatClient.MaxErrorMessageUtf8Bytes);
@@ -361,7 +397,7 @@ namespace Rook.Tests.UI.Chat
             using var client = AgentChatClient.ForTests(handler, BaseUri);
 
             var error = await Assert.ThrowsAsync<ReopenIdentityMismatchException>(
-                () => client.ReopenAsync("authoritative", CancellationToken.None));
+                () => client.ReopenAsync("authoritative", PanelDocumentFixture(), CancellationToken.None));
 
             Assert.Equal("invalid_response", error.Code);
         }
@@ -496,7 +532,7 @@ namespace Rook.Tests.UI.Chat
                 using var tab = new AgentChatTab(new ConversationSummary
                 {
                     ConversationId = "existing-conversation",
-                }, client, coordinator, initializePresentation: false);
+                }, PanelDocumentFixture(), client, coordinator, initializePresentation: false);
 
                 var initialize = tab.InitializeAsync();
                 handler.RequestStarted.Task.GetAwaiter().GetResult();
@@ -527,7 +563,7 @@ namespace Rook.Tests.UI.Chat
                 using var tab = new AgentChatTab(new ConversationSummary
                 {
                     ConversationId = "authoritative-conversation",
-                }, client, coordinator, initializePresentation: false);
+                }, PanelDocumentFixture(), client, coordinator, initializePresentation: false);
 
                 var initialize = tab.InitializeAsync();
                 handler.RequestStarted.Task.GetAwaiter().GetResult();
@@ -551,6 +587,839 @@ namespace Rook.Tests.UI.Chat
 
             Assert.False(result.AssociationRemoved);
             Assert.True(result.ArtifactsRemoved);
+        }
+
+        // ─── Reopening: order of closing and opening ──────────────────
+
+        [Fact]
+        public void Reopen_waits_for_a_pending_close_and_the_new_tab_still_gets_its_own_close()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                var earlierClose = http.Hold("close");
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var h = ReopeningTab(http, coordinator);
+                coordinator.Enqueue(new ConversationCloseRequest(BaseUri, "c1", null));
+                Wait(http.Seen("close 1"));
+
+                var initialize = h.Tab.InitializeAsync();
+                // Without the wait the request is sent inside the call above.
+                Assert.Equal(new[] { "close 1" }, http.Entries);
+                earlierClose.SetResult(RecordingHandler.Response("{}"));
+                Wait(initialize);
+                Assert.Equal(
+                    new[] { "close 1", "close 1 done", "reopen 1", "reopen 1 done", "history 1", "history 1 done" },
+                    http.Entries);
+
+                h.Tab.OnTabClosed();
+                Wait(http.Seen("close 2 done"));
+            });
+        }
+
+        [Fact]
+        public void Reopening_again_waits_for_the_closed_tab_that_is_still_opening_and_for_its_close()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                var firstReopen = http.Hold("reopen");
+                var firstClose = http.Hold("close");
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var first = ReopeningTab(http, coordinator);
+                using var second = ReopeningTab(http, coordinator);
+
+                var opening = first.Tab.InitializeAsync();
+                Wait(http.Seen("reopen 1"));
+                first.Tab.OnTabClosed();
+                var reopening = second.Tab.InitializeAsync();
+                Assert.Equal(new[] { "reopen 1" }, http.Entries);
+
+                firstReopen.SetResult(RecordingHandler.Response(ReopenedView()));
+                Wait(opening);
+                Wait(http.Seen("close 1"));
+                Assert.Equal(new[] { "reopen 1", "reopen 1 done", "close 1" }, http.Entries);
+
+                firstClose.SetResult(RecordingHandler.Response("{}"));
+                Wait(reopening);
+                Assert.Equal(
+                    new[] { "reopen 1", "reopen 1 done", "close 1", "close 1 done", "reopen 2" },
+                    http.Entries.Take(5));
+                second.Tab.OnTabClosed();
+                Wait(http.Seen("close 2 done"));
+            });
+        }
+
+        [Fact]
+        public void A_tab_closed_while_it_waits_never_sends_its_reopen_request()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                var earlierClose = http.Hold("close");
+                using var h = ReopeningTab(http, coordinator);
+                coordinator.Enqueue(new ConversationCloseRequest(BaseUri, "c1", null));
+                Wait(http.Seen("close 1"));
+
+                var initialize = h.Tab.InitializeAsync();
+                h.Tab.OnTabClosed();
+                earlierClose.SetResult(RecordingHandler.Response("{}"));
+                Wait(initialize);
+
+                Assert.Equal(new[] { "close 1", "close 1 done" }, http.Entries);
+                AssertFree(coordinator);
+            });
+        }
+
+        [Fact]
+        public void After_the_wait_the_tab_continues_on_the_UI_thread()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                var earlierClose = http.Hold("close");
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var h = ReopeningTab(http, coordinator);
+                coordinator.Enqueue(new ConversationCloseRequest(BaseUri, "c1", null));
+                Wait(http.Seen("close 1"));
+
+                var ui = new QueuedContext();
+                SynchronizationContext.SetSynchronizationContext(ui);
+                try
+                {
+                    var initialize = h.Tab.InitializeAsync();
+                    earlierClose.SetResult(RecordingHandler.Response("{}"));
+                    Assert.True(ui.Posted.Wait(TimeSpan.FromSeconds(5)), "Nothing came back to the UI context.");
+                    Assert.DoesNotContain("reopen 1", http.Entries);
+                    ui.RunUntil(initialize);
+                    Assert.Contains("history 1 done", http.Entries);
+                }
+                finally { SynchronizationContext.SetSynchronizationContext(null); }
+            });
+        }
+
+        [Theory]
+        [InlineData("refused", "service says no")]
+        [InlineData("mismatch", "Chat service returned a different conversation identity during reopen.")]
+        [InlineData("connection", "synthetic lost connection")]
+        public void A_failed_reopen_frees_the_conversation_and_ends_the_opening(string failure, string message)
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                if (failure == "refused")
+                    http.Answer("reopen", Error("session_recovery_required", message), HttpStatusCode.Conflict);
+                else if (failure == "mismatch")
+                    http.Answer("reopen", ReopenedView().Replace("c1", "other"));
+                else
+                    http.Hold("reopen").SetException(new HttpRequestException(message));
+                using var h = ReopeningTab(http, coordinator);
+
+                Wait(h.Tab.InitializeAsync());
+
+                // Only the mismatch left a conversation open in the service.
+                if (failure == "mismatch") Wait(http.Seen("close 1 done"));
+                Assert.True(coordinator.DrainAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult());
+                Assert.Equal(failure == "mismatch" ? 1 : 0, http.Entries.Count(e => e.StartsWith("close") && e.EndsWith("done")));
+                AssertFree(coordinator);
+
+                // Clear drops queued content; the reason of the failure must not be lost with it.
+                ClickClear(h);
+                h.Pump();
+                Assert.Contains(AddMessage("error", message), h.Scripts);
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation unavailable", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public async Task A_close_queued_while_another_tab_opens_does_not_swallow_the_close_of_that_tab()
+        {
+            var http = new RoutedHandler();
+            using var coordinator = http.Coordinator();
+            var foreignClose = http.Hold("close");
+            var request = new ConversationCloseRequest(BaseUri, "c1", null);
+
+            var reservation = await coordinator.ReserveAsync("c1");
+            coordinator.Enqueue(request);
+            await http.Seen("close 1");
+            reservation.Dispose();
+            coordinator.Enqueue(request);
+            var next = coordinator.ReserveAsync("c1");
+            Assert.False(next.IsCompleted);
+            foreignClose.SetResult(RecordingHandler.Response("{}"));
+
+            (await next).Dispose();
+            Assert.Equal(new[] { "close 1", "close 1 done", "close 2", "close 2 done" }, http.Entries);
+        }
+
+        [Fact]
+        public async Task Reservations_of_one_conversation_follow_each_other_and_others_are_independent()
+        {
+            var http = new RoutedHandler();
+            using var coordinator = http.Coordinator();
+            var first = await coordinator.ReserveAsync("c1");
+            var second = coordinator.ReserveAsync("c1");
+            Assert.False(second.IsCompleted);
+            (await coordinator.ReserveAsync("c2")).Dispose();
+
+            first.Dispose();
+            var held = await second;
+            first.Dispose(); // a second release must not free what the next one holds
+            var third = coordinator.ReserveAsync("c1");
+            Assert.False(third.IsCompleted);
+            held.Dispose();
+            (await third).Dispose();
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Disposing_the_coordinator_ends_the_wait_without_a_reservation(bool waitForClose)
+        {
+            var http = new RoutedHandler();
+            var coordinator = http.Coordinator();
+            var close = http.Hold("close");
+            var reservation = waitForClose ? null : await coordinator.ReserveAsync("c1");
+            if (waitForClose) coordinator.Enqueue(new ConversationCloseRequest(BaseUri, "c1", null));
+            var waiting = coordinator.ReserveAsync("c1");
+            Assert.False(waiting.IsCompleted);
+
+            coordinator.Dispose();
+
+            // No later close would be delivered, so nothing may be opened any more.
+            Assert.Same(waiting, await Task.WhenAny(waiting, Task.Delay(TimeSpan.FromSeconds(5))));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting);
+            reservation?.Dispose();
+            close.SetResult(RecordingHandler.Response("{}"));
+        }
+
+        // ─── Reopening: what the tab shows, and when it takes a prompt ─
+
+        [Fact]
+        public void The_tab_takes_no_prompt_until_the_reopened_message_was_shown()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                var history = http.Hold("history");
+                using var h = ReopeningTab(http, coordinator);
+
+                var initialize = h.Tab.InitializeAsync();
+                Wait(http.Seen("history 1"));
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                Assert.False(h.SubmitWithoutPumping().GetAwaiter().GetResult());
+
+                history.SetResult(RecordingHandler.Response(History()));
+                Wait(initialize);
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                h.Pump();
+                Assert.Contains(AddMessage("system", AgentChatTab.ReopenedMessage(true, "part.3dm")), h.Scripts);
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation connected", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_long_history_and_the_message_come_before_the_composer_is_enabled()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History(turns: 200));
+                using var h = ReopeningTab(http, coordinator);
+                h.Pump();
+                h.HoldScripts = true;
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump(); // parked behind the scripts that the page has not finished
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                h.ReleaseAll();
+
+                var last = h.Scripts.IndexOf(AddMessage("user", "question 200"));
+                var message = h.Scripts.IndexOf(AddMessage("system", "Conversation reopened."));
+                var enabled = h.Scripts.IndexOf("window.chatAPI.setComposerEnabled(true, true)");
+                Assert.True(last >= 0 && message > last && enabled > message, $"history {last}, message {message}, composer {enabled}");
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Clear_does_not_remove_the_reopened_message_before_it_was_shown(bool whileHistoryLoads)
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                var history = http.Hold("history");
+                using var h = ReopeningTab(http, coordinator);
+
+                var initialize = h.Tab.InitializeAsync();
+                Wait(http.Seen("history 1"));
+                if (whileHistoryLoads) ClickClear(h);
+                history.SetResult(RecordingHandler.Response(History(turns: 1)));
+                Wait(initialize);
+                if (!whileHistoryLoads) ClickClear(h);
+                h.Pump();
+
+                var clear = h.Scripts.IndexOf("window.chatAPI.clearMessages()");
+                var message = h.Scripts.IndexOf(AddMessage("system", "Conversation reopened."));
+                var enabled = h.Scripts.IndexOf("window.chatAPI.setComposerEnabled(true, true)");
+                Assert.True(clear >= 0 && message > clear && enabled > message, $"clear {clear}, message {message}, composer {enabled}");
+                Assert.Single(h.Scripts, AddMessage("system", "Conversation reopened."));
+                Assert.Equal(whileHistoryLoads, h.Scripts.Contains(AddMessage("user", "question 1")));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation connected", h.StatusText);
+
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_reopened_message_again_until_a_prompt_was_submitted()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", Error("internal_error", "cache unreadable"), HttpStatusCode.InternalServerError);
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                var shown = new[]
+                {
+                    AddMessage("system", AgentChatTab.ReopenedMessage(true, "part.3dm")),
+                    AddMessage("system", "Earlier messages could not be loaded: cache unreadable"),
+                };
+
+                for (var clears = 1; clears <= 2; clears++)
+                {
+                    ClickClear(h);
+                    h.Pump();
+                    Assert.Equal("Chat cleared", h.StatusText);
+                    LoadPage(h); // must not double it
+                    h.Pump();
+                    var cleared = h.Scripts.LastIndexOf("window.chatAPI.clearMessages()");
+                    Assert.Equal(shown, h.Scripts.Skip(cleared).Where(s => s.Contains("addMessage(")));
+                    Assert.Null(BlockReason(h.Tab));
+                }
+
+                h.Submit();
+                ClickClear(h);
+                h.Pump();
+                Assert.DoesNotContain(
+                    h.Scripts.Skip(h.Scripts.LastIndexOf("window.chatAPI.clearMessages()")), s => s.Contains("addMessage("));
+                Assert.Equal("Chat cleared", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_reopened_message_that_the_page_had_not_taken_yet()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History(turns: 3));
+                using var h = ReopeningTab(http, coordinator);
+                h.Pump();
+                var message = AddMessage("system", "Conversation reopened.");
+                // All but one of the scripts that the page may run at a time do not finish.
+                h.HoldScripts = true;
+                var setProcessing = typeof(ChatTab).GetMethod("SetProcessingUi", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                for (var i = 1; i < RookWebSurface.MaxInFlightScripts; i++) setProcessing.Invoke(h.Tab, new object[] { false });
+                h.Pump();
+                // The result is applied in one go, however slow this machine is.
+                typeof(PresentationQueue).GetField("_drainBudget", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(h.Presentation, TimeSpan.FromMinutes(1));
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                Assert.Null(BlockReason(h.Tab)); // the message was handed over ...
+                Assert.Contains(AddMessage("user", "question 1"), h.Scripts);
+                Assert.DoesNotContain(message, h.Scripts); // ... and waits behind the unfinished scripts
+
+                ClickClear(h);
+                h.Pump();
+                h.ReleaseAll();
+                Assert.Single(h.Scripts, message);
+                Assert.True(h.Scripts.IndexOf(message) > h.Scripts.IndexOf("window.chatAPI.clearMessages()"));
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_reopened_message_on_a_page_that_was_loaded_again_after_its_process_ended()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                h.Scripts.Clear(); // the page that showed them is gone
+
+                typeof(RookWebSurface).GetField("_webViewReady", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(h.Surface, false);
+                ClickClear(h);
+                h.Pump();
+                Assert.Empty(h.Scripts);
+                LoadPage(h);
+                h.Pump();
+
+                Assert.Single(h.Scripts, AddMessage("system", "Conversation reopened."));
+                Assert.Null(BlockReason(h.Tab));
+            });
+        }
+
+        [Fact]
+        public void The_message_shown_again_does_not_end_the_prompt_that_follows_the_Clear()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                var prompt = http.Hold("prompt");
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                ClickClear(h); // its content is still queued when the prompt is submitted
+                var submitted = h.SubmitWithoutPumping();
+                h.Pump();
+                Assert.True(h.IsProcessing);
+                Assert.Equal(2, h.Scripts.Count(s => s == AddMessage("system", "Conversation reopened.")));
+
+                prompt.SetResult(RecordingHandler.Response(SettledTerminal));
+                h.WaitForCompletion(submitted);
+                h.Pump();
+                Assert.False(h.IsProcessing);
+            });
+        }
+
+        [Fact]
+        public void Clear_shows_the_error_of_a_failed_reopen_every_time()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", Error("session_recovery_required", "service says no"), HttpStatusCode.Conflict);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                ClickClear(h);
+                h.Pump();
+                h.Submit(); // nothing was sent, because no conversation is open
+                ClickClear(h);
+                h.Pump();
+
+                Assert.Equal(3, h.Scripts.Count(s => s == AddMessage("error", "service says no")));
+            });
+        }
+
+        [Fact]
+        public void History_that_cannot_be_loaded_is_reported_and_the_tab_takes_prompts()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", Error("internal_error", "cache unreadable"), HttpStatusCode.InternalServerError);
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                var message = h.Scripts.IndexOf(AddMessage("system", "Conversation reopened."));
+                var reason = h.Scripts.IndexOf(AddMessage("system", "Earlier messages could not be loaded: cache unreadable"));
+                Assert.True(message >= 0 && reason > message, $"message {message}, reason {reason}");
+
+                h.Submit();
+                Assert.Contains("prompt 1 done", http.Entries);
+                Assert.Equal("Ready", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_prompt_refused_because_the_document_change_was_not_saved_can_be_sent_again()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", History());
+                http.Answer("prompt", Error("document_change_not_saved", "marker not written"), HttpStatusCode.Conflict);
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                h.Submit();
+                Assert.Contains(AddMessage("error", "marker not written"), h.Scripts);
+                Assert.Null(BlockReason(h.Tab));
+                h.Submit();
+                Assert.Contains("prompt 2 done", http.Entries);
+                Assert.Equal("Ready", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_command_refused_before_the_document_notice_is_explained_and_the_next_prompt_is_taken()
+        {
+            const string refusal = "This conversation now works in another document. Send a normal message first, " +
+                "so that Prime is told; then repeat the command.";
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", History());
+                http.Answer("prompt", Error("invalid_prompt", refusal), HttpStatusCode.BadRequest);
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                h.Submit();
+                Assert.Contains(AddMessage("error", refusal), h.Scripts);
+                Assert.Null(BlockReason(h.Tab));
+                h.Submit();
+                Assert.Contains("prompt 2 done", http.Entries);
+                Assert.Equal("Ready", h.StatusText);
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void A_page_that_is_still_loading_keeps_the_block_and_the_message(bool clearWhileLoading)
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView(documentChanged: true));
+                http.Answer("history", History(turns: 1));
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                h.Submit(native: true);
+                Assert.DoesNotContain("prompt 1", http.Entries);
+                if (clearWhileLoading)
+                {
+                    ClickClear(h);
+                    h.Pump();
+                    Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                }
+                Assert.Empty(h.Scripts);
+
+                LoadPage(h);
+                Assert.Equal("The conversation is still opening.", h.StatusText);
+                h.Pump();
+
+                var message = AddMessage("system", AgentChatTab.ReopenedMessage(true, "part.3dm"));
+                var before = h.Scripts.IndexOf(clearWhileLoading ? "window.chatAPI.clearMessages()" : AddMessage("user", "question 1"));
+                var shown = h.Scripts.IndexOf(message);
+                var enabled = h.Scripts.IndexOf("window.chatAPI.setComposerEnabled(true, true)");
+                Assert.True(before >= 0 && shown > before && enabled > shown, $"before {before}, message {shown}, composer {enabled}");
+                Assert.Single(h.Scripts, message);
+                Assert.Equal(!clearWhileLoading, h.Scripts.Contains(AddMessage("user", "question 1")));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation connected", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_reopen_that_fails_while_the_page_loads_shows_its_error_on_the_page()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", Error("session_recovery_required", "service says no"), HttpStatusCode.Conflict);
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                ClickClear(h);
+                h.Pump();
+                LoadPage(h);
+                h.Pump();
+
+                Assert.Single(h.Scripts, AddMessage("error", "service says no"));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation unavailable", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void A_page_that_is_ready_before_the_result_shows_the_message_once_even_if_it_loads_again()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                var history = http.Hold("history");
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+
+                var initialize = h.Tab.InitializeAsync();
+                Wait(http.Seen("history 1"));
+                LoadPage(h);
+                h.Pump();
+                Assert.Equal("The conversation is still opening.", BlockReason(h.Tab));
+                Assert.Equal("The conversation is still opening.", h.StatusText);
+
+                history.SetResult(RecordingHandler.Response(History()));
+                Wait(initialize);
+                LoadPage(h); // while the message is still queued
+                h.Pump();
+                Assert.Single(h.Scripts, AddMessage("system", "Conversation reopened."));
+                Assert.Null(BlockReason(h.Tab));
+                Assert.Equal("Conversation connected", h.StatusText);
+            });
+        }
+
+        [Fact]
+        public void Without_a_page_the_plain_text_chat_shows_the_message_and_the_tab_takes_prompts()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Answer("history", History());
+                using var h = ReopeningTab(http, coordinator, pageReady: false);
+                var chat = new Eto.Forms.TextArea();
+                typeof(ChatTab).GetField("_fallbackChat", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(h.Tab, chat);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                Assert.Contains("Conversation reopened.", chat.Text);
+                Assert.Null(BlockReason(h.Tab));
+            });
+        }
+
+        [Fact]
+        public void History_that_does_not_answer_in_time_is_reported_and_the_tab_takes_prompts()
+        {
+            RunOnSta(() =>
+            {
+                var http = new RoutedHandler();
+                using var coordinator = http.Coordinator();
+                http.Answer("reopen", ReopenedView());
+                http.Hold("history");
+                http.Answer("prompt", SettledTerminal);
+                using var h = ReopeningTab(http, coordinator);
+                Assert.Equal(TimeSpan.FromSeconds(30), h.Tab.HistoryDeadline);
+                h.Tab.HistoryDeadline = TimeSpan.FromMilliseconds(50);
+
+                Wait(h.Tab.InitializeAsync());
+                h.Pump();
+
+                var message = h.Scripts.IndexOf(AddMessage("system", "Conversation reopened."));
+                var reason = h.Scripts.IndexOf(AddMessage(
+                    "system", "Earlier messages could not be loaded: The chat service did not answer in time."));
+                Assert.True(message >= 0 && reason > message, $"message {message}, reason {reason}");
+                h.Submit();
+                Assert.Contains("prompt 1 done", http.Entries);
+            });
+        }
+
+        private const string SettledTerminal =
+            "{\"type\":\"terminal\",\"outcome\":\"settled\",\"stopReason\":\"end_turn\",\"presentationOutcome\":\"delivered\",\"cachePublished\":true}\n";
+
+        private static PanelDocument PanelDocumentFixture(string? savedDirectory = "C:\\work")
+            => new()
+            {
+                HostGenerationId = "11111111-1111-1111-1111-111111111111",
+                DocumentSerialNumber = 41,
+                RouteProcessId = 123,
+                SavedDocumentDirectory = savedDirectory,
+                DisplayName = "part.3dm",
+            };
+
+        private static string ReopenedView(bool documentChanged = false)
+            => JsonSerializer.Serialize(new { conversationId = "c1", durable = true, targetAvailable = true, documentChanged });
+
+        private static string History(int turns = 0)
+            => JsonSerializer.Serialize(new
+            {
+                available = true,
+                turns = Enumerable.Range(1, turns).Select(n => new { sequence = n, userText = "question " + n, stopReason = "end_turn" }),
+            });
+
+        private static string Error(string code, string message)
+            => JsonSerializer.Serialize(new { error = new { code, message } });
+
+        private static string AddMessage(string role, string text)
+            => $"window.chatAPI.addMessage('{role}', '{RookWebSurface.EscapeForJavaScript(text)}')";
+
+        private static string? BlockReason(AgentChatTab tab)
+            => (string?)typeof(AgentChatTab).GetProperty("SubmissionBlockReason", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tab);
+
+        private static void ClickClear(AgentChatProgressTests.Harness h)
+            => typeof(ChatTab).GetMethod("OnClearClicked", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(h.Tab, new object?[] { null, EventArgs.Empty });
+
+        private static void Wait(Task task)
+        {
+            Assert.True(Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5))).GetAwaiter().GetResult() == task, "Timed out.");
+            task.GetAwaiter().GetResult();
+        }
+
+        private static void AssertFree(ConversationCloseCoordinator coordinator)
+        {
+            var reservation = coordinator.ReserveAsync("c1");
+            Assert.True(reservation.IsCompleted, "The conversation is still reserved.");
+            reservation.GetAwaiter().GetResult().Dispose();
+        }
+
+        /// <summary>The page reports that it was loaded. The layout is not built offline, so the row that gets visible is set here.</summary>
+        private static void LoadPage(AgentChatProgressTests.Harness h)
+        {
+            typeof(ChatTab).GetField("_actionButtonLayout", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(h.Tab, new Eto.Forms.TableLayout());
+            typeof(RookWebSurface).GetMethod("OnDocumentLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(h.Surface, new object?[] { null, new Eto.Forms.WebViewLoadedEventArgs(new Uri("https://app.rook.invalid/chat.html")) });
+        }
+
+        /// <summary>A tab that is about to reopen c1, with the recording script executor.</summary>
+        private static AgentChatProgressTests.Harness ReopeningTab(
+            RoutedHandler http, ConversationCloseCoordinator coordinator, bool pageReady = true)
+        {
+            EnsureEtoApplication();
+            var client = AgentChatClient.ForTests(http, BaseUri, HealthyService());
+            var tab = new AgentChatTab(
+                new ConversationSummary { ConversationId = "c1" }, PanelDocumentFixture(), client, coordinator, initializePresentation: false);
+            var harness = AgentChatProgressTests.Harness.Create(client, new List<string>(), tab);
+            typeof(RookWebSurface).GetField("_webViewReady", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(harness.Surface, pageReady);
+            typeof(ChatTab).GetMethod("EnableWebComposer", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, null);
+            return harness;
+        }
+
+        private sealed class QueuedContext : SynchronizationContext
+        {
+            private readonly System.Collections.Concurrent.BlockingCollection<Action> _queue = new();
+            public ManualResetEventSlim Posted { get; } = new();
+            public override void Post(SendOrPostCallback d, object? state)
+            {
+                _queue.Add(() => d(state));
+                Posted.Set();
+            }
+            public void RunUntil(Task task)
+            {
+                task.ContinueWith(_ => _queue.Add(() => { }), TaskScheduler.Default);
+                while (!task.IsCompleted)
+                {
+                    Assert.True(_queue.TryTake(out var action, TimeSpan.FromSeconds(5)), "Timed out.");
+                    action!();
+                }
+                task.GetAwaiter().GetResult();
+            }
+        }
+
+        /// <summary>
+        /// Answers by route, in the order given; a held answer comes when the test sets it. Records when a
+        /// request starts and ends, as "reopen 1" and "reopen 1 done". The closes of
+        /// <see cref="Coordinator"/> go through the same record; one without an answer succeeds at once.
+        /// </summary>
+        private sealed class RoutedHandler : HttpMessageHandler
+        {
+            private readonly object _gate = new();
+            private readonly List<string> _entries = new();
+            private readonly Dictionary<string, int> _counts = new();
+            private readonly Dictionary<string, Queue<Task<HttpResponseMessage>>> _answers = new();
+            private readonly Dictionary<string, TaskCompletionSource<bool>> _seen = new();
+
+            public string[] Entries { get { lock (_gate) return _entries.ToArray(); } }
+
+            public ConversationCloseCoordinator Coordinator()
+                => ConversationCloseCoordinator.ForTests((_, _, _, _) => RunAsync("close"));
+
+            public void Answer(string route, string body, HttpStatusCode status = HttpStatusCode.OK)
+                => Hold(route).SetResult(RecordingHandler.Response(body, status));
+
+            public TaskCompletionSource<HttpResponseMessage> Hold(string route)
+            {
+                var answer = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (_gate)
+                {
+                    if (!_answers.TryGetValue(route, out var queue)) _answers[route] = queue = new();
+                    queue.Enqueue(answer.Task);
+                }
+                return answer;
+            }
+
+            public Task Seen(string entry)
+            {
+                lock (_gate) return Signal(entry).Task;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+                => RunAsync(request.RequestUri!.Segments.Last(), ct);
+
+            private async Task<HttpResponseMessage> RunAsync(string route, CancellationToken ct = default)
+            {
+                string entry;
+                Task<HttpResponseMessage> answer;
+                lock (_gate)
+                {
+                    _counts.TryGetValue(route, out var count);
+                    _counts[route] = ++count;
+                    entry = route + " " + count;
+                    Record(entry);
+                    if (_answers.TryGetValue(route, out var queue) && queue.Count > 0) answer = queue.Dequeue();
+                    else if (route == "close") answer = Task.FromResult(RecordingHandler.Response("{}"));
+                    else throw new InvalidOperationException("No answer for " + entry);
+                }
+                // Like the real handler, a request ends when it is cancelled.
+                if (await Task.WhenAny(answer, Task.Delay(Timeout.Infinite, ct)).ConfigureAwait(false) != answer)
+                    throw new TaskCanceledException();
+                var response = await answer.ConfigureAwait(false);
+                lock (_gate) Record(entry + " done");
+                return response;
+            }
+
+            private void Record(string entry)
+            {
+                _entries.Add(entry);
+                Signal(entry).TrySetResult(true);
+            }
+
+            private TaskCompletionSource<bool> Signal(string entry)
+            {
+                if (!_seen.TryGetValue(entry, out var signal))
+                    _seen[entry] = signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return signal;
+            }
         }
 
         private static int CountProperties(JsonElement element)

@@ -88,6 +88,14 @@ namespace Rook.UI.Chat
         // A stopped spinner does not necessarily mean another submission is safe.
         protected virtual string? SubmissionBlockReason => null;
 
+        /// <summary>False while the page is loading: content is buffered then, and Clear drops it unseen.</summary>
+        protected bool CanShowContent => _webSurface.IsWebViewReady || _fallbackChat != null;
+
+        /// <summary>Called on the UI thread each time the page has loaded, after its controls and status were set.</summary>
+        protected virtual void OnPageReady()
+        {
+        }
+
         /// <summary>
         /// Called when the tab is removed from the tab strip. Override to
         /// release resources. Safe to call multiple times.
@@ -901,6 +909,7 @@ namespace Rook.UI.Chat
                     _owner._actionButtonLayout.Visible = true;
                     _owner.UpdateComposerState();
                 }
+                _owner.OnPageReady();
             }
         }
 

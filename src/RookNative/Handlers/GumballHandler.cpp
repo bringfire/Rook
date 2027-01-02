@@ -291,27 +291,22 @@ static nlohmann::json SerializeGumballOpResult(const ON_UUID& objectId, const Gu
 
 void HandleGumballActivate(const httplib::Request& req, httplib::Response& res)
 {
-    std::vector<std::string> ids;
+    auto [docSn, body] = ParseBodyAndDocSn(req);
 
-    if (!req.body.empty())
+    std::vector<std::string> ids;
+    if (body.contains("ids") && body["ids"].is_array())
     {
-        auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (!body.is_discarded() && body.is_object())
+        for (const auto& item : body["ids"])
         {
-            if (body.contains("ids") && body["ids"].is_array())
-            {
-                for (const auto& item : body["ids"])
-                {
-                    if (item.is_string())
-                        ids.push_back(item.get<std::string>());
-                }
-            }
+            if (item.is_string())
+                ids.push_back(item.get<std::string>());
         }
     }
 
     try
     {
-        auto future = CMainThreadDispatcher::Instance().Dispatch([&]() -> int {
+        auto future = CMainThreadDispatcher::Instance().Dispatch([docSn, ids]() -> int {
+            ResolveActiveDoc(docSn, "The gumball was not activated");
             CGumballManager::Instance().Activate(ids);
             return static_cast<int>(ids.size());
         });
@@ -324,6 +319,13 @@ void HandleGumballActivate(const httplib::Request& req, httplib::Response& res)
         result["objectCount"] = objectCount;
 
         CRookServer::SendSuccess(res, result);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()}
+        });
     }
     catch (const std::exception& ex)
     {
@@ -511,12 +513,7 @@ void HandleGumballExtrude(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    auto body = nlohmann::json::parse(req.body, nullptr, false);
-    if (body.is_discarded() || !body.is_object())
-    {
-        CRookServer::SendError(res, "Invalid JSON");
-        return;
-    }
+    auto [docSn, body] = ParseBodyAndDocSn(req);
 
     std::vector<ON_UUID> ids;
     try { ids = ParseUuids(body, "ids"); }
@@ -539,11 +536,8 @@ void HandleGumballExtrude(const httplib::Request& req, httplib::Response& res)
 
     try
     {
-        auto future = CMainThreadDispatcher::Instance().Dispatch([ids, direction, distance, cap, faceIndex]() {
-            CRhinoDoc* pDoc = GetDocument();
-            if (!pDoc)
-                throw std::runtime_error("No active document");
-
+        auto future = CMainThreadDispatcher::Instance().Dispatch([docSn, ids, direction, distance, cap, faceIndex]() {
+            CRhinoDoc* pDoc = ResolveDoc(docSn);
             UndoScope undo(pDoc, L"AIGumball Extrude");
             auto results = nlohmann::json::array();
 
@@ -604,12 +598,7 @@ void HandleGumballCut(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    auto body = nlohmann::json::parse(req.body, nullptr, false);
-    if (body.is_discarded() || !body.is_object())
-    {
-        CRookServer::SendError(res, "Invalid JSON");
-        return;
-    }
+    auto [docSn, body] = ParseBodyAndDocSn(req);
 
     std::vector<ON_UUID> ids;
     try { ids = ParseUuids(body, "ids"); }
@@ -631,11 +620,8 @@ void HandleGumballCut(const httplib::Request& req, httplib::Response& res)
 
     try
     {
-        auto future = CMainThreadDispatcher::Instance().Dispatch([ids, direction, distance, faceIndex]() {
-            CRhinoDoc* pDoc = GetDocument();
-            if (!pDoc)
-                throw std::runtime_error("No active document");
-
+        auto future = CMainThreadDispatcher::Instance().Dispatch([docSn, ids, direction, distance, faceIndex]() {
+            CRhinoDoc* pDoc = ResolveDoc(docSn);
             UndoScope undo(pDoc, L"AIGumball Cut");
             auto results = nlohmann::json::array();
 

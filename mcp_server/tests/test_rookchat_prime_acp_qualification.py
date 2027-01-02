@@ -2214,9 +2214,9 @@ def test_slice_b_preparation_uses_product_runtime_argv_and_environment(tmp_path:
         assert runtime_id == protocol["runtime"]["runtimeId"]
         return contract
 
-    def build_argv(received, session_path, model, reasoning, reopen):
+    def build_argv(received, session_path, model, reasoning, reopen, *, working_directory=None):
         assert received is contract
-        argv_calls.append((session_path, model, reasoning, reopen))
+        argv_calls.append((session_path, model, reasoning, reopen, working_directory))
         values = [str(contract.executable_path), "--mode", "acp", "--no-daemon", "--no-approve", "--resume", str(session_path)]
         if model is not None:
             values.extend(("--model", model))
@@ -2251,12 +2251,14 @@ def test_slice_b_preparation_uses_product_runtime_argv_and_environment(tmp_path:
             "qualification/test-model",
             "off",
             False,
+            None,
         ),
         (
             Path(protocol["environment"]["roots"]["sessions"]) / (protocol["qualificationConversationId"] + ".jsonl"),
             None,
             None,
             True,
+            Path(protocol["environment"]["roots"]["projectResume"]).resolve(strict=False),
         ),
     ]
 
@@ -2277,7 +2279,7 @@ def test_slice_b_preparation_refuses_authority_drift(tmp_path: Path, damage: str
         prime_agent_runtime_manifest_sha256="D" * 64,
     )
 
-    def build_argv(_contract, session_path, model, reasoning, reopen):
+    def build_argv(_contract, session_path, model, reasoning, reopen, **_):
         del model, reasoning, reopen
         values = [str(contract.executable_path), "--mode", "acp", "--no-daemon", "--no-approve", "--resume", str(session_path)]
         if damage == "product_offline":

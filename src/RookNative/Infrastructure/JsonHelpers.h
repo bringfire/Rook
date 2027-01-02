@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
+#include "Infrastructure/RequestDocument.h"
 #include "Models/DocumentHelpers.h"  // Utf8ToWide, WideToUtf8, ResolveDoc, etc.
 
 namespace Rook {
@@ -225,38 +226,21 @@ inline nlohmann::json ParseJsonBody(const httplib::Request& req)
     return body;
 }
 
-// Parse JSON body and optional documentSerialNumber from an HTTP request.
-// Rejects a supplied malformed documentSerialNumber so shared callers using
-// ResolveDoc() do not silently fall back to the active document.
+// Parse the JSON body of an HTTP request and the document that the request names,
+// 0 for none. Throws std::invalid_argument for a number that cannot be read and
+// for a body that is not an object: counted as empty, it would lose the number.
 // Requires httplib::Request (available via stdafx.h which all .cpp files include first).
 inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::Request& req)
 {
-    unsigned int docSn = 0;
-    nlohmann::json body = ParseJsonBody(req);
-
-    if (body.contains("documentSerialNumber"))
+    nlohmann::json body = nlohmann::json::object();
+    if (!req.body.empty())
     {
-        const auto& snNode = body["documentSerialNumber"];
-        if (snNode.is_number_unsigned())
-        {
-            const auto val = snNode.get<unsigned long long>();
-            if (val > (std::numeric_limits<unsigned int>::max)())
-                throw std::invalid_argument("documentSerialNumber exceeds unsigned int range");
-            docSn = static_cast<unsigned int>(val);
-        }
-        else if (snNode.is_number_integer())
-        {
-            const auto val = snNode.get<long long>();
-            if (val < 0 || static_cast<unsigned long long>(val) > (std::numeric_limits<unsigned int>::max)())
-                throw std::invalid_argument("documentSerialNumber must be an unsigned integer");
-            docSn = static_cast<unsigned int>(val);
-        }
-        else
-        {
-            throw std::invalid_argument("documentSerialNumber must be an unsigned integer");
-        }
+        body = nlohmann::json::parse(req.body, nullptr, false);
+        if (!body.is_object())
+            throw std::invalid_argument("The request body is not a JSON object. Nothing was done.");
     }
 
+    const unsigned int docSn = RequestDocSn(req, body);
     return { docSn, std::move(body) };
 }
 
@@ -289,7 +273,7 @@ inline StrictDocRequest ParseStrictDocRequest(
         char* endPtr = nullptr;
         unsigned long long val = std::strtoull(raw.c_str(), &endPtr, 10);
         if (errno != 0 || endPtr != raw.c_str() + raw.size() ||
-            val == 0 || val > (std::numeric_limits<unsigned int>::max)())
+            val > (std::numeric_limits<unsigned int>::max)())
         {
             return false;
         }
@@ -297,15 +281,12 @@ inline StrictDocRequest ParseStrictDocRequest(
         return true;
     };
 
-    bool hasQuerySn = false;
-    unsigned int querySn = 0;
-    if (req.has_param("documentSerialNumber"))
+    // 0 means none, in the query as in the body, so it contradicts no number.
+    if (req.has_param("documentSerialNumber") &&
+        !parseStrictUintString(req.get_param_value("documentSerialNumber"), spec.docSn))
     {
-        hasQuerySn = true;
-        if (!parseStrictUintString(req.get_param_value("documentSerialNumber"), querySn))
-            setParseErr("invalid_input", "Query 'documentSerialNumber' must be a valid positive integer");
-        else
-            spec.docSn = querySn;
+        setParseErr("invalid_input",
+            "Query 'documentSerialNumber' must be a whole number from 0 to 4294967295");
     }
 
     bool hasQueryStrict = false;
@@ -371,7 +352,7 @@ inline StrictDocRequest ParseStrictDocRequest(
                 else
                 {
                     const unsigned int bodySn = static_cast<unsigned int>(rawVal);
-                    if (hasQuerySn && bodySn != querySn)
+                    if (spec.docSn > 0 && bodySn > 0 && bodySn != spec.docSn)
                         setParseErr("custody_conflict", "Conflicting 'documentSerialNumber' between query and body");
                     else if (spec.docSn == 0)
                         spec.docSn = bodySn;

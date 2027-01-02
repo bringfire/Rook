@@ -392,14 +392,7 @@ namespace
     // Rhino's active document, read on the UI thread.
     std::optional<ActiveDocument> ReadActiveDocument()
     {
-        const CRhinoDoc* pDoc = RhinoApp().ActiveDoc();
-        if (!pDoc)
-            return std::nullopt;
-        return ActiveDocument{
-            pDoc->RuntimeSerialNumber(),
-            WideToUtf8(pDoc->GetTitle()),
-            WideToUtf8(pDoc->GetPathName()),
-        };
+        return DescribeDocument(RhinoApp().ActiveDoc());
     }
 
     // One undo step for a whole script. A script can close the document it runs
@@ -679,7 +672,7 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
     if (panel != RookPanel::None)
         target = ParseStrictDocRequest(req, &body);
     else
-        target.docSn = body.value("documentSerialNumber", 0u);
+        target.docSn = RequestDocSn(req, body);
 
     // Serialize /command lifecycles through the delayed prompt-verification
     // window. Without this, request A could read request B's prompt
@@ -826,7 +819,6 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
 {
     // Parse body on worker thread
     nlohmann::json body;
-    unsigned int docSn = 0;
 
     if (!req.body.empty())
     {
@@ -845,13 +837,14 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
     }
 
     std::string code = body["code"].get<std::string>();
-    if (body.contains("documentSerialNumber"))
-        docSn = body.value("documentSerialNumber", 0u);
+    const unsigned int docSn = RequestDocSn(req, body);
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, code]() -> ExecuteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        // Rhino gives a Python script the active document as scriptcontext.doc
+        // and RhinoDoc.ActiveDoc, whatever document RunScript was called for.
+        CRhinoDoc* pDoc = ResolveActiveDoc(docSn, "The script was not run");
         ScriptUndoRecord undo(*pDoc, L"Execute Script");
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
 
@@ -986,6 +979,12 @@ void HandleExecute(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendErrorData(res, result.data.empty() ? nlohmann::json(result.error) : result.data);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code}, {"error", ex.what()}
+        });
     }
     catch (const std::exception& ex)
     {

@@ -26,6 +26,7 @@
 #include "stdafx.h"
 #include "Handlers/CommandHandler.h"
 #include "Handlers/CommandInteractiveHandler.h"
+#include "Infrastructure/JsonHelpers.h"
 #include "Models/DocumentHelpers.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -285,16 +286,7 @@ void HandleCommandStart(const httplib::Request& req, httplib::Response& res)
     }
 
     // Parse body on worker thread
-    nlohmann::json body;
-    if (!req.body.empty())
-    {
-        body = nlohmann::json::parse(req.body, nullptr, false);
-        if (body.is_discarded() || !body.is_object())
-        {
-            CRookServer::SendError(res, "Invalid JSON body");
-            return;
-        }
-    }
+    auto [docSn, body] = ParseBodyAndDocSn(req);
 
     if (!body.contains("command") || !body["command"].is_string())
     {
@@ -310,25 +302,22 @@ void HandleCommandStart(const httplib::Request& req, httplib::Response& res)
         // call. Two separate RunScript calls are non-atomic — other events
         // (mouse messages, script injections) can interleave between them.
         // A single script string ensures Rhino processes both as one unit.
-        auto future = CMainThreadDispatcher::Instance().Dispatch([&]() -> int {
-            CRhinoDoc* pDoc = GetDocument();
-            unsigned int docSn = pDoc ? pDoc->RuntimeSerialNumber() : 0;
+        auto future = CMainThreadDispatcher::Instance().Dispatch([docSn, command]() -> int {
+            CRhinoDoc* pDoc = ResolveDoc(docSn);
 
             // Count objects before command
             int count = 0;
-            if (pDoc) {
-                CRhinoObjectIterator iter(*pDoc,
-                    CRhinoObjectIterator::normal_or_locked_objects,
-                    CRhinoObjectIterator::active_objects);
-                for (const CRhinoObject* obj = iter.First(); obj; obj = iter.Next())
-                    ++count;
-            }
+            CRhinoObjectIterator iter(*pDoc,
+                CRhinoObjectIterator::normal_or_locked_objects,
+                CRhinoObjectIterator::active_objects);
+            for (const CRhinoObject* obj = iter.First(); obj; obj = iter.Next())
+                ++count;
 
             // Atomic cancel + start: single script with both commands
             ON_wString combined(L"_Cancel ");
             combined += Utf8ToWide(command);
             combined += L"\n";
-            RhinoApp().RunScript(docSn, static_cast<const wchar_t*>(combined), 0);
+            RhinoApp().RunScript(pDoc->RuntimeSerialNumber(), static_cast<const wchar_t*>(combined), 0);
 
             return count;
         });

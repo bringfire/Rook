@@ -6,8 +6,10 @@ import hashlib
 import json
 import os
 import stat
+import time
 import uuid
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -19,6 +21,8 @@ MAX_SESSION_HEADER_BYTES = 64 * 1024
 MAX_ASSOCIATION_BYTES = 64 * 1024
 SUPPORTED_SESSION_HEADER_VERSIONS = frozenset({3})
 ASSOCIATION_SCHEMA_VERSION = 1
+_RECORD_READ_ATTEMPTS = 5
+_RECORD_READ_RETRY_SECONDS = 0.01
 _WINDOWS_ATOMIC_PUBLISH = os.name == "nt"
 
 
@@ -59,6 +63,10 @@ class PublicationAlreadyExists(AcpStorageError):
 
 class AssociationAlreadyExists(AcpStorageError):
     code = "association_already_exists"
+
+
+class DocumentChangeNotSaved(AcpStorageError):
+    code = "document_change_not_saved"
 
 
 @dataclass(frozen=True)
@@ -122,6 +130,15 @@ def _canonical_path(path: Path) -> Path:
 
 def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(str(_canonical_path(left))) == os.path.normcase(str(_canonical_path(right)))
+
+
+def _same_folder(left: Path, right: Path) -> bool:
+    if os.path.normcase(str(left)) == os.path.normcase(str(right)):
+        return True
+    try:
+        return _same_path(left, right)
+    except OSError:  # resolve(strict=False) still raises for some unreachable network drives
+        return False
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -194,16 +211,33 @@ def validate_prime_session_header(
     if not isinstance(stored_cwd, str) or not stored_cwd.strip():
         raise SessionUnavailable("session working directory is invalid")
     stored_path = Path(stored_cwd)
-    if not stored_path.is_absolute() or not _same_path(stored_path, expected_cwd):
+    if not stored_path.is_absolute() or not _same_folder(stored_path, expected_cwd):
         raise SessionUnavailable("session working directory does not match the association")
+    # The expected folder is not resolved: on a share that is gone this takes many seconds.
+    if os.path.normcase(str(stored_path)) != os.path.normcase(str(expected_cwd)):
+        try:
+            stored_path = _canonical_path(stored_path)
+        except OSError:  # unreachable, as in _same_folder
+            pass
     return PrimeSessionHeader(
         version=version,
         session_id=session_id,
-        working_directory=str(_canonical_path(stored_path)),
+        working_directory=str(stored_path),
     )
 
 
 def atomic_publish_noreplace(final_path: Path, payload: bytes) -> None:
+    _atomic_write(final_path, payload, _rename_noreplace)
+
+
+def _rename_noreplace(source: Path, final_path: Path) -> None:
+    try:
+        os.rename(source, final_path)
+    except FileExistsError as exc:
+        raise PublicationAlreadyExists(str(final_path)) from exc
+
+
+def _atomic_write(final_path: Path, payload: bytes, move: Callable[[Path, Path], None]) -> None:
     if not _WINDOWS_ATOMIC_PUBLISH:
         raise PublicationUnsupported("Windows no-replacement publication is required")
     final_path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,10 +252,7 @@ def atomic_publish_noreplace(final_path: Path, payload: bytes) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        try:
-            os.rename(temporary, final_path)
-        except FileExistsError as exc:
-            raise PublicationAlreadyExists(str(final_path)) from exc
+        move(temporary, final_path)
     finally:
         if descriptor is not None:
             os.close(descriptor)
@@ -319,21 +350,18 @@ class AssociationStore:
             requested_initial_reasoning=provisional.requested_initial_reasoning,
             created_at_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         )
-        payload = json.dumps(asdict(association), sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
-            "utf-8"
-        ) + b"\n"
         try:
-            atomic_publish_noreplace(self.paths.conversation_path(association.conversation_id), payload)
+            atomic_publish_noreplace(
+                self.paths.conversation_path(association.conversation_id), _association_bytes(association)
+            )
         except PublicationAlreadyExists as exc:
             raise AssociationAlreadyExists(association.conversation_id) from exc
         return association
 
     def get(self, conversation_id: str) -> ConversationAssociation:
         path = self.paths.conversation_path(conversation_id)
-        if _is_symlink_or_reparse(path):
-            raise SessionUnavailable("association is a reparse point")
         try:
-            raw = path.read_bytes()
+            raw = _read_record(path)
         except OSError as exc:
             raise SessionUnavailable("association is missing") from exc
         if not raw or len(raw) > MAX_ASSOCIATION_BYTES:
@@ -348,6 +376,19 @@ class AssociationStore:
         if not _same_path(Path(association.session_path), self.paths.session_path(conversation_id)):
             raise SessionUnavailable("association session path mismatch")
         return association
+
+    def replace_binding(
+        self,
+        association: ConversationAssociation,
+        binding: RookBinding,
+    ) -> ConversationAssociation:
+        if self.get(association.conversation_id) != association:
+            raise SessionUnavailable("association changed before its binding was replaced")
+        rebound = replace(association, binding=binding)
+        _atomic_write(
+            self.paths.conversation_path(association.conversation_id), _association_bytes(rebound), os.replace
+        )
+        return rebound
 
     def list(self) -> tuple[ConversationAssociation, ...]:
         records = [self.get(path.stem) for path in sorted(self.paths.conversations_root.glob("*.json"))]
@@ -364,6 +405,26 @@ class AssociationStore:
         if not path.is_file() or _is_symlink_or_reparse(path):
             raise SessionUnavailable("association is unavailable")
         return str(self.paths.session_path(conversation_id).resolve(strict=False))
+
+
+def _read_record(path: Path) -> bytes:
+    attempt = 1
+    while True:
+        try:
+            if _is_symlink_or_reparse(path):
+                raise SessionUnavailable("association is a reparse point")
+            return path.read_bytes()
+        except PermissionError:  # another Rook service may be replacing the record just now
+            if attempt == _RECORD_READ_ATTEMPTS:
+                raise
+            attempt += 1
+            time.sleep(_RECORD_READ_RETRY_SECONDS)
+
+
+def _association_bytes(association: ConversationAssociation) -> bytes:
+    return json.dumps(asdict(association), sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
+        "utf-8"
+    ) + b"\n"
 
 
 def _association_from_payload(payload: Any) -> ConversationAssociation:

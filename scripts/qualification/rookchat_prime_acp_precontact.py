@@ -282,15 +282,19 @@ def prepare_slice_b(
         raise QualificationRefused("qualification session path differs")
     session_path = admitted_path
     launch = protocol["launch"]
+    resume_directory = Path(protocol["environment"]["roots"]["projectResume"]).resolve(strict=False)
     if schema_version == 2 and "daemon_socket" in inspect.signature(argv_builder).parameters:
         daemon_socket = protocol["network"]["daemonSocket"]
         product_initial = argv_builder(
             contract, session_path, launch["model"], launch["reasoning"], False, daemon_socket=daemon_socket
         )
-        product_reopen = argv_builder(contract, session_path, None, None, True, daemon_socket=daemon_socket)
+        product_reopen = argv_builder(
+            contract, session_path, None, None, True,
+            working_directory=resume_directory, daemon_socket=daemon_socket,
+        )
     else:
         product_initial = argv_builder(contract, session_path, launch["model"], launch["reasoning"], False)
-        product_reopen = argv_builder(contract, session_path, None, None, True)
+        product_reopen = argv_builder(contract, session_path, None, None, True, working_directory=resume_directory)
     forbidden = set(launch["productionForbiddenArguments"])
     for product_argv in (product_initial, product_reopen):
         if product_argv[0] != str(contract.executable_path):

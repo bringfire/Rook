@@ -2,21 +2,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ntpath
 import os
 import platform
 import sys
 import uuid
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from acp import PROTOCOL_VERSION
-from acp.schema import ImageContentBlock, PromptResponse
+from acp.schema import ImageContentBlock, PromptResponse, TextContentBlock
 
+from rook.agent.chat import acp_conversation
 from rook.agent.chat.acp_client import RookChatAcpClient
 from rook.agent.chat.acp_images import ValidatedImage
 from rook.agent.chat.acp_conversation import (
+    REBOUND_DOCUMENT_NOTICE,
     ActivePromptSupervisor,
     AcpConversationManager,
     CloseResult,
@@ -24,13 +28,22 @@ from rook.agent.chat.acp_conversation import (
     ConversationNotOpen,
     CreateConversationRequest,
     DirectAcpProcessFactory,
+    InvalidPrompt,
     PromptInput,
     PromptResult,
+    ReopenConversationRequest,
 )
 from rook.agent.chat.acp_presentation import PresentationCache, ProjectedEvent, PromptGeneration
 from rook.agent.chat.acp_process import InitializedAcp, RetirementResult
-from rook.agent.chat.acp_storage import AssociationStore, OpenClaim, RookBinding, SessionRecoveryRequired
-from rook.agent.chat.prime_runtime import PrimeLaunchError, PrimeRuntimeContract
+from rook.agent.chat.acp_storage import (
+    AssociationStore,
+    DocumentChangeNotSaved,
+    OpenClaim,
+    RookBinding,
+    SessionRecoveryRequired,
+    SessionUnavailable,
+)
+from rook.agent.chat.prime_runtime import PrimeLaunchError, PrimeRuntimeContract, RuntimeUnavailable
 from rook.runtime_paths import AcpDataPaths, RuntimePaths
 
 
@@ -119,8 +132,8 @@ async def test_other_settings_set_aside_are_named_in_the_chat_and_nothing_starts
     try:
         response = await client.post(
             "/agent/chat/conversations" + route,
-            json={} if reopen else {
-                "profile": binding.profile,
+            json={
+                **({} if reopen else {"profile": binding.profile}),
                 "hostGenerationId": binding.host_generation_id,
                 "documentSerialNumber": binding.rhino_document_serial,
                 "routeProcessId": binding.route_process_id,
@@ -254,6 +267,9 @@ class FakeOwnedProcess:
         self.release_retire.set()
         self.transport_failure = asyncio.Event()
         self.new_session_calls = 0
+        self.mcp_cwd = None
+        self.mcp_env: dict[str, str] = {}
+        self.prompts: list[list] = []
         self.retire_send_close: list[bool] = []
         self.retire_error: Exception | None = None
         self.child_exit_observed = False
@@ -268,11 +284,14 @@ class FakeOwnedProcess:
         await self.release_new_session.wait()
         assert str(Path(cwd).resolve()) == self.association.working_directory
         assert [server.name for server in mcp_servers] == ["rook"]
+        self.mcp_cwd = cwd
+        self.mcp_env = {item.name: item.value for item in mcp_servers[0].env}
         self.new_session_calls += 1
         return self.session_id
 
     async def prompt(self, content_blocks, *, generation, projection) -> PromptResponse:
         self.prompt_count += 1
+        self.prompts.append(list(content_blocks))
         self.prompt_started.set()
         if self.factory.raise_prompt:
             raise ConnectionError("fixture ACP transport failure")
@@ -295,8 +314,8 @@ class FakeOwnedProcess:
             stop_reason = "cancelled" if cancel_wait in done else self.factory.stop_reason
         else:
             stop_reason = self.factory.stop_reason
-        if self.factory.materialize:
-            path = Path(self.association.session_path)
+        path = Path(self.association.session_path)
+        if self.factory.materialize and not path.exists():  # Prime never rewrites the header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
                 json.dumps(
@@ -404,6 +423,15 @@ def _binding() -> RookBinding:
     )
 
 
+def _reopen(binding: RookBinding = _binding(), folder: str | None = None) -> ReopenConversationRequest:
+    return ReopenConversationRequest(
+        host_generation_id=binding.host_generation_id,
+        rhino_document_serial=binding.rhino_document_serial,
+        route_process_id=binding.route_process_id,
+        saved_document_directory=folder,
+    )
+
+
 def _manager(tmp_path: Path, *, factory: FakeProcessFactory | None = None):
     paths = _paths(tmp_path)
     store = AssociationStore(paths)
@@ -441,7 +469,7 @@ async def test_task7_idle_snapshot_reaches_next_prompt_without_durable_settings(
         history = PresentationCache(paths.presentation_path(view.conversation_id)).load()
         assert "effectiveSettings" not in json.dumps(history.turns)
         await manager.close(view.conversation_id)
-        reopened = await manager.reopen(view.conversation_id)
+        reopened = await manager.reopen(view.conversation_id, _reopen())
         assert reopened.effective_settings == dict.fromkeys(latest)
     finally:
         await manager.shutdown()
@@ -743,7 +771,7 @@ async def test_cancelled_resident_publication_retires_exact_process(
     task = asyncio.create_task(
         manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
         if operation == "create"
-        else manager.reopen(conversation_id)
+        else manager.reopen(conversation_id, _reopen())
     )
     await factory.process_created.wait()
     process = factory.processes[-1]
@@ -882,7 +910,7 @@ async def test_reopen_uses_fresh_acp_session_without_prompt(tmp_path: Path):
     factory.processes[0].client.observe_prime_meta({"goal": {"status": "active"}})
     await manager.close(view.conversation_id)
 
-    reopened = await manager.reopen(view.conversation_id)
+    reopened = await manager.reopen(view.conversation_id, _reopen())
 
     assert reopened.durable
     assert factory.processes[-1].session_id != original_session
@@ -890,34 +918,6 @@ async def test_reopen_uses_fresh_acp_session_without_prompt(tmp_path: Path):
     assert manager.goal_projection(view.conversation_id) is None
     assert catalog.latest_calls == 1
     assert store.get(view.conversation_id).runtime_id == catalog.contract.runtime_id
-
-
-@pytest.mark.asyncio
-async def test_missing_reopen_working_directory_refuses_before_launch_and_releases_claim(tmp_path: Path):
-    manager, _, _, _, paths = _manager(tmp_path)
-    saved = tmp_path / "saved"
-    saved.mkdir()
-    view = await manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
-    prompt = await manager.start_prompt(view.conversation_id, PromptInput("first", ()), NullSink())
-    await prompt.result_task
-    await manager.close(view.conversation_id)
-    saved.rmdir()
-
-    replacement_factory = FakeProcessFactory()
-    replacement = AcpConversationManager(
-        AssociationStore(paths),
-        FakeRuntimeCatalog(_contract(tmp_path)),
-        replacement_factory,
-        PresentationCache(paths.presentation_root),
-    )
-    with pytest.raises(Exception, match="working_directory_unavailable"):
-        await replacement.reopen(view.conversation_id)
-    assert replacement_factory.launch_count == 0
-
-    saved.mkdir()
-    await replacement.reopen(view.conversation_id)
-    assert replacement_factory.launch_count == 1
-    await replacement.close(view.conversation_id)
 
 
 @pytest.mark.asyncio
@@ -950,7 +950,7 @@ async def test_reopen_claim_precedes_authoritative_revalidation_and_launch(tmp_p
         tracking_factory,
         PresentationCache(paths.presentation_root),
     )
-    await reopened.reopen(view.conversation_id)
+    await reopened.reopen(view.conversation_id, _reopen())
     assert events[:4] == ["locate", "get", "locate", "runtime"]
     assert events[-1] == "launch"
     await reopened.close(view.conversation_id)
@@ -970,7 +970,7 @@ async def test_prepared_launch_carries_association_cwd_through_real_sdk(tmp_path
     # Replace only the executable behavior; retain factory -> prepared launch -> SDK subprocess.
     argv = (sys.executable, "-I", "-c",
             f"from pathlib import Path; Path({str(output)!r}).write_text(str(Path.cwd()), encoding='utf-8')")
-    monkeypatch.setattr("rook.agent.chat.acp_conversation.build_prime_argv", lambda *_: argv)
+    monkeypatch.setattr("rook.agent.chat.acp_conversation.build_prime_argv", lambda *_, **__: argv)
     prepared = DirectAcpProcessFactory({"PATH": str(Path(sys.executable).parent),
         "ROOK_DATA_DIR": str(tmp_path / "data")}).prepare(contract, provisional, reopen)
     claim = OpenClaim.acquire(paths.claims_root, provisional.session_path)
@@ -982,6 +982,40 @@ async def test_prepared_launch_carries_association_cwd_through_real_sdk(tmp_path
         result = await process.retire(send_close=False)
         assert result.child_exit_observed
         assert not claim.path.exists()
+
+
+@pytest.mark.asyncio
+async def test_v2_prepared_reopen_names_the_association_folder(tmp_path: Path, monkeypatch):
+    from .test_chat_prime_runtime import _v2_contract
+
+    contract = _v2_contract(tmp_path, {})
+    paths = _paths(tmp_path)
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    provisional = AssociationStore(paths).reserve_provisional(
+        binding=_binding(), runtime_id=contract.runtime_id, working_directory=saved,
+        requested_model=None, requested_reasoning=None)
+
+    async def ensure_running(_contract):
+        return SimpleNamespace(daemon_socket="fixture", daemon_state_dir=tmp_path / "state",
+                               daemon_cache_dir=tmp_path / "cache", generation_id=1)
+
+    observed = {}
+
+    async def fake_start(launch, received_claim, *, launch_generation):
+        observed["argv"] = launch.argv
+        received_claim.release_no_child_created()
+        return object()
+
+    monkeypatch.setattr("rook.agent.chat.acp_conversation.OwnedAcpProcess.start", fake_start)
+    factory = DirectAcpProcessFactory(
+        {"PATH": "C:/approved"},
+        daemon_manager=SimpleNamespace(data_root=tmp_path / "data", ensure_running=ensure_running))
+    claim = OpenClaim.acquire(paths.claims_root, provisional.session_path)
+    await factory.prepare(contract, provisional, True).start(claim, launch_generation=2)
+
+    argv = observed["argv"]
+    assert argv[argv.index("--cwd") + 1] == provisional.working_directory
 
 
 @pytest.mark.asyncio
@@ -1020,6 +1054,7 @@ async def test_direct_factory_reopen_drops_creation_time_model_overrides(tmp_pat
     await prepared.start(claim, launch_generation=2)
     assert "--model" not in observed["argv"]
     assert "--thinking" not in observed["argv"]
+    assert observed["argv"][observed["argv"].index("--cwd") + 1] == provisional.working_directory
     environment = observed["environment"]
     assert not any(value == "must-not-reach-child" for value in environment.values())
     assert environment == {
@@ -1259,7 +1294,7 @@ async def test_settled_error_outcome_does_not_masquerade_as_transport_uncertaint
 
 
 @pytest.mark.asyncio
-async def test_target_unavailability_does_not_block_reopen_or_change_binding(tmp_path: Path):
+async def test_target_unavailability_does_not_block_reopen_and_binds_the_requested_document(tmp_path: Path):
     manager, _, _, _, paths = _manager(tmp_path)
     saved = tmp_path / "saved"
     saved.mkdir()
@@ -1268,16 +1303,25 @@ async def test_target_unavailability_does_not_block_reopen_or_change_binding(tmp
     await first.result_task
     await manager.close(view.conversation_id)
     factory = FakeProcessFactory()
+    asked = []
+
+    def unavailable(binding):
+        asked.append(binding)
+        return False
+
     reopened_manager = AcpConversationManager(
         AssociationStore(paths),
         FakeRuntimeCatalog(_contract(tmp_path)),
         factory,
         PresentationCache(paths.presentation_root),
-        target_available=lambda _binding: False,
+        target_available=unavailable,
     )
-    reopened = await reopened_manager.reopen(view.conversation_id)
-    assert not reopened.target_available
-    assert factory.processes[0].association.binding == _binding()
+    requested = replace(_binding(), rhino_document_serial=18)
+    reopened = await reopened_manager.reopen(view.conversation_id, _reopen(requested))
+    assert reopened.target_available is False
+    assert asked == [requested]
+    assert factory.processes[0].association.binding == requested
+    assert factory.processes[0].mcp_env["ROOK_MCP_TARGET_DOCUMENT_SERIAL_NUMBER"] == "18"
     await reopened_manager.close(view.conversation_id)
 
 
@@ -1701,7 +1745,7 @@ async def test_shutdown_waits_for_inflight_create_and_reopen_before_daemon_shutd
         target_available=lambda _binding: True,
         daemon_manager=FakeDaemonManager(),
     )
-    reopen_task = asyncio.create_task(reopen_mgr2.reopen(view.conversation_id))
+    reopen_task = asyncio.create_task(reopen_mgr2.reopen(view.conversation_id, _reopen()))
     await asyncio.wait_for(reopen_factory.process_created.wait(), timeout=2.0)
     proc2 = reopen_factory.processes[0]
     orig_retire2 = proc2.retire
@@ -1724,3 +1768,734 @@ async def test_shutdown_waits_for_inflight_create_and_reopen_before_daemon_shutd
         await reopen_task
     await asyncio.wait_for(shutdown_task2, timeout=2.0)
     assert events == ["retire_True", "daemon_shutdown"]
+
+
+NOTICE_TEXT = (
+    "[Notice from Rook, not written by the user] This conversation is now connected to another Rhino document "
+    "than before, or to the same file after it was closed and opened again. Objects, layers, Grasshopper "
+    "components and undo steps from earlier in this conversation may not be in it. Before you answer or change "
+    "anything, read the current document with rhino_document and rhino_objects, and the Grasshopper canvas with "
+    "gh_snapshot if you worked on one."
+)
+OTHER_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+BINDING_B = replace(_binding(), rhino_document_serial=18)
+
+
+def _open_process(manager, conversation_id: str) -> FakeOwnedProcess:
+    return manager._resident[conversation_id].process
+
+
+async def _prompt(manager, conversation_id: str, text: str, images=()) -> PromptResult:
+    supervisor = await manager.start_prompt(conversation_id, PromptInput(text, images), NullSink())
+    return await supervisor.result_task
+
+
+async def _sent_texts(manager, conversation_id: str, text: str) -> list[str]:
+    process = _open_process(manager, conversation_id)
+    await _prompt(manager, conversation_id, text)
+    return [block.text for block in process.prompts[-1]]
+
+
+async def _used_in_a(tmp_path: Path) -> SimpleNamespace:
+    """A closed conversation that completed one prompt in document A, saved in folder_a."""
+    folder_a = tmp_path / "folder-a"
+    folder_b = tmp_path / "folder-b"
+    folder_a.mkdir()
+    folder_b.mkdir()
+    manager, store, _, factory, paths = _manager(tmp_path)
+    view = await manager.create(CreateConversationRequest(_binding(), str(folder_a), None, None))
+    assert await _sent_texts(manager, view.conversation_id, "first") == ["first"]
+    await manager.close(view.conversation_id)
+    return SimpleNamespace(
+        manager=manager,
+        store=store,
+        factory=factory,
+        paths=paths,
+        cid=view.conversation_id,
+        folder_a=folder_a,
+        folder_b=folder_b,
+        notice=paths.notice_path(view.conversation_id),
+    )
+
+
+async def _unconfirmed_retire(*, send_close=True, release_claim=True) -> RetirementResult:
+    """The shipped runtime when it cannot confirm that its worker ended: the claim stays."""
+    del send_close, release_claim
+    return RetirementResult(
+        clean=False,
+        child_exit_observed=True,
+        stderr_total_bytes=0,
+        stderr_truncated=False,
+        stderr_failure_code=None,
+        worker_exit_confirmed=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_same_document_is_no_change(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    view = await used.manager.reopen(used.cid, _reopen())
+    assert view.document_changed is False
+    assert await _sent_texts(used.manager, used.cid, "hi") == ["hi"]
+    assert used.store.get(used.cid).binding == _binding()
+    assert not used.notice.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"rhino_document_serial": 18},  # closed and opened again
+        {"host_generation_id": OTHER_UUID, "route_process_id": 77},  # Rhino restarted, same serial
+    ],
+)
+async def test_another_document_is_bound_and_the_model_is_told_once(tmp_path: Path, change):
+    used = await _used_in_a(tmp_path)
+    manager, store, paths, cid = used.manager, used.store, used.paths, used.cid
+    new = replace(_binding(), **change)
+
+    view = await manager.reopen(cid, _reopen(new, folder=str(used.folder_b)))
+
+    assert view.document_changed is True
+    process = used.factory.processes[-1]
+    assert process.mcp_env["ROOK_MCP_TARGET_DOCUMENT_SERIAL_NUMBER"] == str(new.rhino_document_serial)
+    assert process.mcp_env["ROOK_MCP_TARGET_HOST_GENERATION_ID"] == new.host_generation_id
+    assert process.mcp_env["ROOK_MCP_TARGET_PROCESS_ID"] == str(new.route_process_id)
+    assert process.mcp_env["ROOK_MCP_TOOL_PROFILE"] == _binding().profile
+    assert Path(process.mcp_cwd) == used.folder_b.resolve() == Path(process.association.working_directory)
+    assert store.get(cid).binding == _binding() and not used.notice.exists()  # nothing written yet
+    assert await _sent_texts(manager, cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert store.get(cid).binding == new and not used.notice.exists()
+    assert store.get(cid).working_directory == str(used.folder_a.resolve())  # Prime's own record of the session
+    assert await _sent_texts(manager, cid, "again") == ["again"]
+    assert NOTICE_TEXT == REBOUND_DOCUMENT_NOTICE
+    assert "Notice from Rook" not in json.dumps(PresentationCache(paths.presentation_path(cid)).load().turns)
+
+
+@pytest.mark.asyncio
+async def test_another_document_keeps_the_stored_profile(tmp_path: Path):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    manager, store, _, factory, _ = _manager(tmp_path)
+    readonly = replace(_binding(), profile="readonly")
+    view = await manager.create(CreateConversationRequest(readonly, str(folder), None, None))
+    await _prompt(manager, view.conversation_id, "first")
+    await manager.close(view.conversation_id)
+
+    await manager.reopen(view.conversation_id, _reopen(BINDING_B))
+    await _prompt(manager, view.conversation_id, "hi")
+
+    assert factory.processes[-1].mcp_env["ROOK_MCP_TOOL_PROFILE"] == "readonly"
+    assert store.get(view.conversation_id).binding == replace(BINDING_B, profile="readonly")
+
+
+@pytest.mark.asyncio
+async def test_another_serial_in_the_same_folder_is_another_document(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    view = await used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_a)))
+    process = used.factory.processes[-1]
+    assert view.document_changed is True
+    assert Path(process.mcp_cwd) == used.folder_a.resolve()
+    assert process.mcp_env["ROOK_MCP_TARGET_DOCUMENT_SERIAL_NUMBER"] == "18"
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", ["folder-b", "missing", "none", "relative", "file"])
+async def test_reopening_does_not_need_the_stored_folder(tmp_path: Path, monkeypatch, requested):
+    used = await _used_in_a(tmp_path)
+    used.folder_a.rmdir()
+    (tmp_path / "file.3dm").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    folder = {
+        "folder-b": str(used.folder_b),
+        "missing": str(tmp_path / "missing"),
+        "none": None,
+        "relative": "folder-b",
+        "file": str(tmp_path / "file.3dm"),
+    }[requested]
+    launches = used.factory.launch_count
+
+    await used.manager.reopen(used.cid, _reopen(BINDING_B, folder=folder))
+
+    assert used.factory.launch_count == launches + 1
+    expected = used.folder_b if requested == "folder-b" else used.paths.workspace_path(used.cid)
+    assert expected.is_dir()
+    process = used.factory.processes[-1]
+    assert Path(process.mcp_cwd) == expected.resolve() == Path(process.association.working_directory)
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("winerror", [64, 1231, 1326])
+async def test_an_unreachable_folder_opens_in_the_workspace(tmp_path: Path, monkeypatch, winerror):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    finalpath = ntpath._getfinalpathname
+
+    def unreachable(path):
+        if str(path).lower() == str(used.folder_a).lower():
+            raise OSError(22, "injected", str(path), winerror)
+        return finalpath(path)
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", unreachable)
+    with pytest.raises(OSError):
+        used.folder_a.resolve()
+
+    view = await used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_a)))
+
+    assert view.document_changed is True
+    assert used.factory.launch_count == launches + 1
+    workspace = used.paths.workspace_path(used.cid)
+    assert Path(used.factory.processes[-1].mcp_cwd) == workspace.resolve()
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason", ["cancelled", "max_tokens"])
+async def test_a_first_prompt_that_does_not_end_normally_keeps_the_notice_due(tmp_path: Path, stop_reason):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    used.factory.stop_reason = stop_reason
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+    used.factory.stop_reason = "end_turn"
+    assert await _sent_texts(used.manager, used.cid, "again") == [REBOUND_DOCUMENT_NOTICE, "again"]
+    assert not used.notice.exists()
+    assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+async def test_a_binding_that_cannot_be_saved_leaves_the_notice_for_the_next_opening(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+
+    def fail(*_args):
+        raise PermissionError("injected")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(used.store, "replace_binding", fail)
+        result = await _prompt(used.manager, used.cid, "hi")
+        assert await _sent_texts(used.manager, used.cid, "same opening") == [REBOUND_DOCUMENT_NOTICE, "same opening"]
+    assert result.outcome == "settled"
+    turns = PresentationCache(used.paths.presentation_path(used.cid)).load().turns
+    assert [(turn["userText"], turn["assistantText"]) for turn in turns] == [
+        ("first", "answer"), ("hi", "answer"), ("same opening", "answer")
+    ]
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+    await used.manager.close(used.cid)
+    view = await used.manager.reopen(used.cid, _reopen())
+    assert view.document_changed is True
+    assert await _sent_texts(used.manager, used.cid, "back") == [REBOUND_DOCUMENT_NOTICE, "back"]
+    assert not used.notice.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_cannot_be_deleted_gives_both_notices_once_more(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    unlink = Path.unlink
+
+    def fail(path, *args, **kwargs):
+        if path == used.notice:
+            raise PermissionError("injected")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail)
+        result = await _prompt(used.manager, used.cid, "hi")
+        assert await _sent_texts(used.manager, used.cid, "same opening") == [REBOUND_DOCUMENT_NOTICE, "same opening"]
+    assert result.outcome == "settled"
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == BINDING_B
+
+    await used.manager.close(used.cid)
+    assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
+    assert await _sent_texts(used.manager, used.cid, "once more") == [REBOUND_DOCUMENT_NOTICE, "once more"]
+    assert not used.notice.exists()
+    await used.manager.close(used.cid)
+    assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_prompt_in_b_is_still_a_change_back_in_a(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    used.factory.stop_reason = "cancelled"
+    await _prompt(used.manager, used.cid, "hi")
+    await used.manager.close(used.cid)
+
+    used.factory.stop_reason = "end_turn"
+    view = await used.manager.reopen(used.cid, _reopen())
+    assert view.document_changed is True
+    assert await _sent_texts(used.manager, used.cid, "back") == [REBOUND_DOCUMENT_NOTICE, "back"]
+    assert used.store.get(used.cid).binding == _binding()
+    assert not used.notice.exists()
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_sent_when_the_marker_cannot_be_written(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    process = _open_process(used.manager, used.cid)
+    used.store.paths = replace(used.paths, conversations_root=tmp_path / "gone")
+
+    with pytest.raises(DocumentChangeNotSaved, match="document_change_not_saved"):
+        await used.manager.start_prompt(used.cid, PromptInput("hi", ()), NullSink())
+    assert process.prompts == []
+    assert used.manager._resident[used.cid].active_prompt is None
+
+    used.store.paths = used.paths
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/goal resume",
+        "/compact",
+        "/goal",
+        "/goal Build a tower",
+        "/goal clear now",
+        "/goal CLEAR",
+        "/goal  clear",
+        "/goal clear\n",  # ordinary text for Prime 0.8.1
+        "/goal clear\x1f",  # a new goal for Prime 0.10.8, although str.rstrip() would remove it
+    ],
+)
+async def test_a_command_is_refused_until_the_model_was_told(tmp_path: Path, command: str):
+    """With the notice in front Prime would take it as ordinary text; without it, '/goal resume' would start work."""
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    process = _open_process(used.manager, used.cid)
+
+    with pytest.raises(InvalidPrompt) as refused:
+        await used.manager.start_prompt(used.cid, PromptInput(command, ()), NullSink())
+    assert str(refused.value) == (
+        "This conversation now works in another document. Send a normal message first, "
+        "so that Prime is told; then repeat the command. To drop an unfinished goal, send /goal clear now: "
+        "a normal message would continue it."
+    )
+    assert process.prompts == [] and not used.notice.exists()
+    assert used.manager._resident[used.cid].active_prompt is None
+    assert used.store.get(used.cid).binding == _binding()
+
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert await _sent_texts(used.manager, used.cid, command) == [command]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/goal clear", "/goal stop", "/goal pause", "/goal clear \t"])
+async def test_an_old_goal_can_be_stopped_before_the_model_is_told(tmp_path: Path, command: str):
+    """The first ordinary message would continue it."""
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+
+    assert await _sent_texts(used.manager, used.cid, command) == [command]
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert not used.notice.exists()
+    assert used.store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_binding", [_binding(), BINDING_B])
+async def test_the_notice_stays_due_when_only_a_goal_was_dropped(tmp_path: Path, next_binding: RookBinding):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    await _prompt(used.manager, used.cid, "/goal clear")
+    await used.manager.close(used.cid)
+
+    assert (await used.manager.reopen(used.cid, _reopen(next_binding))).document_changed is True
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+
+
+@pytest.mark.asyncio
+async def test_a_goal_command_with_an_image_is_refused_until_the_model_was_told(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    used.factory.image_supported = True
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    image = ValidatedImage(
+        file_name="one.png",
+        mime_type="image/png",
+        binary_bytes=8,
+        width=1,
+        height=1,
+        sha256="A" * 64,
+        acp_block=ImageContentBlock(type="image", data="iVBORw0KGgo=", mime_type="image/png"),
+    )
+    with pytest.raises(InvalidPrompt):
+        await _prompt(used.manager, used.cid, "/goal clear", (image,))
+    assert _open_process(used.manager, used.cid).prompts == []
+
+
+@pytest.mark.asyncio
+async def test_only_a_slash_at_the_very_start_makes_a_command(tmp_path: Path):
+    """Measured with Prime 0.10.8: after any leading white space the text goes to the model."""
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    assert await _sent_texts(used.manager, used.cid, " /goal resume") == [REBOUND_DOCUMENT_NOTICE, " /goal resume"]
+
+
+def _blocked_check(monkeypatch, which: str) -> SimpleNamespace:
+    """One of the two folder checks of a reopening waits, like one on a share that does not answer."""
+    state = SimpleNamespace(entered=threading.Event(), answer=threading.Event(), answered=[])
+
+    def wait() -> None:
+        state.entered.set()
+        state.answered.append(state.answer.wait(5))
+
+    if which == "saved folder":
+        check = AcpConversationManager._saved_working_directory
+
+        def blocked(value):
+            wait()
+            return check(value)
+
+        monkeypatch.setattr(AcpConversationManager, "_saved_working_directory", staticmethod(blocked))
+    else:
+        validate = acp_conversation.validate_prime_session_header
+
+        def blocked_validate(path, *, expected_id, **kwargs):
+            if expected_id is not None:  # not for the first prompt of another conversation
+                wait()
+            return validate(path, expected_id=expected_id, **kwargs)
+
+        monkeypatch.setattr(acp_conversation, "validate_prime_session_header", blocked_validate)
+    return state
+
+
+CHECKS = pytest.mark.parametrize("which", ["saved folder", "session header"])
+
+
+@pytest.mark.asyncio
+@CHECKS
+async def test_other_conversations_go_on_while_a_reopened_one_is_checked(tmp_path: Path, monkeypatch, which):
+    used = await _used_in_a(tmp_path)
+    other = (await used.manager.create(CreateConversationRequest(_binding(), None, None, None))).conversation_id
+    check = _blocked_check(monkeypatch, which)
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
+    try:
+        assert await asyncio.to_thread(check.entered.wait, 5)
+        assert await _sent_texts(used.manager, other, "hi") == ["hi"]
+        assert check.answered == [] and not reopening.done()
+    finally:
+        check.answer.set()
+    assert (await reopening).document_changed is True
+    assert Path(_open_process(used.manager, used.cid).mcp_cwd) == used.folder_b.resolve()
+
+
+@pytest.mark.asyncio
+@CHECKS
+async def test_a_reopening_cancelled_while_it_is_checked_frees_the_conversation(tmp_path: Path, monkeypatch, which):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    check = _blocked_check(monkeypatch, which)
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
+    try:
+        assert await asyncio.to_thread(check.entered.wait, 5)
+        assert list(used.paths.claims_root.iterdir()) != []
+        reopening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reopening
+        assert check.answered == []  # still waiting
+        assert list(used.paths.claims_root.iterdir()) == []
+    finally:
+        check.answer.set()
+    assert used.factory.launch_count == launches
+    assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
+
+
+@pytest.mark.asyncio
+@CHECKS
+async def test_shutdown_does_not_wait_for_the_check_of_a_reopening(tmp_path: Path, monkeypatch, which):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    check = _blocked_check(monkeypatch, which)
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b))))
+    try:
+        assert await asyncio.to_thread(check.entered.wait, 5)
+        assert list(used.paths.claims_root.iterdir()) != []
+        await asyncio.wait_for(used.manager.shutdown(), timeout=2)
+        assert check.answered == []  # still waiting
+        assert list(used.paths.claims_root.iterdir()) == []
+        with pytest.raises(RuntimeUnavailable, match="shutting down"):
+            await reopening
+    finally:
+        check.answer.set()
+    await asyncio.get_running_loop().shutdown_default_executor()  # the check has ended
+    assert used.factory.launch_count == launches
+    assert not used.paths.workspace_path(used.cid).exists()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_until_a_reopening_past_its_checks_has_freed_the_claim(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    launches = used.factory.launch_count
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def available(_binding) -> bool:
+        asked.set()
+        await answer.wait()
+        return True
+
+    used.manager._target_available = available
+    reopening = asyncio.create_task(used.manager.reopen(used.cid, _reopen(BINDING_B)))
+    await asyncio.wait_for(asked.wait(), timeout=2)
+    shutdown = asyncio.create_task(used.manager.shutdown())
+    await asyncio.sleep(0.05)
+    assert not shutdown.done()
+    answer.set()
+    await asyncio.wait_for(shutdown, timeout=2)
+    assert list(used.paths.claims_root.iterdir()) == []
+    assert used.factory.launch_count == launches
+    with pytest.raises(RuntimeUnavailable, match="shutting down"):
+        await reopening
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_outlives_its_reopening_does_not_bring_a_deleted_folder_back(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    with monkeypatch.context() as patch:
+        check = _blocked_check(patch, "saved folder")
+        reopening = asyncio.create_task(
+            used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(tmp_path / "missing")))
+        )
+        assert await asyncio.to_thread(check.entered.wait, 5)
+    try:
+        reopening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reopening
+        assert (await used.manager.delete(used.cid)).artifacts_removed
+        assert check.answered == []  # still waiting
+    finally:
+        check.answer.set()
+    await asyncio.get_running_loop().shutdown_default_executor()  # the check has ended
+    assert check.answered == [True]
+    assert not used.paths.workspace_path(used.cid).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_transport_failure_in_the_first_prompt_keeps_marker_and_claim(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    _open_process(used.manager, used.cid).retire = _unconfirmed_retire
+    used.factory.raise_prompt = True
+    assert (await _prompt(used.manager, used.cid, "hi")).outcome == "error"
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+    with pytest.raises(SessionRecoveryRequired):
+        await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    (claim,) = used.paths.claims_root.glob("*.open.claim")
+    claim.unlink()
+    used.factory.raise_prompt = False
+    assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
+    assert await _sent_texts(used.manager, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+
+
+async def _blocked_first_prompt_in_b(used: SimpleNamespace, *, ends: str) -> ActivePromptSupervisor:
+    """`ends`: how Prime answers once it is asked to cancel."""
+    used.factory.block_prompt = True
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    process = _open_process(used.manager, used.cid)
+    if ends == "end_turn":
+
+        async def finish_normally():
+            process.release_prompt.set()
+
+        process.cancel = finish_normally
+    supervisor = await used.manager.start_prompt(used.cid, PromptInput("hi", ()), NullSink())
+    await process.prompt_started.wait()
+    return supervisor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["cancelled", "end_turn"])
+@pytest.mark.parametrize("operation", ["close", "shutdown", "daemon_exit"])
+async def test_closing_during_the_first_prompt_keeps_the_notice_for_the_next_opening(tmp_path: Path, operation, ends):
+    used = await _used_in_a(tmp_path)
+    supervisor = await _blocked_first_prompt_in_b(used, ends=ends)
+
+    if operation == "close":
+        await used.manager.close(used.cid)
+    elif operation == "shutdown":
+        await used.manager.shutdown()
+    else:
+        from rook.agent.chat.acp_process import PrimeLaunch
+
+        _open_process(used.manager, used.cid).launch = PrimeLaunch(
+            argv=(), environment={}, cwd=tmp_path, schema_version=2, daemon_generation_id=10
+        )
+        await used.manager._handle_daemon_exit(SimpleNamespace(generation_id=10))
+
+    result = await supervisor.result_task
+    assert result.outcome == ("settled" if ends == "end_turn" else "cancelled")
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+    later, store, _, _, _ = _manager(tmp_path)
+    if operation == "daemon_exit":
+        with pytest.raises(SessionRecoveryRequired):
+            await later.reopen(used.cid, _reopen(BINDING_B))
+        (claim,) = used.paths.claims_root.glob("*.open.claim")
+        claim.unlink()
+    assert (await later.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
+    assert await _sent_texts(later, used.cid, "hi") == [REBOUND_DOCUMENT_NOTICE, "hi"]
+    assert store.get(used.cid).binding == BINDING_B
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_overtakes_the_settlement_leaves_the_binding_alone(tmp_path: Path, monkeypatch):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    answered = asyncio.Event()
+    publish = PresentationCache.publish
+
+    def published(*args, **kwargs):
+        answered.set()
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(PresentationCache, "publish", published)
+    supervisor = await used.manager.start_prompt(used.cid, PromptInput("hi", ()), NullSink())
+    lock = used.manager._admission_lock
+    await lock.acquire()
+    close = asyncio.create_task(used.manager.close(used.cid))  # first in line for the lock
+    await answered.wait()
+    lock.release()
+
+    await asyncio.wait_for(close, timeout=5)
+    assert (await supervisor.result_task).outcome == "settled"
+    assert used.notice.exists()
+    assert used.store.get(used.cid).binding == _binding()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["cancelled", "end_turn"])
+async def test_delete_during_the_first_prompt_removes_record_and_marker(tmp_path: Path, ends):
+    used = await _used_in_a(tmp_path)
+    supervisor = await _blocked_first_prompt_in_b(used, ends=ends)
+    assert used.notice.exists()
+
+    result = await used.manager.delete(used.cid)
+
+    assert result.association_removed and result.artifacts_removed
+    await supervisor.result_task
+    assert not used.paths.conversation_path(used.cid).exists()
+    assert not used.notice.exists()
+    assert not used.paths.workspace_path(used.cid).exists()
+    assert not list(used.paths.claims_root.glob("*.open.claim"))
+
+
+@pytest.mark.asyncio
+async def test_delete_without_worker_exit_confirmation_keeps_record_marker_and_claim(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    supervisor = await _blocked_first_prompt_in_b(used, ends="cancelled")
+    _open_process(used.manager, used.cid).retire = _unconfirmed_retire
+
+    with pytest.raises(SessionRecoveryRequired):
+        await used.manager.delete(used.cid)
+
+    await supervisor.result_task
+    assert used.store.get(used.cid).binding == _binding()
+    assert used.notice.exists()
+    assert list(used.paths.claims_root.glob("*.open.claim"))
+
+
+@pytest.mark.asyncio
+async def test_b_without_a_prompt_leaves_no_trace_back_in_a(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    assert (await used.manager.reopen(used.cid, _reopen(BINDING_B))).document_changed is True
+    await used.manager.close(used.cid)
+    assert (await used.manager.reopen(used.cid, _reopen())).document_changed is False
+    assert await _sent_texts(used.manager, used.cid, "hi") == ["hi"]
+
+
+@pytest.mark.asyncio
+async def test_reopening_an_open_conversation_changes_nothing(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen())
+    resident = used.manager._resident[used.cid]
+    record = used.paths.conversation_path(used.cid).read_bytes()
+
+    with pytest.raises(SessionRecoveryRequired):
+        await used.manager.reopen(used.cid, _reopen(BINDING_B))
+
+    assert used.manager._resident[used.cid] is resident
+    assert resident.binding == _binding()
+    assert resident.notice_due is False
+    assert used.paths.conversation_path(used.cid).read_bytes() == record
+    assert not used.notice.exists()
+
+
+@pytest.mark.asyncio
+async def test_images_follow_the_notice_and_the_text(tmp_path: Path):
+    used = await _used_in_a(tmp_path)
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    image = ValidatedImage(
+        file_name="one.png",
+        mime_type="image/png",
+        binary_bytes=8,
+        width=1,
+        height=1,
+        sha256="A" * 64,
+        acp_block=ImageContentBlock(type="image", data="iVBORw0KGgo=", mime_type="image/png"),
+    )
+    await _prompt(used.manager, used.cid, "inspect", (image,))
+    assert _open_process(used.manager, used.cid).prompts == [[
+        TextContentBlock(type="text", text=REBOUND_DOCUMENT_NOTICE),
+        TextContentBlock(type="text", text="inspect"),
+        image.acp_block,
+    ]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["id", "cwd"])
+async def test_a_session_file_of_another_conversation_is_refused_before_launch(tmp_path: Path, field):
+    used = await _used_in_a(tmp_path)
+    session = used.paths.session_path(used.cid)
+    header = json.loads(session.read_text(encoding="utf-8"))
+    header[field] = "another-session" if field == "id" else str(used.folder_b)
+    session.write_text(json.dumps(header) + "\n", encoding="utf-8")
+    launches = used.factory.launch_count
+
+    with pytest.raises(SessionUnavailable):
+        await used.manager.reopen(used.cid, _reopen(BINDING_B, folder=str(used.folder_b)))
+
+    assert used.factory.launch_count == launches
+    assert not list(used.paths.claims_root.glob("*.open.claim"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed_first", [False, True])
+@pytest.mark.parametrize("stop_reason", ["end_turn", "cancelled"])
+async def test_delete_removes_marker_and_workspace_but_not_the_document_folder(
+    tmp_path: Path, stop_reason, closed_first
+):
+    used = await _used_in_a(tmp_path)
+    (used.folder_a / "model.3dm").write_bytes(b"user file")
+    await used.manager.reopen(used.cid, _reopen(BINDING_B))
+    workspace = used.paths.workspace_path(used.cid)
+    (workspace / "made-by-prime.txt").write_text("x", encoding="utf-8")
+    used.factory.stop_reason = stop_reason
+    await _prompt(used.manager, used.cid, "hi")
+    assert used.notice.exists() is (stop_reason == "cancelled")
+    if closed_first:
+        await used.manager.close(used.cid)
+
+    result = await used.manager.delete(used.cid)
+
+    assert result.association_removed and result.artifacts_removed
+    assert not used.paths.conversation_path(used.cid).exists()
+    assert not used.notice.exists()
+    assert not workspace.exists()
+    assert (used.folder_a / "model.3dm").read_bytes() == b"user file"

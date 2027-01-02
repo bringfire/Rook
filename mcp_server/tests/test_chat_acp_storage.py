@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import subprocess
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -359,3 +361,177 @@ def test_provisional_reservation_refuses_owned_path_collisions(
             requested_model=None,
             requested_reasoning=None,
         )
+
+
+@pytest.fixture
+def published(paths: AcpDataPaths, binding: RookBinding, tmp_path: Path):
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    store = AssociationStore(paths)
+    provisional = store.reserve_provisional(
+        binding=binding,
+        runtime_id="prime-runtime-1",
+        working_directory=cwd,
+        requested_model="anthropic/claude-x",
+        requested_reasoning="high",
+    )
+    return store.publish(provisional, PrimeSessionHeader(3, "durable-prime-id", str(cwd)))
+
+
+def test_replace_binding_changes_only_the_binding(paths: AcpDataPaths, published, binding: RookBinding) -> None:
+    store = AssociationStore(paths)
+    new = replace(binding, rhino_document_serial=18, route_process_id=77)
+
+    returned = store.replace_binding(published, new)
+
+    assert returned == replace(published, binding=new)
+    assert store.get(published.conversation_id) == returned
+    assert [path.name for path in paths.conversations_root.iterdir()] == [f"{published.conversation_id}.json"]
+
+
+def test_replace_binding_refuses_a_record_that_changed(paths: AcpDataPaths, published, binding: RookBinding) -> None:
+    store = AssociationStore(paths)
+    current = store.replace_binding(published, replace(binding, rhino_document_serial=18))
+
+    with pytest.raises(SessionUnavailable):
+        store.replace_binding(published, replace(binding, rhino_document_serial=19))
+
+    assert store.get(published.conversation_id) == current
+
+
+def test_failed_replace_binding_keeps_the_record_and_leaves_no_temporary_file(
+    paths: AcpDataPaths,
+    published,
+    binding: RookBinding,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = AssociationStore(paths)
+    record = paths.conversation_path(published.conversation_id)
+    before = record.read_bytes()
+    attempts = []
+
+    def denied(source, destination):
+        source = Path(source)
+        attempts.append((source.parent, Path(destination)))
+        assert source.name.startswith(f".{record.name}.") and source.name.endswith(".tmp")
+        assert json.loads(source.read_bytes())["binding"]["rhino_document_serial"] == 18
+        raise PermissionError("injected")
+
+    monkeypatch.setattr(acp_storage.os, "replace", denied)
+    with pytest.raises(PermissionError):
+        store.replace_binding(published, replace(binding, rhino_document_serial=18))
+
+    assert attempts == [(paths.conversations_root, record)]
+    assert record.read_bytes() == before
+    assert list(paths.conversations_root.iterdir()) == [record]
+
+
+def test_notice_marker_is_beside_the_record_and_is_not_listed(paths: AcpDataPaths, published) -> None:
+    marker = paths.notice_path(published.conversation_id)
+    assert marker == paths.conversations_root / f"{published.conversation_id}.notice"
+    marker.touch()
+
+    assert AssociationStore(paths).list() == (published,)
+    with pytest.raises(ValueError):
+        paths.notice_path("../escape")
+
+
+@pytest.mark.parametrize("names_the_same_folder", [True, False])
+def test_header_check_with_unreachable_folders(
+    paths: AcpDataPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names_the_same_folder: bool
+) -> None:
+    def unreachable(path):
+        raise OSError(22, "The network location cannot be reached", str(path), 1231)
+
+    session = paths.sessions_root / "one.jsonl"
+    expected = tmp_path / "Project"
+    _write_header(session, cwd=Path(str(expected).upper()) if names_the_same_folder else tmp_path / "other")
+    finalpath = ntpath._getfinalpathname
+    monkeypatch.setattr(
+        ntpath,
+        "_getfinalpathname",
+        lambda path: finalpath(path) if str(path).lower().startswith(str(paths.root).lower()) else unreachable(path),
+    )
+
+    def check() -> PrimeSessionHeader:
+        return validate_prime_session_header(
+            session, expected_id=None, expected_cwd=expected, sessions_root=paths.sessions_root
+        )
+
+    if names_the_same_folder:
+        assert check().working_directory == str(expected).upper()
+    else:
+        with pytest.raises(SessionUnavailable, match="does not match the association"):
+            check()
+
+
+def test_header_check_does_not_touch_the_expected_folder(
+    paths: AcpDataPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A share that is gone answers only after many seconds."""
+    session = paths.sessions_root / "one.jsonl"
+    expected = tmp_path / "Project"
+    stored = str(expected).upper().replace("\\", "/")
+    _write_header(session, cwd=stored)
+    resolved = []
+    canonical = acp_storage._canonical_path
+    monkeypatch.setattr(acp_storage, "_canonical_path", lambda path: resolved.append(path) or canonical(path))
+
+    header = validate_prime_session_header(
+        session, expected_id=None, expected_cwd=expected, sessions_root=paths.sessions_root
+    )
+
+    assert header.working_directory == str(Path(stored))
+    assert [path for path in resolved if "PROJECT" in str(path).upper()] == []
+
+
+def test_header_check_returns_the_real_folder_for_another_spelling(paths: AcpDataPaths, tmp_path: Path) -> None:
+    session = paths.sessions_root / "one.jsonl"
+    expected = tmp_path / "Project"
+    expected.mkdir()
+    _write_header(session, cwd=expected / ".." / "Project")
+
+    header = validate_prime_session_header(
+        session, expected_id=None, expected_cwd=expected, sessions_root=paths.sessions_root
+    )
+
+    assert header.working_directory == str(expected.resolve())
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_get_retries_a_record_that_is_being_replaced(
+    paths: AcpDataPaths, published, monkeypatch: pytest.MonkeyPatch, recovers: bool
+) -> None:
+    read_bytes = Path.read_bytes
+    attempts = []
+
+    def busy(path):
+        attempts.append(path)
+        if recovers and len(attempts) > 1:
+            return read_bytes(path)
+        raise PermissionError("injected")
+
+    monkeypatch.setattr(Path, "read_bytes", busy)
+    store = AssociationStore(paths)
+    if recovers:
+        assert store.get(published.conversation_id) == published
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(SessionUnavailable):
+            store.get(published.conversation_id)
+        assert len(attempts) > 1
+
+
+def test_get_does_not_retry_a_missing_record(
+    paths: AcpDataPaths, published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = []
+
+    def missing(path):
+        attempts.append(path)
+        raise FileNotFoundError("injected")
+
+    monkeypatch.setattr(Path, "read_bytes", missing)
+    with pytest.raises(SessionUnavailable, match="association is missing"):
+        AssociationStore(paths).get(published.conversation_id)
+    assert len(attempts) == 1

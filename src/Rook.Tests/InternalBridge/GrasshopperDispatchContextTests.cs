@@ -193,15 +193,19 @@ namespace Rook.Tests.InternalBridge
         {
             var active = new object();
 
-            var resolved = DocumentContext.ResolveDocument(
-                42,
-                _ => (object?)null,
-                () => active);
+            var refusal = Assert.Throws<ClosedDocumentException>(() =>
+                DocumentContext.ResolveDocument(
+                    42,
+                    _ => (object?)null,
+                    () => active,
+                    s => new ClosedDocumentException("closed " + s)));
 
-            Assert.Null(resolved);
+            Assert.Equal("closed 42", refusal.Message);
             Assert.Same(
                 active,
-                DocumentContext.ResolveDocument<object>(null, _ => null, () => active));
+                DocumentContext.ResolveDocument<object>(null, _ => null, () => active, _ => new Exception()));
+            Assert.Null(
+                DocumentContext.ResolveDocument<object>(null, _ => null, () => null, _ => new Exception()));
         }
 
         [Fact]

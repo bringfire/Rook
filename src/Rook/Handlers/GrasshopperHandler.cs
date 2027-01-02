@@ -25,6 +25,7 @@ namespace Rook.Handlers
         private readonly IGrasshopperCore _bridgeCore;
         private readonly Func<bool> _runningAsRhinoInside;
         private readonly Func<(uint Serial, string Units)?> _activeRhinoDocument;
+        private readonly Func<object?> _namedRhinoDocument;
         private readonly Func<EditObjectKind, Assembly, object?> _editObjectFactory;
         private Assembly? _ghAssembly;
         private readonly object _lock = new();
@@ -48,6 +49,7 @@ namespace Rook.Handlers
             GhSolutionLifecycleAdapter? solutionLifecycleAdapter = null,
             GhCanvasDocumentLifecycleAdapter? canvasDocumentLifecycleAdapter = null,
             Func<(uint Serial, string Units)?>? activeRhinoDocument = null,
+            Func<object?>? namedRhinoDocument = null,
             Func<EditObjectKind, Assembly, object?>? editObjectFactory = null)
         {
             _bridgeCore = bridgeCore ?? new GrasshopperCore();
@@ -56,6 +58,7 @@ namespace Rook.Handlers
             _solutionLifecycleAdapter = solutionLifecycleAdapter ?? new GhSolutionLifecycleAdapter();
             _canvasDocumentLifecycleAdapter = canvasDocumentLifecycleAdapter ?? new GhCanvasDocumentLifecycleAdapter();
             _activeRhinoDocument = activeRhinoDocument ?? ReadActiveRhinoDocument;
+            _namedRhinoDocument = namedRhinoDocument ?? DocumentContext.GetDocument;
             _editObjectFactory = editObjectFactory ?? MakeEditObject;
         }
 

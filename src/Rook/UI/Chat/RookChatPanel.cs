@@ -121,11 +121,10 @@ namespace Rook.UI.Chat
             }
         }
 
-        private async Task AddAgentTabAsync(AgentChatTab tab)
+        private async Task AddAgentTabAsync(AgentChatTab tab, uint documentSerialNumber)
         {
             try
             {
-                var documentSerialNumber = _documentSerialNumber;
                 var tabControl = GetOrCreateTabControl(documentSerialNumber);
                 tab.GuidanceContextChanged += RenderSetupGuidance;
                 var page = CreateTabPage(tab.TabLabel, tab, () =>
@@ -144,8 +143,26 @@ namespace Rook.UI.Chat
             }
         }
 
-        private CreateConversationRequest BuildCreateRequest(string? model, string? reasoning)
+        /// <summary>
+        /// The service knows an open conversation by its ID only, so one panel never holds two tabs of it.
+        /// </summary>
+        internal Task ReopenConversationAsync(ConversationSummary association, PanelDocument document, Action<string> notify)
         {
+            foreach (var tabControl in _tabControlsByDocument.Values)
+            {
+                var open = tabControl.Pages.FirstOrDefault(
+                    page => (page.Content as AgentChatTab)?.ConversationId == association.ConversationId);
+                if (open == null) continue;
+                tabControl.SelectedPage = open;
+                notify("This conversation is already open in this tab. If it no longer responds, close the tab and reopen the conversation.");
+                return Task.CompletedTask;
+            }
+            return AddAgentTabAsync(new AgentChatTab(association, document), document.DocumentSerialNumber);
+        }
+
+        internal PanelDocument DescribePanelDocument()
+        {
+            if (_panelDisposed) throw new InvalidOperationException("The RookChat panel was closed.");
             var document = RhinoDoc.FromRuntimeSerialNumber(_documentSerialNumber)
                 ?? throw new InvalidOperationException("The bound Rhino document is no longer available.");
             var processId = Process.GetCurrentProcess().Id;
@@ -157,16 +174,26 @@ namespace Rook.UI.Chat
                 var parent = Path.GetDirectoryName(document.Path);
                 if (!string.IsNullOrWhiteSpace(parent)) savedDirectory = Path.GetFullPath(parent!);
             }
-            return new CreateConversationRequest
+            return new PanelDocument
             {
                 HostGenerationId = hostGenerationId,
                 DocumentSerialNumber = document.RuntimeSerialNumber,
                 RouteProcessId = processId,
                 SavedDocumentDirectory = savedDirectory,
+                DisplayName = string.IsNullOrEmpty(document.Name) ? "Untitled" : document.Name,
+            };
+        }
+
+        private static CreateConversationRequest BuildCreateRequest(PanelDocument document, string? model, string? reasoning)
+            => new()
+            {
+                HostGenerationId = document.HostGenerationId,
+                DocumentSerialNumber = document.DocumentSerialNumber,
+                RouteProcessId = document.RouteProcessId,
+                SavedDocumentDirectory = document.SavedDocumentDirectory,
                 Model = model,
                 Reasoning = reasoning,
             };
-        }
 
         internal static string? ResolveHostGenerationId(int processId)
         {
@@ -597,21 +624,25 @@ namespace Rook.UI.Chat
                 var dialog = new PrimeConversationDialog(conversations);
                 var selection = dialog.ShowModal(this);
                 if (selection == null) return;
+                // Read once, so that the request and the tab cannot name different documents.
+                var document = DescribePanelDocument();
                 if (!string.IsNullOrEmpty(selection.ReopenConversationId))
                 {
                     var association = conversations.First(
                         item => item.ConversationId == selection.ReopenConversationId);
-                    await AddAgentTabAsync(new AgentChatTab(association));
+                    await ReopenConversationAsync(
+                        association, document, text => MessageBox.Show(this, text, "Prime Conversation"));
                 }
                 else
                 {
-                    await AddAgentTabAsync(new AgentChatTab(
-                        BuildCreateRequest(selection.RequestedModel, selection.RequestedReasoning)));
+                    await AddAgentTabAsync(
+                        new AgentChatTab(BuildCreateRequest(document, selection.RequestedModel, selection.RequestedReasoning)),
+                        document.DocumentSerialNumber);
                 }
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, ex.Message, "Prime Conversation");
+                MessageBox.Show(_panelDisposed ? null : this, ex.Message, "Prime Conversation");
             }
         }
 

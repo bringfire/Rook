@@ -369,6 +369,14 @@ void HandleText(const httplib::Request& req, httplib::Response& res)
     {
         invalidInput(ex.what());
     }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
+    }
     catch (const std::exception& ex)
     {
         nlohmann::json err = {
@@ -552,6 +560,14 @@ void HandleTextDot(const httplib::Request& req, httplib::Response& res)
     {
         invalidInput(ex.what());
     }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
+    }
     catch (const std::exception& ex)
     {
         nlohmann::json err = {
@@ -701,6 +717,14 @@ void HandleLeader(const httplib::Request& req, httplib::Response& res)
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
+    }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
     }
     catch (const std::exception& ex)
     {
@@ -893,6 +917,14 @@ void HandleDimAngle(const httplib::Request& req, httplib::Response& res)
     {
         invalidInput(ex.what());
     }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
+    }
     catch (const std::exception& ex)
     {
         nlohmann::json err = {
@@ -1065,6 +1097,14 @@ void DispatchRadialDim(
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
+    }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
     }
     catch (const std::exception& ex)
     {
@@ -1255,6 +1295,14 @@ void HandleDimAligned(const httplib::Request& req, httplib::Response& res)
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
+    }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
     }
     catch (const std::exception& ex)
     {
@@ -1458,6 +1506,14 @@ void HandleDimLinear(const httplib::Request& req, httplib::Response& res)
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
+    }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
     }
     catch (const std::exception& ex)
     {

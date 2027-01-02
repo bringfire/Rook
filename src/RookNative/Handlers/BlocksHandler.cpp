@@ -6994,6 +6994,10 @@ void HandleBlockDistributeAlongCurve(const httplib::Request& req, httplib::Respo
     {
         CRookServer::SendErrorData(res, DistMakeErrorData(ex.code, ex.message));
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, DistMakeErrorData(ex.code, ex.what()));
+    }
     catch (const std::invalid_argument& ex)
     {
         CRookServer::SendErrorData(res, DistMakeErrorData("invalid_input", ex.what()));

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +30,12 @@ from rook.agent.chat import (
     server as chat_server,
 )
 from rook.agent.chat.acp_conversation import (
+    REBOUND_DOCUMENT_NOTICE,
     AcpConversationManager,
     CreateConversationRequest,
     DirectAcpProcessFactory,
     PromptInput,
+    ReopenConversationRequest,
 )
 from rook.agent.chat.acp_presentation import PresentationCache, ProjectedEvent
 from rook.agent.chat.acp_storage import AssociationStore, RookBinding, SessionRecoveryRequired
@@ -382,6 +384,15 @@ def _binding(profile: str = "full", route_pid: int | None = None) -> RookBinding
         host_generation_id=str(uuid.uuid4()),
         rhino_document_serial=1,
         route_process_id=route_pid or os.getpid(),
+    )
+
+
+def _reopen(binding: RookBinding) -> ReopenConversationRequest:
+    return ReopenConversationRequest(
+        host_generation_id=binding.host_generation_id,
+        rhino_document_serial=binding.rhino_document_serial,
+        route_process_id=binding.route_process_id,
+        saved_document_directory=None,
     )
 
 
@@ -1210,13 +1221,14 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
             rhino_pid=os.getpid(),
             service_instance_id="m4-resume-1",
         )
-        view = await mgr_1.create(CreateConversationRequest(_binding(), None, None, None))
+        binding = _binding()
+        view = await mgr_1.create(CreateConversationRequest(binding, None, None, None))
         res1, _ = await _run_turn_with_timeout(mgr_1, view.conversation_id, "Remember M4_RESUME_TOKEN_991")
         assert res1.outcome == "settled"
         close_res = await mgr_1.close(view.conversation_id)
         assert close_res.outcome == "clean"
 
-        reopened = await mgr_1.reopen(view.conversation_id)
+        reopened = await mgr_1.reopen(view.conversation_id, _reopen(binding))
         assert reopened.conversation_id == view.conversation_id
         res2, sink2 = await _run_turn_with_timeout(mgr_1, view.conversation_id, "TURN2_CHECK")
         assert res2.outcome == "settled"
@@ -1267,11 +1279,11 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
             service_instance_id="m4-resume-2",
         )
         with pytest.raises(SessionRecoveryRequired):
-            await mgr_2.reopen(view.conversation_id)
+            await mgr_2.reopen(view.conversation_id, _reopen(binding))
         assert wait_process_pid_gone(killed_daemon_pid, 0.1, killed_start_id) == "gone"
         expected_claim.unlink()
 
-        reopened_after_crash = await mgr_2.reopen(view.conversation_id)
+        reopened_after_crash = await mgr_2.reopen(view.conversation_id, _reopen(binding))
         assert reopened_after_crash.conversation_id == view.conversation_id
         res3, sink3 = await _run_turn_with_timeout(mgr_2, view.conversation_id, "TURN3_AFTER_CRASH")
         assert res3.outcome == "settled"
@@ -1442,7 +1454,7 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
                 rhino_pid=os.getpid(),
                 service_instance_id="m4-v2-restored",
             )
-            reopened_v2 = await mgr_3.reopen(view.conversation_id)
+            reopened_v2 = await mgr_3.reopen(view.conversation_id, _reopen(binding))
             assert reopened_v2.conversation_id == view.conversation_id
             res4, sink4 = await _run_turn_with_timeout(mgr_3, view.conversation_id, "TURN4_AFTER_ROLLBACK")
             assert res4.outcome == "settled"
@@ -1469,3 +1481,195 @@ async def test_m4_reopen_resume_hard_kill_oauth_guards_and_v1_rollback(
                 with contextlib.suppress(Exception):
                     await daemon.shutdown()
         await provider.stop()
+
+
+@pytest.fixture
+def installed_prime_copy(tmp_path_factory: pytest.TempPathFactory):
+    """A private copy of the installed Prime runtime, for a machine without the staging folders.
+
+    The installed folder is only read.
+    """
+    if env_root := os.environ.get("ROOK_ACCEPTANCE_PRIME_ROOT"):
+        source = Path(env_root)
+    else:
+        source = Path(os.environ.get("LOCALAPPDATA", "")) / "Rook/app/prime"
+    kernel_folder = None
+    if (source / "current.json").is_file():
+        runtime_id = artifact.read_current_runtime_id(source)
+        manifest_path = source / "runtimes" / runtime_id / "runtime-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+        if kernel_env := manifest.get("kernelEnv"):
+            kernel_folder = Path("kernel-venvs") / kernel_env["kernelEnvId"]
+    if kernel_folder is None or not (source / kernel_folder).is_dir():
+        message = f"No Prime runtime with its own kernel environment in {source}"
+        if os.environ.get("ROOK_ACCEPTANCE_REQUIRE_LIVE") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+
+    # Short names: the kernel environment has deep paths.
+    prime_root = tmp_path_factory.mktemp("rook") / "app/prime"
+    try:
+        shutil.copytree(
+            source / "runtimes" / runtime_id,
+            prime_root / "runtimes" / runtime_id,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        shutil.copytree(source / kernel_folder, prime_root / kernel_folder)
+        shutil.copy2(source / "current.json", prime_root / "current.json")
+        prime_runtime.load_and_verify_runtime(prime_root, runtime_id)
+        yield prime_root
+    finally:
+        shutil.rmtree(prime_root, ignore_errors=True)  # about 450 MB
+
+
+@pytest.mark.asyncio
+async def test_closed_document_conversation_moves_to_another_document(
+    installed_prime_copy: Path,
+    tmp_path: Path,
+) -> None:
+    """The document and its folder are gone; the conversation goes on in another document."""
+    data_dir = tmp_path / "data"
+    base_env = _isolated_base_env(tmp_path / "isolated", installed_prime_copy.parent, data_dir)
+    folder_a = tmp_path / "folder A"
+    folder_b = tmp_path / "Jürgen's part 2"
+    folder_a.mkdir()
+    folder_b.mkdir()
+
+    def responder(_index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        if body["messages"][-1]["role"] == "tool":
+            return {"type": "text", "content": "TURN_DONE"}
+        code = "import os\nprint(ascii(os.getcwd()))"
+        return {"type": "tool_call", "id": f"call_{_index}", "name": "ipython", "arguments": {"code": code}}
+
+    def kernel_folder() -> str:
+        """What the kernel printed in the turn that has just ended."""
+        return _messages_text(provider.requests[-1]["body"]["messages"][-1:])
+
+    provider = MockOpenAiProvider(responder)
+    await provider.start()
+    manager = None
+    try:
+        _write_local_gw_config(data_dir, provider)
+        _, manager, _ = _build_stack(
+            installed_prime_copy,
+            data_dir,
+            base_env,
+            rhino_pid=os.getpid(),
+            service_instance_id="closed-document",
+        )
+        first = _binding()
+        view = await manager.create(CreateConversationRequest(first, str(folder_a), None, None))
+        conversation_id = view.conversation_id
+        result, _ = await _run_turn_with_timeout(manager, conversation_id, "Remember CLOSED_DOC_TOKEN_417")
+        assert result.outcome == "settled"
+        assert ascii(str(folder_a)) in kernel_folder()
+        session_file = _acp_paths_for(data_dir).session_path(conversation_id)
+        header = session_file.read_bytes().splitlines(keepends=True)[0]
+        assert (await manager.close(conversation_id)).outcome == "clean"
+        shutil.rmtree(folder_a)
+
+        # The host generation stays the same, so only the document differs.
+        request = replace(
+            _reopen(replace(first, rhino_document_serial=2)),
+            saved_document_directory=str(folder_b),
+        )
+        reopened = await manager.reopen(conversation_id, request)
+        assert reopened.document_changed is True
+        sent_before = len(provider.requests)
+        result, _ = await _run_turn_with_timeout(manager, conversation_id, "WHERE_ARE_WE_NOW")
+        assert result.outcome == "settled"
+
+        messages = provider.requests[sent_before]["body"]["messages"]
+        assert "CLOSED_DOC_TOKEN_417" in _messages_text(messages[:-1])
+        assert messages[-1]["role"] == "user"
+        assert _messages_text(messages[-1:]).split("\n") == [REBOUND_DOCUMENT_NOTICE, "WHERE_ARE_WE_NOW"]
+        assert ascii(str(folder_b)) in kernel_folder()
+        assert not folder_a.exists()
+        assert session_file.read_bytes().splitlines(keepends=True)[0] == header
+
+        assert (await manager.close(conversation_id)).outcome == "clean"
+        again = await manager.reopen(conversation_id, request)
+        assert again.document_changed is False
+    finally:
+        try:
+            if manager is not None:
+                await manager.shutdown()
+        finally:
+            await provider.stop()
+    # Running it must not have changed the sealed package.
+    prime_runtime.load_and_verify_runtime(
+        installed_prime_copy, artifact.read_current_runtime_id(installed_prime_copy)
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_old_goal_can_be_stopped_before_the_first_message_in_another_document(
+    installed_prime_copy: Path,
+    tmp_path: Path,
+) -> None:
+    """Without the command, the first ordinary message makes Prime continue the goal in the new document."""
+    data_dir = tmp_path / "data"
+    base_env = _isolated_base_env(tmp_path / "isolated", installed_prime_copy.parent, data_dir)
+    goal_asked = asyncio.Event()
+    release = asyncio.Event()
+
+    def responder(_index: int, body: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        if "OLD_GOAL_52" in _messages_text(body["messages"][-1:]):
+            return {"type": "hold", "started": goal_asked, "release": release}
+        return {"type": "text", "content": "TURN_DONE"}
+
+    provider = MockOpenAiProvider(responder)
+    await provider.start()
+    manager = None
+    try:
+        _write_local_gw_config(data_dir, provider)
+        _, manager, _ = _build_stack(
+            installed_prime_copy,
+            data_dir,
+            base_env,
+            rhino_pid=os.getpid(),
+            service_instance_id="old-goal",
+        )
+        for command in ("/goal clear", "/goal stop", "/goal pause", None):
+            goal_asked.clear()
+            first = _binding()
+            conversation_id = (await manager.create(CreateConversationRequest(first, None, None, None))).conversation_id
+            result, _ = await _run_turn_with_timeout(manager, conversation_id, "hello")
+            assert result.outcome == "settled"
+            goal = await manager.start_prompt(
+                conversation_id, PromptInput("/goal OLD_GOAL_52", ()), CollectingPresentationSink()
+            )
+            await asyncio.wait_for(goal_asked.wait(), timeout=20.0)
+            await manager.request_cancel(conversation_id, "panel_stop")
+            await asyncio.wait_for(goal.result_task, timeout=20.0)
+            assert (await manager.close(conversation_id)).outcome == "clean"
+
+            goal_asked.clear()
+            reopened = await manager.reopen(conversation_id, _reopen(replace(first, rhino_document_serial=2)))
+            assert reopened.document_changed is True
+            sent_before = len(provider.requests)
+            if command is not None:
+                result, _ = await _run_turn_with_timeout(manager, conversation_id, command)
+                assert result.outcome == "settled", command
+                assert len(provider.requests) == sent_before, command
+
+            message = await manager.start_prompt(
+                conversation_id, PromptInput("WHERE_ARE_WE_NOW", ()), CollectingPresentationSink()
+            )
+            if command is None:
+                await asyncio.wait_for(goal_asked.wait(), timeout=20.0)
+                await manager.request_cancel(conversation_id, "panel_stop")
+            else:
+                assert (await asyncio.wait_for(message.result_task, timeout=20.0)).outcome == "settled", command
+                with pytest.raises(asyncio.TimeoutError):  # the goal would ask at once
+                    await asyncio.wait_for(goal_asked.wait(), timeout=5.0)
+                assert len(provider.requests) == sent_before + 1, command
+            told = _messages_text(provider.requests[sent_before]["body"]["messages"][-1:])
+            assert told.split("\n") == [REBOUND_DOCUMENT_NOTICE, "WHERE_ARE_WE_NOW"], command
+    finally:
+        release.set()
+        try:
+            if manager is not None:
+                await manager.shutdown()
+        finally:
+            await provider.stop()

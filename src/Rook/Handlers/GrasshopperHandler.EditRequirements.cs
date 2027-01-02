@@ -86,6 +86,9 @@ namespace Rook.Handlers
             var checksUnits = require.TryGetProperty(RhinoUnitsRequirement, out var units);
             if (checksSerial || checksUnits)
             {
+                // Outside the try: a request that names a closed Rhino document is refused as such.
+                _ = _namedRhinoDocument();
+
                 (uint Serial, string Units)? active;
                 try { active = _activeRhinoDocument(); }
                 catch { active = null; }
