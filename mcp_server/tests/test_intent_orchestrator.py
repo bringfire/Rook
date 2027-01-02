@@ -100,6 +100,21 @@ class TestLegacyShape:
         assert result["success"] is False
         assert result["error"] is not None
         assert "not responding" in result["error"]
+        assert "response_data" not in result
+
+    def test_structured_failure_reaches_the_caller_unchanged(self):
+        refusal = {
+            "errorCode": "layer_locked",
+            "error": "Nothing was created: the layer is locked.",
+            "next_action": "Unlock the layer, then repeat this call.",
+        }
+        caller = make_caller({"/create": {"success": False, "data": dict(refusal)}})
+        orchestrator = IntentOrchestrator(http_caller=caller)
+        result = run(orchestrator.run("create a sphere at 0,0,0 with radius 5"))
+
+        assert result["success"] is False
+        assert result["error"] == refusal["error"]
+        assert result["response_data"] == refusal
 
 
 # ---------------------------------------------------------------------------

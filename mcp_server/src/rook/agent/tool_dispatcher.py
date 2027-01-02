@@ -625,7 +625,12 @@ def _transform_trim_brep(args: dict) -> Tuple[str, str, dict]:
 
 def _transform_document_ops(args: dict) -> Tuple[str, str, dict]:
     action = args.get("action") or args.get("operation")
-    if action == "undo":
+    if action == "open":
+        path = args.get("path")
+        if not path:
+            return None, None, {"success": False, "data": "Missing 'path' for open"}
+        return "/document/open", "POST", {"path": path}
+    elif action == "undo":
         return "/undo", "POST", {}
     elif action == "redo":
         return "/redo", "POST", {}
@@ -633,7 +638,15 @@ def _transform_document_ops(args: dict) -> Tuple[str, str, dict]:
         path = args.get("path")
         if not path:
             return None, None, {"success": False, "data": "Missing 'path' for save"}
-        return "/document/save", "POST", {"path": path}
+        payload = {"path": path}
+        if args.get("small"):
+            payload["small"] = True
+        return "/document/save", "POST", payload
+    elif action == "save_copy":
+        path = args.get("path")
+        if not path:
+            return None, None, {"success": False, "data": "Missing 'path' for save_copy"}
+        return "/document/save-copy", "POST", {"path": path}
     elif action == "new":
         return "/document/new", "POST", {}
     elif action == "set_units":
@@ -641,7 +654,13 @@ def _transform_document_ops(args: dict) -> Tuple[str, str, dict]:
         if not units:
             return None, None, {"success": False, "data": "Missing 'units' for set_units"}
         return "/document/units", "POST", {"units": units}
-    return None, None, {"success": False, "data": f"Invalid action '{action}'"}
+    return None, None, {
+        "success": False,
+        "data": (
+            f"Invalid action '{action}'. "
+            "Valid actions: open, new, save, save_copy, undo, redo, set_units"
+        ),
+    }
 
 
 def _transform_curve_ops(args: dict) -> Tuple[str, str, dict]:

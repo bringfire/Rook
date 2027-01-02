@@ -234,12 +234,13 @@ class TestKnownCommandExecution:
 
     def test_stalled_command_reports_interactive_prompt(self):
         """Command that stalls at a prompt, no interactive fallback."""
-        caller = make_caller({
-            "/command": {
-                "success": False,
-                "data": {"waitingFor": "Select objects to fillet"},
-            },
-        })
+        stalled = {
+            "waitingFor": "Select objects to fillet",
+            "execution_may_have_occurred": True,
+            "state_uncertain": True,
+            "recovery": "Inspect the prompt, then retry with a typed Rook tool.",
+        }
+        caller = make_caller({"/command": {"success": False, "data": dict(stalled)}})
         executor = SmartExecutor(
             http_caller=caller,
             command_knowledge_store=safe_command_store(),
@@ -257,6 +258,7 @@ class TestKnownCommandExecution:
         assert result.success is False
         assert result.failure.layer == FailureLayer.INTERACTIVE_PROMPT
         assert "Select objects to fillet" in result.failure.error_detail
+        assert result.to_dict()["failure"]["response_data"] == stalled
 
     def test_stalled_command_with_interactive_fallback_fails_without_prompt_driving(self):
         """Interactive fallback is disabled even when listed in legacy plans."""
@@ -313,7 +315,29 @@ class TestKnownCommandExecution:
         assert result.success is False
         assert result.failure.layer == FailureLayer.ROUTING
         assert "run_script_safety_refusal" in result.failure.error_detail
+        refusal = result.to_dict()["failure"]["response_data"]
+        assert refusal["error_code"] == "run_script_safety_refusal"
+        assert refusal["retry_allowed"] is False
+        assert refusal["recovery"]
         assert calls == []
+
+    def test_plain_text_refusal_leaves_response_data_unset(self):
+        executor = SmartExecutor(
+            http_caller=make_caller(),
+            command_knowledge_store=safe_command_store(),
+        )
+        plan = ExecutionPlan(
+            intent="zoom",
+            operation="command:Zoom",
+            execution_route="known_command",
+            command="Zoom",
+            syntax="Zoom",
+        )
+        result = run(executor.execute(plan))
+
+        assert result.success is False
+        assert "must start with '_'" in result.failure.error_detail
+        assert result.failure.response_data is None
 
 
 # ---------------------------------------------------------------------------
@@ -484,6 +508,27 @@ class TestResponseParsing:
         result = run(executor.execute(plan))
         assert result.success is True
         assert result.created_ids == ["single-guid"]
+
+    def test_structured_failure_is_kept_unchanged(self):
+        refusal = {
+            "errorCode": "unsaved_changes",
+            "error": "No new document was made: 'part.3dm' has unsaved changes.",
+            "next_action": "Save it, then repeat this call.",
+        }
+        executor = SmartExecutor(http_caller=make_caller({
+            "/document/new": {"success": False, "data": dict(refusal)},
+        }))
+        plan = ExecutionPlan(
+            intent="new document",
+            operation="new_document",
+            params={},
+            execution_route="direct_api",
+            route_spec=CapabilityRouter.get().route("new_document"),
+        )
+        result = run(executor.execute(plan))
+        assert result.success is False
+        assert result.failure.error_detail == refusal["error"]
+        assert result.to_dict()["failure"]["response_data"] == refusal
 
     def test_result_includes_plan_summary(self):
         executor = SmartExecutor(http_caller=make_caller({

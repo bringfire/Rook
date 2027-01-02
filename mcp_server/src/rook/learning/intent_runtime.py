@@ -69,6 +69,9 @@ class ExecutionFailure:
     attempted_route: str
     error_detail: str
     recovery_suggestion: str | None = None
+    # The structured answer or refusal behind the failure, unchanged
+    # (errorCode, next_action, ...)
+    response_data: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -79,6 +82,8 @@ class ExecutionFailure:
         }
         if self.recovery_suggestion:
             d["recovery_suggestion"] = self.recovery_suggestion
+        if self.response_data:
+            d["response_data"] = self.response_data
         return d
 
     def to_correction(self) -> dict[str, Any]:
